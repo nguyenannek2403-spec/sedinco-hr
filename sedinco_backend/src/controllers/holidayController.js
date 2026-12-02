@@ -12,7 +12,7 @@ class HolidayController {
 
     async createHoliday(req, res, next) {
         try {
-            const { holiday_name, name, start_date, end_date, salary_multiplier, multiplier } = req.body;
+            const { holiday_name, name, start_date, end_date, salary_multiplier, multiplier } = req.body || {};
             const rawMult = salary_multiplier !== undefined ? salary_multiplier : multiplier;
             const result = await holidayService.createHoliday(holiday_name || name, start_date, end_date, rawMult, req.user);
             return res.status(201).json({
@@ -27,7 +27,7 @@ class HolidayController {
 
     async updateHoliday(req, res, next) {
         try {
-            const { holiday_name, name, start_date, end_date, salary_multiplier, multiplier } = req.body;
+            const { holiday_name, name, start_date, end_date, salary_multiplier, multiplier } = req.body || {};
             const rawMult = salary_multiplier !== undefined ? salary_multiplier : multiplier;
             const result = await holidayService.updateHoliday(req.params.id, holiday_name || name, start_date, end_date, rawMult, req.user);
             return res.json({

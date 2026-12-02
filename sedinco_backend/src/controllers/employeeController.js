@@ -25,7 +25,7 @@ class EmployeeController {
 
     async createEmployee(req, res, next) {
         try {
-            const result = await employeeService.createEmployee(req.body, req.user);
+            const result = await employeeService.createEmployee(req.body || {}, req.user);
             return res.status(201).json({ 
                 success: true, 
                 message: 'Tạo hồ sơ nhân viên thành công!',
@@ -91,7 +91,7 @@ class EmployeeController {
 
     async updateEmployeeRole(req, res, next) {
         try {
-            const { role } = req.body;
+            const { role } = req.body || {};
             await employeeService.updateEmployeeRole(req.params.ma_nv, role, req.user);
             return res.json({ success: true, message: 'Cập nhật phân quyền nhân viên thành công!' });
         } catch (err) {
@@ -101,7 +101,7 @@ class EmployeeController {
 
     async updateEmployeeShift(req, res, next) {
         try {
-            const { shift_type, annual_leave_quota, custom_start_time, custom_end_time } = req.body;
+            const { shift_type, annual_leave_quota, custom_start_time, custom_end_time } = req.body || {};
             const result = await employeeService.updateEmployeeShift(
                 req.params.ma_nv,
                 { shift_type, annual_leave_quota, custom_start_time, custom_end_time },
@@ -116,7 +116,7 @@ class EmployeeController {
     async updateEmployeeStatus(req, res, next) {
         try {
             const ma_nv = req.params.ma_nv || req.params.id;
-            const { status, is_locked } = req.body;
+            const { status, is_locked } = req.body || {};
             await employeeService.updateEmployeeStatus(ma_nv, { status, is_locked }, req.user);
             return res.json({ success: true, message: 'Cập nhật trạng thái tài khoản thành công!' });
         } catch (err) {
@@ -135,7 +135,7 @@ class EmployeeController {
 
     async requestDeviceChange(req, res, next) {
         try {
-            const { new_device_id, device_name, reason } = req.body;
+            const { new_device_id, device_name, reason } = req.body || {};
             const ma_nv = req.user ? req.user.ma_nv : null;
             if (!ma_nv) {
                 return res.status(401).json({ success: false, message: 'Yêu cầu đăng nhập tài khoản nhân viên!' });
@@ -199,7 +199,7 @@ class EmployeeController {
     async setDeviceBindingMode(req, res, next) {
         try {
             const { ma_nv } = req.params;
-            const { mode } = req.body;
+            const { mode } = req.body || {};
             const result = await employeeService.setDeviceBindingMode(ma_nv, mode, req.user);
             return res.json(result);
         } catch (err) {
@@ -234,7 +234,7 @@ class EmployeeController {
 
     async stagedForcePasswordChange(req, res, next) {
         try {
-            const { role, chuc_danh, ma_nv_list, limit, offset, dry_run } = req.body;
+            const { role, chuc_danh, ma_nv_list, limit, offset, dry_run } = req.body || {};
             const result = await employeeService.stagedForcePasswordChange({
                 role,
                 chuc_danh,

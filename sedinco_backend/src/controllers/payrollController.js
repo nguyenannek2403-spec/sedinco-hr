@@ -123,7 +123,7 @@ class PayrollController {
 
     async resolveSalaryDispute(req, res, next) {
         try {
-            const { ma_nv, month, year, admin_response, new_status, status } = req.body;
+            const { ma_nv, month, year, admin_response, new_status, status } = req.body || {};
             const resolvedStatus = new_status || status || 'CONFIRMED';
             const result = await payrollService.resolveSalaryDispute({
                 ma_nv,
@@ -149,7 +149,7 @@ class PayrollController {
                 penalty_amount,
                 advance_deduction,
                 adjustment_note
-            } = req.body;
+            } = req.body || {};
             const result = await payrollService.adjustSalary({
                 ma_nv,
                 month,
@@ -202,7 +202,7 @@ class PayrollController {
 
     async updateEmployeePaymentStatus(req, res, next) {
         try {
-            const ma_nv = req.body.ma_nv || req.params.ma_nv;
+            const ma_nv = req.body?.ma_nv || req.params?.ma_nv;
             const { month, year, status, transfer_note } = req.body || {};
             const result = await payrollService.updateEmployeePaymentStatus({
                 ma_nv,

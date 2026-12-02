@@ -40,7 +40,7 @@ class AttendanceController {
 
     async updateAttendance(req, res, next) {
         try {
-            const { ma_nv, check_in_time, check_out_time, reason } = req.body;
+            const { ma_nv, check_in_time, check_out_time, reason } = req.body || {};
             const { dateStr, status, hours, isDelete } = req.validatedAttendance;
 
             await attendanceService.updateAttendanceDaily({
@@ -63,7 +63,7 @@ class AttendanceController {
 
     async lockPeriod(req, res, next) {
         try {
-            const { month, year, reason, locked_by, confirm_low_trust } = req.body;
+            const { month, year, reason, locked_by, confirm_low_trust } = req.body || {};
             const user = req.user ? (req.user.ma_nv || req.user.username) : (locked_by || 'admin');
             const result = await attendanceService.lockPeriod({ 
                 month, 
@@ -81,7 +81,7 @@ class AttendanceController {
 
     async unlockPeriod(req, res, next) {
         try {
-            const { month, year, reason, unlocked_by } = req.body;
+            const { month, year, reason, unlocked_by } = req.body || {};
             const user = req.user ? (req.user.ma_nv || req.user.username) : (unlocked_by || 'admin');
             const result = await attendanceService.unlockPeriod({ 
                 month, 

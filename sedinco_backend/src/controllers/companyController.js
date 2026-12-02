@@ -79,7 +79,7 @@ class CompanyController {
 
     async updatePenalties(req, res, next) {
         try {
-            const result = await companyService.updatePenaltiesConfig(req.body, req.user);
+            const result = await companyService.updatePenaltiesConfig(req.body || {}, req.user);
             return res.json({ success: true, message: 'Cập nhật cấu hình ca làm việc và thang phạt thành công!', data: result.data });
         } catch (err) {
             next(err);

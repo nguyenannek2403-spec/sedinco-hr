@@ -159,14 +159,20 @@ async function resolveIncomingPayloadAndFiles(req, options = {}) {
     };
     if (ct.startsWith('multipart/form-data')) {
         const { fields, files } = await parseMultipartUpload(req, options);
+        const safeFields = fields && typeof fields === 'object' ? fields : {};
+        req.body = safeFields;
+        req.files = files;
         return {
             isMultipart: true,
-            body: fields,
+            body: safeFields,
             files,
-            uploadMeta: { ...uploadMeta, rawBodyParams: fields }
+            uploadMeta: { ...uploadMeta, rawBodyParams: safeFields }
         };
     }
     const jsonBody = req.body && typeof req.body === 'object' ? req.body : {};
+    if (!req.body || typeof req.body !== 'object') {
+        req.body = jsonBody;
+    }
     return {
         isMultipart: false,
         body: jsonBody,

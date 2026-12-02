@@ -25,8 +25,9 @@ function checkBankLookupRateLimit(actorKey, maxPerMinute = 25) {
 class AuthController {
     async login(req, res, next) {
         try {
-            const identifier = req.body.identifier || req.body.phone || req.body.login_username || req.body.username || req.body.ma_nv;
-            const { password, device_id, device_name, device_info } = req.body;
+            const body = req.body || {};
+            const identifier = body.identifier || body.phone || body.login_username || body.username || body.ma_nv;
+            const { password, device_id, device_name, device_info } = body;
             const ip = req.clientIp || req.ip || (req.socket && req.socket.remoteAddress) || '127.0.0.1';
             const result = await authService.employeeLogin(identifier, password, ip, {
                 device_id: device_id || req.headers['x-device-id'] || null,
@@ -50,7 +51,8 @@ class AuthController {
 
     async adminLogin(req, res, next) {
         try {
-            const { username, password, device_id, device_name, device_info } = req.body;
+            const body = req.body || {};
+            const { username, password, device_id, device_name, device_info } = body;
             const ip = req.clientIp || req.ip || (req.socket && req.socket.remoteAddress) || '127.0.0.1';
             const result = await authService.adminLogin(username, password, ip, {
                 device_id: device_id || req.headers['x-device-id'] || null,
@@ -70,7 +72,7 @@ class AuthController {
 
     async adminRegister(req, res, next) {
         try {
-            const { username, password, ho_ten } = req.body;
+            const { username, password, ho_ten } = req.body || {};
             const result = await authService.adminRegister(username, password, ho_ten, req.user);
             if (!result.success) {
                 const code = result.statusCode || 400;
@@ -84,11 +86,12 @@ class AuthController {
 
     async changePassword(req, res, next) {
         try {
-            const targetMaNv = req.body.ma_nv || req.user?.ma_nv || req.user?.username;
-            const oldPass = req.body.old_password ?? req.body.oldPassword;
-            const newPass = req.body.new_password ?? req.body.newPassword;
-            const newUsername = req.body.new_username ?? req.body.login_username ?? req.body.username;
-            const phone = req.body.phone;
+            const body = req.body || {};
+            const targetMaNv = body.ma_nv || req.user?.ma_nv || req.user?.username;
+            const oldPass = body.old_password ?? body.oldPassword;
+            const newPass = body.new_password ?? body.newPassword;
+            const newUsername = body.new_username ?? body.login_username ?? body.username;
+            const phone = body.phone;
             const result = await authService.changePassword(targetMaNv, oldPass, newPass, req.user, {
                 new_username: newUsername,
                 phone
@@ -109,10 +112,11 @@ class AuthController {
 
     async updateAccountCredentials(req, res, next) {
         try {
-            const oldPass = req.body.old_password ?? req.body.oldPassword;
-            const newPass = req.body.new_password ?? req.body.newPassword;
-            const newUsername = req.body.new_username ?? req.body.login_username ?? req.body.username;
-            const phone = req.body.phone;
+            const body = req.body || {};
+            const oldPass = body.old_password ?? body.oldPassword;
+            const newPass = body.new_password ?? body.newPassword;
+            const newUsername = body.new_username ?? body.login_username ?? body.username;
+            const phone = body.phone;
             const result = await authService.updateAccountCredentials(req.user, {
                 old_password: oldPass,
                 new_password: newPass,
@@ -135,7 +139,8 @@ class AuthController {
 
     async updateTheme(req, res, next) {
         try {
-            const theme = req.body.theme_preference ?? req.body.theme;
+            const body = req.body || {};
+            const theme = body.theme_preference ?? body.theme;
             const result = await authService.updateThemePreference(req.user, theme);
             if (!result.success) {
                 return res.status(result.statusCode || 400).json({ success: false, message: result.message });
@@ -148,8 +153,9 @@ class AuthController {
 
     async updatePreferences(req, res, next) {
         try {
-            const theme_preference = req.body.theme_preference ?? req.body.theme;
-            const font_scale = req.body.font_scale;
+            const body = req.body || {};
+            const theme_preference = body.theme_preference ?? body.theme;
+            const font_scale = body.font_scale;
             const result = await authService.updateUserPreferences(req.user, { theme_preference, font_scale });
             if (!result.success) {
                 return res.status(result.statusCode || 400).json({ success: false, message: result.message });

@@ -208,13 +208,19 @@ app.use((req, res, next) => {
         if (err) return next(err);
         if (req.body && typeof req.body === 'object') {
             cleanInput(req.body);
+        } else {
+            req.body = {};
         }
         next();
     };
 
     const ct = String(req.headers['content-type'] || '').toLowerCase();
     if (ct.startsWith('multipart/form-data')) {
-        // Để Busboy đọc trực tiếp luồng multipart/form-data mà không nạp toàn bộ payload vào RAM
+        // Để Busboy đọc trực tiếp luồng multipart/form-data mà không nạp toàn bộ payload vào RAM;
+        // luôn khởi tạo req.body = {} để tránh lỗi Cannot destructure of undefined ở mọi middleware/controller.
+        if (!req.body || typeof req.body !== 'object') {
+            req.body = {};
+        }
         return next();
     }
 

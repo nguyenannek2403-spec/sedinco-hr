@@ -113,7 +113,7 @@ class RequestController {
 
     async updateRequestStatus(req, res, next) {
         try {
-            const { status, reject_reason, reason } = req.body;
+            const { status, reject_reason, reason } = req.body || {};
             const reqId = req.params.id;
             const rejectReason = status === 'rejected' ? (reject_reason ?? reason ?? null) : null;
             await requestService.updateRequestStatus(reqId, status, req.user, rejectReason);
@@ -125,7 +125,7 @@ class RequestController {
 
     async batchApproveRequests(req, res, next) {
         try {
-            const { request_ids } = req.body;
+            const { request_ids } = req.body || {};
             const result = await requestService.batchApproveRequests({
                 request_ids,
                 current_user: req.user
@@ -148,7 +148,7 @@ class RequestController {
 
     async createOtPreRegistration(req, res, next) {
         try {
-            const { employee_id, work_date, expected_hours, reason } = req.body;
+            const { employee_id, work_date, expected_hours, reason } = req.body || {};
             const result = await requestService.createOtPreRegistration({
                 employee_id,
                 work_date,
@@ -174,7 +174,7 @@ class RequestController {
 
     async updateOtRegistrationStatus(req, res, next) {
         try {
-            const { status } = req.body;
+            const { status } = req.body || {};
             const { id } = req.params;
             const result = await requestService.updateOtRegistrationStatus(id, status, req.user);
             return res.json(result);

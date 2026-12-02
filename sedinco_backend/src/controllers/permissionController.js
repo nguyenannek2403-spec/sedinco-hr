@@ -12,7 +12,7 @@ class PermissionController {
 
     async updateAccountantPermissions(req, res, next) {
         try {
-            const { permissions } = req.body;
+            const { permissions } = req.body || {};
             const result = await permissionService.updateAccountantPermissions(permissions, req.user);
             return res.json(result);
         } catch (err) {
@@ -31,8 +31,9 @@ class PermissionController {
 
     async togglePinAuditLog(req, res, next) {
         try {
-            const logId = req.params.id || req.body.id;
-            const { is_pinned } = req.body;
+            const body = req.body || {};
+            const logId = req.params.id || body.id;
+            const { is_pinned } = body;
             const result = await permissionService.togglePinAuditLog(logId, is_pinned);
             return res.json(result);
         } catch (err) {
@@ -42,8 +43,9 @@ class PermissionController {
 
     async toggleEmployeeKeepLogs(req, res, next) {
         try {
-            const ma_nv = req.params.ma_nv || req.body.ma_nv;
-            const { keep_logs } = req.body;
+            const body = req.body || {};
+            const ma_nv = req.params.ma_nv || body.ma_nv;
+            const { keep_logs } = body;
             const result = await permissionService.toggleEmployeeKeepLogs(ma_nv, keep_logs, req.user);
             return res.json(result);
         } catch (err) {

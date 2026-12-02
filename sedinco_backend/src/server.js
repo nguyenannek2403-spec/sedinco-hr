@@ -26,8 +26,13 @@ const REQUIRED_TABLES = [
     'user_device_logs'
 ];
 
+function toPromiseClient(client) {
+    return typeof client?.promise === 'function' ? client.promise() : client;
+}
+
 async function verifySchemaReadiness(conn) {
-    const [rows] = await conn.promise().query('SHOW TABLES');
+    const pConn = toPromiseClient(conn);
+    const [rows] = await pConn.query('SHOW TABLES');
     const existingTables = rows.map(r => Object.values(r)[0].toLowerCase());
     const missingTables = REQUIRED_TABLES.filter(t => !existingTables.includes(t.toLowerCase()));
     if (missingTables.length > 0) {
@@ -43,7 +48,8 @@ async function verifySchemaReadiness(conn) {
 async function bootstrapServer() {
     let conn = null;
     try {
-        conn = await pool.promise().getConnection();
+        const pPool = toPromiseClient(pool);
+        conn = await pPool.getConnection();
         console.log(`✅ Đã kết nối MySQL Pool thành công (${dbConfig.host}:${dbConfig.port}/${dbConfig.database})!`);
 
         // Luôn chạy kiểm tra & nâng cấp schema TiDB/MySQL tự động TRƯỚC KHI mở cổng app.listen()

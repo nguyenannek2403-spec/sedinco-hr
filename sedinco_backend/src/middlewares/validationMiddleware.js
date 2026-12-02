@@ -54,7 +54,7 @@ function validateAttendanceInput({ ma_nv, day, month, year, date, dateStr: rawDa
 
 // Middleware Express
 function validateAttendanceMiddleware(req, res, next) {
-    const result = validateAttendanceInput(req.body);
+    const result = validateAttendanceInput(req.body || {});
     if (!result.valid) {
         return res.status(400).json({ success: false, message: result.error });
     }
