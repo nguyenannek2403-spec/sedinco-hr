@@ -319,7 +319,7 @@ class PermissionService {
             }
         };
 
-        const [fraudRows, disputedRows, deviceRows, reqCountRows, reqItemRows, csRows, totalEmpRows, todayLogsRows, adminNotifRows, syncedNotifRows, pendingOtRows, payPeriodRows, lockRows] = await Promise.all([
+        const [fraudRows, disputedRows, sharedDeviceRows, reqCountRows, reqItemRows, csRows, totalEmpRows, todayLogsRows, syncedNotifRows, pendingOtRows, payPeriodRows, lockRows] = await Promise.all([
             query(`
                 SELECT a.id, a.actor_id, e.ho_ten, a.action, a.resource, a.details, a.created_at, COALESCE(e.is_locked, 0) as is_locked
                 FROM audit_logs a
@@ -340,13 +340,19 @@ class PermissionService {
                 LIMIT 20
             `).catch(() => []),
             query(`
-                SELECT ma_nv, ho_ten, pending_device_id, pending_device_name, device_change_reason,
-                       known_devices_json, COALESCE(multi_device_alert, 0) as multi_device_alert
-                FROM employees
-                WHERE ((pending_device_id IS NOT NULL AND pending_device_id != '') OR COALESCE(multi_device_alert, 0) = 1)
-                  AND (role IS NULL OR role != 'admin')
-                ORDER BY COALESCE(multi_device_alert, 0) DESC, ma_nv ASC
-                LIMIT 50
+                SELECT s.user_id as ma_nv, e.ho_ten, s.device_id, s.device_name,
+                       COALESCE(pe.ho_ten, s.shared_with_user_name) as shared_with_name,
+                       s.last_seen_at
+                FROM user_device_sessions s
+                INNER JOIN employees e ON e.ma_nv = s.user_id
+                LEFT JOIN employees pe ON pe.ma_nv = s.shared_with_user_id
+                WHERE s.warning_type = 'SHARED_DEVICE'
+                  AND s.last_seen_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+                  AND (e.role IS NULL OR e.role != 'admin')
+                  AND (e.status IS NULL OR e.status != 'inactive')
+                  AND COALESCE(e.is_locked, 0) = 0
+                ORDER BY s.last_seen_at DESC
+                LIMIT 30
             `).catch(() => []),
             allowPendingRequests
                 ? query(`
@@ -374,13 +380,6 @@ class PermissionService {
             query("SELECT ma_nv, ho_ten, chuc_danh, COALESCE(NULLIF(department, ''), 'Khối Công trình') as department, COALESCE(shift_type, 'FULL_DAY') as shift_type FROM employees WHERE status != 'inactive' AND (role IS NULL OR role != 'admin') ORDER BY ma_nv ASC").catch(() => []),
             query("SELECT a.employee_id, a.status, a.late_minutes, a.check_in_time, a.check_out_time, a.work_location_type, a.location_name, a.field_note, COALESCE(a.shift_type, 'FULL_DAY') as shift_type, CASE WHEN a.check_in_image IS NOT NULL AND LENGTH(a.check_in_image) > 100 THEN 1 ELSE 0 END as has_photo FROM attendance_logs a INNER JOIN employees e ON a.employee_id = e.ma_nv WHERE a.record_date = ? AND (e.role IS NULL OR e.role != 'admin')", [todayStr]).catch(() => []),
             query(`
-                SELECT id, type, title, message, ref_month, ref_year, target_ma_nv, is_read, read_at, created_at
-                FROM user_notifications
-                WHERE recipient_ma_nv = 'ADMIN' AND type = 'PERIOD_LOCKED_PAYROLL' AND is_read = 0
-                ORDER BY created_at DESC, id DESC
-                LIMIT 10
-            `).catch(() => []),
-            query(`
                 SELECT id, alert_key, is_read, read_at
                 FROM user_notifications
                 WHERE recipient_ma_nv = ? AND alert_key IS NOT NULL
@@ -401,8 +400,7 @@ class PermissionService {
         const pendingOtCount = pendingOtRows && pendingOtRows[0] ? (Number(pendingOtRows[0].cnt) || 0) : 0;
         const payPeriod = payPeriodRows && payPeriodRows[0] ? payPeriodRows[0] : null;
         const periodLock = lockRows && lockRows[0] ? Boolean(lockRows[0].is_locked) : false;
-        const unreadNotificationCount = (syncedNotifRows || []).filter((n) => Number(n.is_read) === 0).length
-            + (recipientKey === 'ADMIN' ? (Array.isArray(adminNotifRows) ? adminNotifRows.length : 0) : 0);
+        const unreadNotificationCount = (syncedNotifRows || []).filter((n) => Number(n.is_read) === 0).length;
 
         const empList = Array.isArray(totalEmpRows) ? totalEmpRows : [];
         const empMap = {};
@@ -471,9 +469,10 @@ class PermissionService {
 
         const totalEmployees = empList.length;
 
+        const { normalizeCleanDeviceName } = require('../utils/deviceIdentityHelper');
         const fraudAlerts = fraudRows || [];
         const salaryDisputes = disputedRows || [];
-        const deviceAlerts = Array.isArray(deviceRows) ? deviceRows : [];
+        const deviceAlerts = Array.isArray(sharedDeviceRows) ? sharedDeviceRows : [];
         const pendingDevicesCount = deviceAlerts.length;
         const pendingRequestsCount = allowPendingRequests && reqCountRows && reqCountRows[0] ? Number(reqCountRows[0].cnt) : 0;
         const pendingRequests = allowPendingRequests && Array.isArray(reqItemRows) ? reqItemRows : [];
@@ -491,7 +490,7 @@ class PermissionService {
                 read_at: synced ? synced.read_at : null,
                 category: 'fraud',
                 severity: 'critical',
-                title: `Cảnh báo an ninh: ${f.ho_ten || f.actor_id} (${f.actor_id})`,
+                title: `Cảnh báo an ninh: ${f.ho_ten || 'Nhân viên'}`,
                 description: reasonText,
                 created_at: f.created_at || null,
                 target_tab: 'management',
@@ -504,28 +503,22 @@ class PermissionService {
         });
 
         deviceAlerts.forEach((d) => {
-            const isMulti = Number(d.multi_device_alert) === 1;
-            const hasPending = Boolean(d.pending_device_id);
-            const deviceDesc = isMulti && hasPending
-                ? `Phát hiện đăng nhập nhiều máy & chờ duyệt đổi sang ${d.pending_device_name || 'thiết bị mới'}`
-                : isMulti
-                    ? 'Phát hiện đăng nhập nhiều máy khác nhau — cần khóa cố định 1 máy'
-                    : `Yêu cầu đổi sang ${d.pending_device_name || 'thiết bị mới'}: ${d.device_change_reason || 'Cập nhật thiết bị'}`;
-            const synced = notifByKey[`device:${d.ma_nv}`];
+            const cleanDev = normalizeCleanDeviceName(d.device_name || d.device_id || '');
+            const peerDesc = d.shared_with_name ? ` với ${d.shared_with_name}` : '';
             actionableAlerts.push({
-                id: `device_${d.ma_nv}`,
-                notification_id: synced ? synced.id : null,
-                is_read: synced ? Number(synced.is_read) : 0,
-                read_at: synced ? synced.read_at : null,
+                id: `device_${d.ma_nv}_${d.device_id}`,
+                notification_id: null,
+                is_read: 0,
+                read_at: null,
                 category: 'device',
-                severity: 'high',
-                title: `${isMulti ? 'Cảnh báo thiết bị' : 'Duyệt đổi thiết bị'}: ${d.ho_ten || d.ma_nv} (${d.ma_nv})`,
-                description: deviceDesc,
-                created_at: null,
+                severity: 'critical',
+                title: `Cảnh báo dùng chung thiết bị: ${d.ho_ten || 'Nhân viên'}`,
+                description: `Phát hiện dùng chung thiết bị ${cleanDev}${peerDesc}`,
+                created_at: d.last_seen_at || null,
                 target_tab: 'management',
                 target_subtab: 'employees',
                 target_ma_nv: d.ma_nv,
-                target_id: d.ma_nv,
+                target_id: d.device_id,
                 month: null,
                 year: null
             });
@@ -540,7 +533,7 @@ class PermissionService {
                 read_at: synced ? synced.read_at : null,
                 category: 'salary_dispute',
                 severity: 'high',
-                title: `Khiếu nại lương T${s.thang}/${s.nam}: ${s.ho_ten || s.ma_nv} (${s.ma_nv})`,
+                title: `Khiếu nại lương T${s.thang}/${s.nam}: ${s.ho_ten || 'Nhân viên'}`,
                 description: s.dispute_reason || 'Nhân viên báo sai số liệu bảng lương',
                 created_at: s.confirmed_at || null,
                 target_tab: 'management',
@@ -562,7 +555,7 @@ class PermissionService {
                 read_at: synced ? synced.read_at : null,
                 category: 'pending_request',
                 severity: 'medium',
-                title: `${typeLabel}: ${r.ho_ten || r.ma_nv} (${r.ma_nv})`,
+                title: `${typeLabel}: ${r.ho_ten || 'Nhân viên'}`,
                 description: r.reason ? String(r.reason).slice(0, 120) : `Ngày đề nghị: ${r.request_date || ''}`.trim(),
                 created_at: r.created_at || null,
                 target_tab: 'requests',
@@ -574,26 +567,7 @@ class PermissionService {
             });
         });
 
-        const adminNotifs = Array.isArray(adminNotifRows) ? adminNotifRows : [];
-        adminNotifs.forEach((n) => {
-            actionableAlerts.push({
-                id: `notif_${n.id}`,
-                notification_id: n.id,
-                is_read: Number(n.is_read || 0),
-                read_at: n.read_at || null,
-                category: 'period_locked',
-                severity: 'info',
-                title: n.title,
-                description: n.message,
-                created_at: n.created_at || null,
-                target_tab: 'management',
-                target_subtab: 'payroll',
-                target_ma_nv: n.target_ma_nv || null,
-                target_id: n.id,
-                month: n.ref_month || null,
-                year: n.ref_year || null
-            });
-        });
+        const adminNotifs = [];
 
         let mediaQuotaAlert = null;
         if (!currentUser || currentUser.role === 'admin') {

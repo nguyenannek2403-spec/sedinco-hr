@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { safeGet, safePut } from "../utils/api";
 
-export function useNotifications({ limit = 20, autoFetch = true, onError = null } = {}) {
+export function useNotifications({ limit = 50, autoFetch = true, onError = null } = {}) {
   const [filter, setFilter] = useState("all");
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);

@@ -11,14 +11,16 @@ import {
   FileText,
   CheckCircle2,
   AlertTriangle,
+  KeyRound,
   X
 } from "lucide-react";
 import { useModalStack } from "../hooks/useLockBodyScroll";
 import { useTheme } from "../context/ThemeContext";
 
 const CATEGORY_META = {
+  security: { Icon: KeyRound, iconColor: "text-amber-600 dark:text-amber-300", actionLabel: "Đổi mật khẩu" },
   fraud: { Icon: ShieldAlert, iconColor: "text-rose-600 dark:text-rose-400", actionLabel: "Xem & Khóa" },
-  device: { Icon: Smartphone, iconColor: "text-indigo-600 dark:text-indigo-300", actionLabel: "Mở 360°" },
+  device: { Icon: Smartphone, iconColor: "text-indigo-600 dark:text-indigo-300", actionLabel: "Xem thiết bị" },
   salary_dispute: { Icon: DollarSign, iconColor: "text-amber-600 dark:text-amber-300", actionLabel: "Xem phiếu" },
   salary_report: { Icon: FileText, iconColor: "text-[#E11D48] dark:text-rose-400", actionLabel: "Xem & Xác nhận" },
   salary_confirm: { Icon: CheckCircle2, iconColor: "text-emerald-600 dark:text-emerald-400", actionLabel: "Xem bảng lương" },

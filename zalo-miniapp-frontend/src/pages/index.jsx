@@ -69,10 +69,14 @@ export default function HomePage() {
 
   const isManagementView = activeRole === ROLES.ADMIN || activeRole === ROLES.ACCOUNTANT;
 
-  const activeDeviceWarning = checkInDeviceWarning || deviceWarning || null;
-  const shouldShowPasswordModal = Boolean(
-    currentUser && ((mustChangePassword && !skippedPasswordChange) || showAccountModal)
-  );
+  const rawActiveWarn = checkInDeviceWarning || deviceWarning || null;
+  // V73: Popup thiết bị CHỈ xuất hiện khi có dấu hiệu gian lận dùng chung máy (SHARED_DEVICE), không hiện khi đổi máy mới cá nhân
+  const activeDeviceWarning =
+    rawActiveWarn && String(rawActiveWarn.type || "").toUpperCase() === "SHARED_DEVICE"
+      ? rawActiveWarn
+      : null;
+  // V73: Bỏ hoàn toàn auto-popup bắt đổi mật khẩu lúc login; nhắc đổi mật khẩu nằm gọn trong Chuông thông báo
+  const shouldShowPasswordModal = Boolean(currentUser && showAccountModal);
   const handleDismissDeviceWarning = () => {
     setCheckInDeviceWarning(null);
     dismissDeviceWarning();
@@ -89,7 +93,7 @@ export default function HomePage() {
     try {
       setCheckInDeviceWarning(null);
       const user = await login(username, password);
-      showToast(`Đăng nhập thành công với tài khoản ${user?.ho_ten || user?.ma_nv}!`, "success");
+      showToast(`Đăng nhập thành công với tài khoản ${user?.ho_ten || "của bạn"}!`, "success");
     } catch (e) {
       // loginError được useAuth tự động quản lý
     }
@@ -116,6 +120,9 @@ export default function HomePage() {
     }
     setMustChangePassword(false);
     setShowAccountModal(false);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("sedinco:requests-updated"));
+    }
     showToast("Cập nhật tài khoản & bảo mật thành công!", "success");
   };
 
@@ -215,7 +222,7 @@ export default function HomePage() {
         />
       )}
 
-      {/* Modal Tài Khoản & Đổi Mật Khẩu (Khả dụng cho cả 3 Role, có nút Bỏ qua, đổi sau khi là mật khẩu tạm) */}
+      {/* Modal Tài Khoản & Đổi Mật Khẩu (Khả dụng cho cả 3 Role, mở khi bấm Chuông hoặc mục Tài khoản) */}
       {shouldShowPasswordModal && (
         <Suspense fallback={null}>
           <ForcePasswordChangeModal
@@ -223,31 +230,17 @@ export default function HomePage() {
             currentUser={currentUser}
             maNv={currentUser.ma_nv || currentUser.username}
             token={currentUser.token}
-            canClose={!mustChangePassword}
+            canClose={true}
             onClose={() => {
-              if (!mustChangePassword) {
-                setShowAccountModal(false);
-              } else {
-                skipPasswordChange();
-                setShowAccountModal(false);
-              }
+              setShowAccountModal(false);
             }}
-            onSkip={
-              mustChangePassword
-                ? () => {
-                    skipPasswordChange();
-                    setShowAccountModal(false);
-                    showToast("Bạn có thể đổi mật khẩu bất cứ lúc nào trong mục Tài khoản.", "info");
-                  }
-                : null
-            }
             showToast={showToast}
             onPasswordChanged={handlePasswordChanged}
           />
         </Suspense>
       )}
 
-      {/* Cảnh báo mềm thiết bị lạ / dùng chung thiết bị (KHÔNG CHẶN chấm công & đăng nhập) */}
+      {/* Cảnh báo mềm CHỈ kích hoạt khi phát hiện gian lận dùng chung thiết bị (SHARED_DEVICE) */}
       <AppModal
         open={Boolean(currentUser && activeDeviceWarning && !shouldShowPasswordModal)}
         onClose={handleDismissDeviceWarning}
@@ -255,26 +248,17 @@ export default function HomePage() {
         align="center"
         maxWidthClass="max-w-md"
         testId="soft-device-warning-modal"
-        title={
-          activeDeviceWarning?.title ||
-          (String(activeDeviceWarning?.type || "").includes("SHARED")
-            ? "Cảnh báo dùng chung thiết bị"
-            : "Phát hiện đăng nhập từ thiết bị mới")
-        }
+        title={activeDeviceWarning?.title || "Cảnh báo dùng chung thiết bị"}
         subtitle="Thao tác của bạn vẫn được ghi nhận bình thường"
         icon={
-          <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-            String(activeDeviceWarning?.type || "").includes("SHARED")
-              ? "bg-rose-100 text-rose-600 dark:bg-rose-950/70 dark:text-rose-300"
-              : "bg-amber-100 text-amber-600 dark:bg-amber-950/70 dark:text-amber-300"
-          }`}>
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-rose-100 text-rose-600 dark:bg-rose-950/70 dark:text-rose-300">
             <ShieldAlert className="w-5 h-5" />
           </div>
         }
         footer={
           <AppButton
             type="button"
-            variant={String(activeDeviceWarning?.type || "").includes("SHARED") ? "danger" : "primary"}
+            variant="danger"
             size="md"
             fullWidth
             data-testid="dismiss-device-warning-btn"
@@ -289,7 +273,7 @@ export default function HomePage() {
             <p className="leading-relaxed whitespace-normal break-words">
               {activeDeviceWarning.user_message ||
                 activeDeviceWarning.message ||
-                "Hệ thống ghi nhận bạn đang thao tác từ thiết bị khác với thiết bị chính đã đăng ký."}
+                "Thiết bị này hiện được ghi nhận đang sử dụng cho hơn một tài khoản nhân sự trong hệ thống."}
             </p>
             <div className="rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 p-3 space-y-2 text-xs">
               <div className="flex items-start gap-2">
@@ -301,26 +285,9 @@ export default function HomePage() {
                   </div>
                 </div>
               </div>
-              {activeDeviceWarning.primary_device_name && (
-                <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/80 space-y-0.5">
-                  <div className="text-slate-500 dark:text-slate-400">Thiết bị chính đã ghi nhận</div>
-                  <div className="font-semibold text-slate-800 dark:text-slate-100 whitespace-normal break-words">
-                    {activeDeviceWarning.primary_device_name}
-                  </div>
-                </div>
-              )}
-              {String(activeDeviceWarning?.type || "").includes("SHARED") &&
-                (activeDeviceWarning.shared_with_user_label || activeDeviceWarning.shared_with_user_id) && (
-                  <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/80 space-y-0.5">
-                    <div className="text-slate-500 dark:text-slate-400">Tài khoản từng dùng thiết bị này</div>
-                    <div className="font-bold text-rose-600 dark:text-rose-400 whitespace-normal break-words">
-                      {activeDeviceWarning.shared_with_user_label || activeDeviceWarning.shared_with_user_id}
-                    </div>
-                  </div>
-                )}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed whitespace-normal break-words">
-              Thông tin này đã được lưu vào lịch sử thiết bị và gửi báo cáo đối soát cho Quản trị viên. Bạn vẫn có thể tiếp tục sử dụng bình thường.
+              Thông tin này đã được ghi nhận để Quản trị viên đối soát. Bạn vẫn có thể tiếp tục sử dụng bình thường.
             </p>
           </div>
         )}

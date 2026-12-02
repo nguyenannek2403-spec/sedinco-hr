@@ -56,7 +56,7 @@ export default function WorkerDashboard({
     loadMore: loadMoreNotifs,
     markRead,
     markAllRead
-  } = useNotifications({ limit: 20, autoFetch: true });
+  } = useNotifications({ limit: 50, autoFetch: true });
   const [isBellOpen, setIsBellOpen] = useState(false);
 
   const [payslipModal, setPayslipModal] = useState({
@@ -98,6 +98,19 @@ export default function WorkerDashboard({
     const cat = String(notif.category || "").toLowerCase();
     const targetTab = String(notif.target_tab || "").toLowerCase();
     const type = String(notif.type || "").toLowerCase();
+
+    if (
+      cat === "security" ||
+      targetTab === "change_password" ||
+      type === "password_change_reminder"
+    ) {
+      if (typeof onChangePasswordRequest === "function") {
+        onChangePasswordRequest();
+      } else {
+        setActiveTab("profile");
+      }
+      return;
+    }
 
     if (
       cat === "request" ||

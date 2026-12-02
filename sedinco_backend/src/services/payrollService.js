@@ -74,7 +74,11 @@ class PayrollService {
             ORDER BY e.ma_nv ASC
             LIMIT ? OFFSET ?
         `;
-        const emps = await query(sql, [defaultStandardDays, m, y, limit, offset]);
+        const notificationService = require('./notificationService');
+        const [emps, nameMap] = await Promise.all([
+            query(sql, [defaultStandardDays, m, y, limit, offset]),
+            notificationService.getPersonnelDisplayMap(query)
+        ]);
         if (!emps || emps.length === 0) return [];
 
         const periodRows = await query(
@@ -262,7 +266,12 @@ class PayrollService {
                         : 'UNPAID',
                 employee_paid_at: emp.employee_paid_at || null,
                 employee_paid_at_vn: formatVietnamDateTime(emp.employee_paid_at),
-                employee_paid_by: emp.employee_paid_by || null,
+                employee_paid_by: emp.employee_paid_by
+                    ? notificationService.resolveDisplayActorName(emp.employee_paid_by, nameMap, 'Quản trị viên')
+                    : null,
+                employee_paid_by_name: emp.employee_paid_by
+                    ? notificationService.resolveDisplayActorName(emp.employee_paid_by, nameMap, 'Quản trị viên')
+                    : null,
                 warning: calc.warning || null
             };
         });
@@ -313,7 +322,8 @@ class PayrollService {
 
         const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
 
-        const [logs, otRegs, approvedReqs, lockRows, periodRows] = await Promise.all([
+        const notificationService = require('./notificationService');
+        const [logs, otRegs, approvedReqs, lockRows, periodRows, nameMap] = await Promise.all([
             query(
                 `SELECT employee_id, DATE_FORMAT(record_date, "%Y-%m-%d") as record_date_iso, record_date,
                         status, ot_hours, check_in_time, check_out_time, late_minutes, early_leave_minutes, work_hours,
@@ -350,7 +360,8 @@ class PayrollService {
                 [ma_nv, `${monthEndInclusive} 23:59:59`, `${startDateStr} 00:00:00`, startDateStr, monthEndInclusive]
             ).catch(() => []),
             query('SELECT is_locked, locked_by, locked_at FROM period_locks WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => []),
-            query('SELECT status, payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => [])
+            query('SELECT status, payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => []),
+            notificationService.getPersonnelDisplayMap(query)
         ]);
         const safeLogs = logs || [];
         const safeOtRegs = otRegs || [];
@@ -483,10 +494,39 @@ class PayrollService {
                     : 'UNPAID',
             employee_paid_at: emp.employee_paid_at || null,
             employee_paid_at_vn: formatVietnamDateTime(emp.employee_paid_at),
-            employee_paid_by: emp.employee_paid_by || null,
+            employee_paid_by: emp.employee_paid_by
+                ? notificationService.resolveDisplayActorName(emp.employee_paid_by, nameMap, 'Quản trị viên')
+                : null,
+            employee_paid_by_name: emp.employee_paid_by
+                ? notificationService.resolveDisplayActorName(emp.employee_paid_by, nameMap, 'Quản trị viên')
+                : null,
             warning: calc.warning || null,
-            daily_logs: calc.daily_breakdown || safeLogs,
-            daily_details: calc.daily_breakdown || safeLogs
+            daily_logs: (calc.daily_breakdown || safeLogs).map((d) => ({
+                ...d,
+                proxy_by: d.proxy_by ? notificationService.resolveDisplayActorName(d.proxy_by, nameMap, 'Quản trị viên') : null,
+                proxy_by_name: d.proxy_by ? notificationService.resolveDisplayActorName(d.proxy_by, nameMap, 'Quản trị viên') : null,
+                linked_requests: Array.isArray(d.linked_requests)
+                    ? d.linked_requests.map((lr) => {
+                          const appName = lr.approved_by
+                              ? notificationService.resolveDisplayActorName(lr.approved_by, nameMap, 'Quản trị viên')
+                              : null;
+                          return { ...lr, approved_by: appName, approved_by_name: appName, approver_name: appName };
+                      })
+                    : []
+            })),
+            daily_details: (calc.daily_breakdown || safeLogs).map((d) => ({
+                ...d,
+                proxy_by: d.proxy_by ? notificationService.resolveDisplayActorName(d.proxy_by, nameMap, 'Quản trị viên') : null,
+                proxy_by_name: d.proxy_by ? notificationService.resolveDisplayActorName(d.proxy_by, nameMap, 'Quản trị viên') : null,
+                linked_requests: Array.isArray(d.linked_requests)
+                    ? d.linked_requests.map((lr) => {
+                          const appName = lr.approved_by
+                              ? notificationService.resolveDisplayActorName(lr.approved_by, nameMap, 'Quản trị viên')
+                              : null;
+                          return { ...lr, approved_by: appName, approved_by_name: appName, approver_name: appName };
+                      })
+                    : []
+            }))
         };
     }
 
@@ -715,56 +755,39 @@ class PayrollService {
                 ).catch(() => {});
             }
 
-            const notifAlertKey = normalizedStatus === 'RECEIVED'
-                ? `salary_received_admin_${m}_${y}_${ma_nv}`
-                : `salary_confirm_admin_${m}_${y}_${ma_nv}`;
-            const notifType = normalizedStatus === 'RECEIVED'
-                ? 'SALARY_RECEIVED'
-                : normalizedStatus === 'CONFIRMED'
-                    ? 'SALARY_CONFIRMED'
-                    : 'SALARY_DISPUTED';
-            const notifTitle = normalizedStatus === 'RECEIVED'
-                ? `💰 ${empName} (${ma_nv}) đã nhận đủ lương T${m}/${y}`
-                : normalizedStatus === 'CONFIRMED'
-                    ? `✓ ${empName} (${ma_nv}) đã đọc báo cáo lương T${m}/${y}`
-                    : `⚠️ ${empName} (${ma_nv}) báo sai sót lương T${m}/${y}`;
-            const notifMessage = normalizedStatus === 'RECEIVED'
-                ? `${empName} (${ma_nv}) đã xác nhận nhận đủ lương Tháng ${m}/${y}.`
-                : normalizedStatus === 'CONFIRMED'
-                    ? `${empName} (${ma_nv}) đã xác nhận đã đọc báo cáo lương Tháng ${m}/${y}.`
-                    : `${empName} (${ma_nv}) báo sai sót lương Tháng ${m}/${y}: "${cleanDisputeNote}"`;
-
-            await txQuery(`
-                INSERT INTO user_notifications (
-                    recipient_ma_nv, alert_key, type, category, severity,
-                    title, message, ref_month, ref_year,
-                    target_ma_nv, target_tab, target_subtab, target_id, is_read, read_at, created_at
-                )
-                VALUES ('ADMIN', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'management', 'payroll', ?, 0, NULL, NOW())
-                ON DUPLICATE KEY UPDATE
-                    type = VALUES(type),
-                    category = VALUES(category),
-                    severity = VALUES(severity),
-                    title = VALUES(title),
-                    message = VALUES(message),
-                    target_tab = VALUES(target_tab),
-                    target_subtab = VALUES(target_subtab),
-                    target_id = VALUES(target_id),
-                    is_read = 0,
-                    read_at = NULL,
-                    created_at = NOW()
-            `, [
-                notifAlertKey,
-                notifType,
-                normalizedStatus === 'DISPUTED' ? 'salary_dispute' : 'salary_confirm',
-                normalizedStatus === 'DISPUTED' ? 'high' : 'info',
-                notifTitle.slice(0, 255),
-                notifMessage.slice(0, 1000),
-                m,
-                y,
-                ma_nv,
-                `${m}-${y}`
-            ]);
+            // V73: CHỈ bắn thông báo vào chuông Admin khi nhân viên gửi KHIẾU NẠI / BÁO SAI LỆCH LƯƠNG (cắt bỏ RECEIVED / CONFIRMED)
+            if (normalizedStatus === 'DISPUTED') {
+                const notifTitle = `⚠️ ${empName} báo sai sót lương T${m}/${y}`;
+                const notifMessage = `${empName} báo sai sót lương Tháng ${m}/${y}: "${cleanDisputeNote}"`;
+                await txQuery(`
+                    INSERT INTO user_notifications (
+                        recipient_ma_nv, alert_key, type, category, severity,
+                        title, message, ref_month, ref_year,
+                        target_ma_nv, target_tab, target_subtab, target_id, is_read, read_at, created_at
+                    )
+                    VALUES ('ADMIN', ?, 'SALARY_DISPUTED', 'salary_dispute', 'high', ?, ?, ?, ?, ?, 'management', 'payroll', ?, 0, NULL, NOW())
+                    ON DUPLICATE KEY UPDATE
+                        type = VALUES(type),
+                        category = VALUES(category),
+                        severity = VALUES(severity),
+                        title = VALUES(title),
+                        message = VALUES(message),
+                        target_tab = VALUES(target_tab),
+                        target_subtab = VALUES(target_subtab),
+                        target_id = VALUES(target_id),
+                        is_read = 0,
+                        read_at = NULL,
+                        created_at = NOW()
+                `, [
+                    `salary_confirm_admin_${m}_${y}_${ma_nv}`,
+                    notifTitle.slice(0, 255),
+                    notifMessage.slice(0, 1000),
+                    m,
+                    y,
+                    ma_nv,
+                    `${m}-${y}`
+                ]);
+            }
         });
         } catch (dbErr) {
             if (uploadedDisputeMedia?.files?.length > 0) {
@@ -942,12 +965,13 @@ class PayrollService {
             error.statusCode = 400;
             throw error;
         }
-        const empRows = await query('SELECT ma_nv, role FROM employees WHERE ma_nv = ? LIMIT 1', [cleanMaNv]);
+        const empRows = await query('SELECT ma_nv, ho_ten, role FROM employees WHERE ma_nv = ? LIMIT 1', [cleanMaNv]);
         if (!empRows || empRows.length === 0) {
-            const error = new Error(`Không tìm thấy nhân viên ${cleanMaNv}!`);
+            const error = new Error('Không tìm thấy nhân viên!');
             error.statusCode = 404;
             throw error;
         }
+        const targetEmpName = empRows[0].ho_ten || 'nhân viên';
         if (empRows[0].role === 'admin') {
             const error = new Error('Tài khoản Quản trị viên không thuộc danh sách nhận lương!');
             error.statusCode = 400;
@@ -1058,8 +1082,8 @@ class PayrollService {
             dispute_status: isKeepingDispute ? 'OPEN' : 'RESOLVED',
             salary_confirm_status: cleanConfirmStatus,
             message: isKeepingDispute
-                ? `Đã gửi phản hồi xử lý cho nhân viên ${cleanMaNv} (Tháng ${m}/${y})!`
-                : `Đã giải quyết khiếu nại lương của nhân viên ${cleanMaNv} (Tháng ${m}/${y})!`
+                ? `Đã gửi phản hồi xử lý cho ${targetEmpName} (Tháng ${m}/${y})!`
+                : `Đã giải quyết khiếu nại lương của ${targetEmpName} (Tháng ${m}/${y})!`
         };
     }
 
@@ -1150,7 +1174,7 @@ class PayrollService {
 
         return {
             success: true,
-            message: `Đã lưu điều chỉnh lương cho ${ma_nv} (Tháng ${m}/${y})!`,
+            message: `Đã lưu điều chỉnh lương cho ${updatedSlip?.ho_ten || 'nhân viên'} (Tháng ${m}/${y})!`,
             data: updatedSlip
         };
     }
@@ -1498,13 +1522,21 @@ class PayrollService {
             });
         }
 
+        const notificationService = require('./notificationService');
+        const nameMap = await notificationService.getPersonnelDisplayMap(query);
+        if (payoutRow && payoutRow.employee_paid_by) {
+            const actorName = notificationService.resolveDisplayActorName(payoutRow.employee_paid_by, nameMap, 'Quản trị viên');
+            payoutRow.employee_paid_by = actorName;
+            payoutRow.employee_paid_by_name = actorName;
+        }
+
         return {
             success: true,
             message: payoutRow.already_paid
-                ? `Nhân viên ${payoutRow.ho_ten || cleanMaNv} đã được xác nhận chuyển khoản lương tháng ${m}/${y} trước đó.`
+                ? `Nhân viên ${payoutRow.ho_ten || 'này'} đã được xác nhận chuyển khoản lương tháng ${m}/${y} trước đó.`
                 : cleanStatus === 'PAID'
-                    ? `Đã xác nhận chuyển khoản lương tháng ${m}/${y} cho ${payoutRow.ho_ten || cleanMaNv}!`
-                    : `Đã đặt lại trạng thái chưa chuyển khoản cho ${payoutRow.ho_ten || cleanMaNv}.`,
+                    ? `Đã xác nhận chuyển khoản lương tháng ${m}/${y} cho ${payoutRow.ho_ten || 'nhân viên'}!`
+                    : `Đã đặt lại trạng thái chưa chuyển khoản cho ${payoutRow.ho_ten || 'nhân viên'}.`,
             data: payoutRow
         };
     }

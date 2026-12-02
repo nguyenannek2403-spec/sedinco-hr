@@ -154,7 +154,7 @@ export default function ForcePasswordChangeModal({
             disableClose={!canClose || loading}
             showCloseX={Boolean(canClose)}
             title={canClose ? 'Tài Khoản & Bảo Mật' : 'Đổi Mật Khẩu Mới'}
-            subtitle={`${currentUser?.ho_ten || ''} (${currentUser?.login_username || maNv || ''})`.trim()}
+            subtitle={currentUser?.ho_ten || 'Cài đặt bảo mật tài khoản'}
             maxWidthClass="max-w-md"
             footer={
                 <div className="flex flex-col gap-2">
@@ -207,9 +207,11 @@ export default function ForcePasswordChangeModal({
                                 BẢO MẬT TÀI KHOẢN SEDINCO
                             </span>
                             <p className="text-xs sm:text-sm text-[#111C2D] dark:text-slate-200 font-semibold leading-snug mt-0.5 whitespace-normal break-words">
-                                {canClose
-                                    ? <>Tùy chỉnh <strong>Tên đăng nhập (SĐT)</strong> và <strong>Mật khẩu</strong> cho <strong>{currentUser?.ho_ten || maNv}</strong>.</>
-                                    : <>Tài khoản <strong>{maNv}</strong> đang dùng mật khẩu ban đầu. Bạn có thể đổi ngay hoặc bấm Bỏ qua để vào làm việc.</>}
+                                {Boolean(currentUser?.must_change_password)
+                                    ? <>Tài khoản <strong>{currentUser?.ho_ten || 'của bạn'}</strong> đang dùng mật khẩu mặc định ban đầu. Bạn có thể đổi sang mật khẩu dễ nhớ ngay dưới đây.</>
+                                    : canClose
+                                        ? <>Tùy chỉnh <strong>Tên đăng nhập (SĐT)</strong> và <strong>Mật khẩu</strong> cho <strong>{currentUser?.ho_ten || 'tài khoản của bạn'}</strong>.</>
+                                        : <>Tài khoản <strong>{currentUser?.ho_ten || 'của bạn'}</strong> đang dùng mật khẩu ban đầu. Bạn có thể đổi ngay hoặc đóng để đổi sau.</>}
                             </p>
                         </div>
                     </div>

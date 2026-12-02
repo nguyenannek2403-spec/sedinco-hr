@@ -8,9 +8,13 @@ const departmentService = require('./departmentService');
 const {
     computeDeviceShortTag,
     resolveFriendlyDeviceName,
+    normalizeCleanDeviceName,
     sanitizeSingleDeviceModelName,
     safeParseKnownDevices,
-    formatVnDateTimeIso
+    formatVnDateTimeIso,
+    getEmployeeDeviceSessions,
+    resetSingleUserDevices,
+    resetAllEmployeesDevices
 } = require('../utils/deviceIdentityHelper');
 
 function normalizePhone(raw) {
@@ -239,21 +243,23 @@ const sanitizeEmployeeRecord = (emp, monthlyQuota = 1, paidUsageMap = null) => {
             current_month_paid_leave_used: 0
         };
     }
-    const deviceHistory = safeParseKnownDevices(base.known_devices_json);
-    const dbBoundName = base.bound_device_name ? sanitizeSingleDeviceModelName(base.bound_device_name) : null;
+    const rawHistory = safeParseKnownDevices(base.known_devices_json);
+    const deviceHistory = rawHistory.slice(-5).map((d) => ({
+        ...d,
+        device_name: normalizeCleanDeviceName(d?.device_name || d?.device_id || '')
+    }));
+    const rawLastName = base.last_login_device_name || base.bound_device_name || null;
+    const cleanLastName = rawLastName ? normalizeCleanDeviceName(rawLastName) : null;
     const latestHistName = deviceHistory.length > 0 && deviceHistory[deviceHistory.length - 1]?.device_name
-        ? sanitizeSingleDeviceModelName(deviceHistory[deviceHistory.length - 1].device_name)
+        ? deviceHistory[deviceHistory.length - 1].device_name
         : null;
-    base.bound_device_name = dbBoundName;
-    base.primary_device_id = base.bound_device_id || null;
-    base.primary_device_name = dbBoundName;
-    base.primary_device_set_at = base.primary_device_set_at || null;
+    base.bound_device_name = cleanLastName;
     base.last_login_device_id = base.last_login_device_id || null;
-    base.last_login_device_name = base.last_login_device_name || null;
+    base.last_login_device_name = cleanLastName;
     base.last_login_at = base.last_login_at || null;
     base.must_change_password = Boolean(base.must_change_password);
     base.device_history = deviceHistory;
-    base.current_device = base.last_login_device_name || dbBoundName || latestHistName || null;
+    base.current_device = cleanLastName || latestHistName || null;
     base.monthly_paid_leave_limit = monthlyQuota;
     base.current_month_paid_leave_used = paidUsageMap ? (paidUsageMap.get(base.ma_nv) || 0) : 0;
     return base;
@@ -452,6 +458,14 @@ class EmployeeService {
                 resource: 'employees',
                 details: { ma_nv: finalMaNv, ho_ten, phone: cleanPhone, login_username: finalLoginUsername, role: normalizedRole }
             });
+        }
+
+        if (mustChangePassword === 1 && normalizedRole !== 'admin') {
+            const notificationService = require('./notificationService');
+            await notificationService.syncPasswordReminderNotification(
+                { ma_nv: finalMaNv, role: normalizedRole },
+                { resetUnread: true }
+            ).catch(() => {});
         }
 
         return { 
@@ -741,6 +755,14 @@ class EmployeeService {
                 resource: 'employees',
                 details: { ma_nv: id, updated_fields: Object.keys(data || {}), docs_uploaded: hasStagedDocuments ? stagedDocumentFiles.length : 0 }
             });
+        }
+
+        if ((current_user && current_user.role === 'admin') && new_password && String(new_password).trim().length > 0) {
+            const notificationService = require('./notificationService');
+            await notificationService.syncPasswordReminderNotification(
+                { ma_nv: id, role: existingTarget.role || 'worker' },
+                { resetUnread: true }
+            ).catch(() => {});
         }
 
         return { success: true, data: { avatar_url: sanitizedNextAvatar !== undefined ? sanitizedNextAvatar : existingTarget.avatar_url } };
@@ -1296,7 +1318,7 @@ class EmployeeService {
     }
 
     /**
-     * V70 Admin: Xem chi tiết thiết bị chính + lịch sử thiết bị đăng nhập/chấm công (+07:00)
+     * V73 Admin: Xem danh sách phiên thiết bị kiểu Facebook (ONLINE/OFFLINE, tối đa 5 máy, tên rút gọn)
      */
     async getEmployeeDeviceHistory(ma_nv) {
         const cleanId = String(ma_nv || '').trim();
@@ -1306,8 +1328,7 @@ class EmployeeService {
             throw err;
         }
         const empRows = await query(
-            `SELECT ma_nv, ho_ten, role, bound_device_id, bound_device_name, primary_device_set_at,
-                    last_login_device_id, last_login_device_name, last_login_at, known_devices_json
+            `SELECT ma_nv, ho_ten, role, last_login_device_id, last_login_device_name, last_login_at
              FROM employees WHERE ma_nv = ? LIMIT 1`,
             [cleanId]
         );
@@ -1317,172 +1338,35 @@ class EmployeeService {
             throw err;
         }
         const emp = empRows[0];
-        const logs = await query(
-            `SELECT id, employee_id, device_id, device_name, action_type, warning_type,
-                    shared_with_user_id, shared_with_user_label, ip_address, created_at
-             FROM user_device_logs
-             WHERE employee_id = ?
-             ORDER BY created_at DESC, id DESC
-             LIMIT 60`,
-            [emp.ma_nv]
-        ).catch(() => []);
-
-        const primaryId = emp.bound_device_id || null;
-        const primaryName = emp.bound_device_name ? sanitizeSingleDeviceModelName(emp.bound_device_name) : null;
-
-        let history = (logs || []).map((row) => ({
-            id: row.id,
-            device_id: row.device_id,
-            device_name: sanitizeSingleDeviceModelName(row.device_name || row.device_id),
-            short_tag: computeDeviceShortTag(row.device_id),
-            action_type: row.action_type || 'LOGIN',
-            warning_type: row.warning_type || 'NONE',
-            shared_with_user_id: row.shared_with_user_id || null,
-            shared_with_user_label: row.shared_with_user_label || null,
-            ip_address: row.ip_address || null,
-            is_primary: Boolean(primaryId && row.device_id === primaryId),
-            created_at: formatVnDateTimeIso(row.created_at)
-        }));
-
-        if (history.length === 0) {
-            const fallbackKnown = safeParseKnownDevices(emp.known_devices_json);
-            history = fallbackKnown
-                .slice()
-                .reverse()
-                .map((d, idx) => ({
-                    id: `known_${idx}`,
-                    device_id: d.device_id || '',
-                    device_name: sanitizeSingleDeviceModelName(d.device_name || d.device_id),
-                    short_tag: d.short_tag || computeDeviceShortTag(d.device_id || ''),
-                    action_type: String(d.source || 'LOGIN').toUpperCase(),
-                    warning_type: 'NONE',
-                    shared_with_user_id: null,
-                    shared_with_user_label: null,
-                    ip_address: d.ip || null,
-                    is_primary: Boolean(primaryId && d.device_id === primaryId),
-                    created_at: formatVnDateTimeIso(d.last_seen || d.first_seen)
-                }));
-        }
+        const sessions = await getEmployeeDeviceSessions(emp.ma_nv);
 
         return {
             ma_nv: emp.ma_nv,
             ho_ten: emp.ho_ten,
-            primary_device: primaryId
-                ? {
-                      device_id: primaryId,
-                      device_name: primaryName,
-                      short_tag: computeDeviceShortTag(primaryId),
-                      set_at: formatVnDateTimeIso(emp.primary_device_set_at)
-                  }
-                : null,
             last_login: emp.last_login_device_id
                 ? {
                       device_id: emp.last_login_device_id,
-                      device_name: sanitizeSingleDeviceModelName(emp.last_login_device_name || emp.last_login_device_id),
+                      device_name: normalizeCleanDeviceName(emp.last_login_device_name || emp.last_login_device_id),
                       at: formatVnDateTimeIso(emp.last_login_at)
                   }
                 : null,
-            history
+            sessions,
+            history: sessions
         };
     }
 
     /**
-     * V70 Admin: Đặt 1 thiết bị làm Thiết bị chính mới cho nhân viên (1 chạm, không khóa tài khoản).
+     * V73 Admin: Reset thiết bị của 1 nhân sự & thu hồi token cũ
      */
-    async setEmployeePrimaryDevice(ma_nv, { device_id, device_name = null } = {}, current_user = null) {
-        const cleanId = String(ma_nv || '').trim();
-        const targetDeviceId = String(device_id || '').trim().slice(0, 128);
-        if (!cleanId || !targetDeviceId) {
-            const err = new Error('Vui lòng cung cấp mã nhân viên và mã thiết bị cần đặt làm máy chính!');
-            err.statusCode = 400;
-            throw err;
-        }
-        const rows = await query(
-            'SELECT ma_nv, ho_ten, role, known_devices_json FROM employees WHERE ma_nv = ? LIMIT 1',
-            [cleanId]
-        );
-        if (!rows || rows.length === 0) {
-            const err = new Error('Không tìm thấy nhân viên!');
-            err.statusCode = 404;
-            throw err;
-        }
-        const emp = rows[0];
-        if (emp.role === 'admin') {
-            const err = new Error('Tài khoản Quản trị viên không sử dụng thiết bị chính!');
-            err.statusCode = 400;
-            throw err;
-        }
+    async resetUserDevices(userId, current_user = null) {
+        return resetSingleUserDevices(userId, current_user);
+    }
 
-        const logMatch = await query(
-            'SELECT device_name FROM user_device_logs WHERE employee_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 1',
-            [emp.ma_nv, targetDeviceId]
-        ).catch(() => []);
-        const known = safeParseKnownDevices(emp.known_devices_json);
-        const knownMatch = known.find((d) => d.device_id === targetDeviceId);
-        const resolvedName = sanitizeSingleDeviceModelName(
-            device_name || logMatch?.[0]?.device_name || knownMatch?.device_name || targetDeviceId
-        );
-        const now = new Date();
-        const shortTag = computeDeviceShortTag(targetDeviceId);
-
-        const updatedKnown = known.map((d) => ({
-            ...d,
-            is_primary: d.device_id === targetDeviceId
-        }));
-        if (!updatedKnown.some((d) => d.device_id === targetDeviceId)) {
-            updatedKnown.push({
-                device_id: targetDeviceId,
-                device_name: resolvedName,
-                short_tag: shortTag,
-                first_seen: now.toISOString(),
-                last_seen: now.toISOString(),
-                source: 'admin_set_primary',
-                is_primary: true,
-                login_count: 1
-            });
-        }
-
-        await query(
-            `UPDATE employees
-             SET bound_device_id = ?,
-                 bound_device_name = ?,
-                 primary_device_set_at = ?,
-                 known_devices_json = ?,
-                 multi_device_alert = 0,
-                 pending_device_id = NULL,
-                 pending_device_name = NULL,
-                 device_change_reason = NULL
-             WHERE ma_nv = ?`,
-            [targetDeviceId, resolvedName, now, JSON.stringify(updatedKnown.slice(-20)), emp.ma_nv]
-        );
-        invalidateUserCache(emp.ma_nv);
-
-        await logAuditEvent({
-            actor_id: current_user?.username || current_user?.ma_nv || 'admin',
-            actor_role: 'admin',
-            action: 'SET_PRIMARY_DEVICE',
-            resource: 'employee_device',
-            details: {
-                target_ma_nv: emp.ma_nv,
-                primary_device_id: targetDeviceId,
-                primary_device_name: resolvedName,
-                short_tag: shortTag
-            }
-        });
-
-        return {
-            success: true,
-            message: `Đã đặt ${resolvedName} (#${shortTag}) làm thiết bị chính mới cho ${emp.ho_ten || emp.ma_nv}!`,
-            data: {
-                ma_nv: emp.ma_nv,
-                primary_device: {
-                    device_id: targetDeviceId,
-                    device_name: resolvedName,
-                    short_tag: shortTag,
-                    set_at: formatVnDateTimeIso(now)
-                }
-            }
-        };
+    /**
+     * V73 Admin: Reset toàn bộ phiên thiết bị nhân viên (trừ phiên hiện tại của Admin) & thu hồi token nhân sự
+     */
+    async resetAllDevices(current_user = null, currentDeviceId = null) {
+        return resetAllEmployeesDevices(current_user, currentDeviceId);
     }
 
     /**

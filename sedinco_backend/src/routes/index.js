@@ -15,6 +15,7 @@ const clientErrorRoutes = require('./clientErrorRoutes');
 const notificationRoutes = require('./notificationRoutes');
 const mediaRoutes = require('./mediaRoutes');
 const webhookRoutes = require('./webhookRoutes');
+const employeeController = require('../controllers/employeeController');
 const permissionController = require('../controllers/permissionController');
 const { authenticateToken, requireRole } = require('../middlewares/authMiddleware');
 
@@ -24,7 +25,9 @@ router.use('/attendance', attendanceRoutes); // /api/attendance
 router.use('/payroll', payrollRoutes); // /api/payroll
 router.use('/requests', requestRoutes); // /api/requests
 router.use('/employees', employeeRoutes); // /api/employees
-router.use('/users', employeeRoutes); // Alias V70 (/api/users/:id/device-history, /api/users/:id/primary-device)
+router.use('/users', employeeRoutes); // Alias V70 (/api/users/:id/device-history)
+router.post('/admin/devices/reset/:userId', authenticateToken, requireRole(['admin']), (req, res, next) => employeeController.resetUserDevices(req, res, next));
+router.post('/admin/devices/reset-all', authenticateToken, requireRole(['admin']), (req, res, next) => employeeController.resetAllDevices(req, res, next));
 router.use('/company', companyRoutes); // /api/company
 router.use('/departments', departmentRoutes); // /api/departments
 router.use('/holidays', holidayRoutes); // /api/holidays

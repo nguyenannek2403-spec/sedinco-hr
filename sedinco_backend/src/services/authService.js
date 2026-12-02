@@ -12,7 +12,9 @@ const {
 } = require('../middlewares/authMiddleware');
 const {
     recordEmployeeDeviceActivity,
+    markDeviceSessionLoggedOut,
     parseDeviceIdentity,
+    normalizeCleanDeviceName,
     sanitizeSingleDeviceModelName,
     safeParseKnownDevices
 } = require('../utils/deviceIdentityHelper');
@@ -37,22 +39,22 @@ function attachDbDeviceState(safeTarget, rawEmp, isPureAdmin) {
         safeTarget.pending_device_name = null;
         return safeTarget;
     }
-    const deviceHistory = safeParseKnownDevices(rawEmp?.known_devices_json);
-    const dbBoundName = rawEmp?.bound_device_name
-        ? sanitizeSingleDeviceModelName(rawEmp.bound_device_name)
-        : null;
+    const rawHistory = safeParseKnownDevices(rawEmp?.known_devices_json);
+    const deviceHistory = rawHistory.slice(-5).map((d) => ({
+        ...d,
+        device_name: normalizeCleanDeviceName(d?.device_name || d?.device_id || '')
+    }));
+    const rawLastName = rawEmp?.last_login_device_name || rawEmp?.bound_device_name || null;
+    const cleanLastName = rawLastName ? normalizeCleanDeviceName(rawLastName) : null;
     const latestHistName = deviceHistory.length > 0 && deviceHistory[deviceHistory.length - 1]?.device_name
-        ? sanitizeSingleDeviceModelName(deviceHistory[deviceHistory.length - 1].device_name)
+        ? deviceHistory[deviceHistory.length - 1].device_name
         : null;
-    safeTarget.bound_device_name = dbBoundName;
-    safeTarget.primary_device_id = rawEmp?.bound_device_id || null;
-    safeTarget.primary_device_name = dbBoundName;
-    safeTarget.primary_device_set_at = rawEmp?.primary_device_set_at || null;
+    safeTarget.bound_device_name = cleanLastName;
     safeTarget.last_login_device_id = rawEmp?.last_login_device_id || null;
-    safeTarget.last_login_device_name = rawEmp?.last_login_device_name || null;
+    safeTarget.last_login_device_name = cleanLastName;
     safeTarget.last_login_at = rawEmp?.last_login_at || null;
     safeTarget.device_history = deviceHistory;
-    safeTarget.current_device = safeTarget.last_login_device_name || dbBoundName || latestHistName || null;
+    safeTarget.current_device = cleanLastName || latestHistName || null;
     return safeTarget;
 }
 const {
@@ -486,8 +488,17 @@ class AuthService {
             ip_address
         });
 
-        // Kiểm tra cờ must_change_password
+        // Kiểm tra cờ must_change_password (V73: Không ép popup, đồng bộ vào Chuông thông báo)
         const mustChange = Boolean(emp.must_change_password);
+        const notificationService = require('./notificationService');
+        if (mustChange) {
+            await notificationService.syncPasswordReminderNotification(
+                { ma_nv: emp.ma_nv, role },
+                { resetUnread: true }
+            ).catch(() => {});
+        } else {
+            await notificationService.clearPasswordReminderNotification(emp.ma_nv).catch(() => {});
+        }
         const deviceWarning = devActivity?.deviceWarning || null;
 
         return { 
@@ -619,6 +630,15 @@ class AuthService {
         });
 
         const mustChange = Boolean(admin.must_change_password);
+        const notificationService = require('./notificationService');
+        if (mustChange) {
+            await notificationService.syncPasswordReminderNotification(
+                { username: admin.username, role: 'admin' },
+                { resetUnread: true }
+            ).catch(() => {});
+        } else {
+            await notificationService.clearPasswordReminderNotification('ADMIN').catch(() => {});
+        }
 
         return { 
             success: true, 
@@ -802,6 +822,10 @@ class AuthService {
             await query(`UPDATE employees SET ${setParts.join(', ')} WHERE ma_nv = ?`, params);
         }
         invalidateUserCache(ma_nv);
+        if (hashedNew) {
+            const notificationService = require('./notificationService');
+            await notificationService.clearPasswordReminderNotification(isPureAdmin ? 'ADMIN' : ma_nv).catch(() => {});
+        }
 
         await logAuditEvent({
             actor_id: currentActorId || ma_nv,
@@ -1078,6 +1102,17 @@ class AuthService {
             );
             if (admRows && admRows.length > 0) {
                 const adm = admRows[0];
+                if (deviceCtx && deviceCtx.device_id) {
+                    await recordEmployeeDeviceActivity({ username: adm.username, ho_ten: adm.ho_ten, role: 'admin' }, {
+                        device_id: deviceCtx.device_id,
+                        device_name: deviceCtx.device_name || null,
+                        user_agent: deviceCtx.user_agent || '',
+                        ip_address: deviceCtx.ip_address || '',
+                        source: 'session_sync',
+                        action_type: 'SESSION_SYNC',
+                        notify_admin: false
+                    }).catch(() => {});
+                }
                 const safeAdm = sanitizeUserResponse(adm);
                 safeAdm.role = 'admin';
                 safeAdm.phone = adm.phone || null;
@@ -1105,6 +1140,11 @@ class AuthService {
             return { success: false, statusCode: 404, message: 'Không tìm thấy nhân viên!' };
         }
         invalidateUserCache(ma_nv);
+        const notificationService = require('./notificationService');
+        await notificationService.syncPasswordReminderNotification(
+            { ma_nv, role: 'worker' },
+            { resetUnread: true }
+        ).catch(() => {});
         await logAuditEvent({
             actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'admin',
             actor_role: current_user ? current_user.role : 'admin',
@@ -1132,6 +1172,11 @@ class AuthService {
             return { success: false, statusCode: 404, message: 'Không tìm thấy nhân viên!' };
         }
         invalidateUserCache(ma_nv);
+        const notificationService = require('./notificationService');
+        await notificationService.syncPasswordReminderNotification(
+            { ma_nv, role: 'worker' },
+            { resetUnread: true }
+        ).catch(() => {});
         await logAuditEvent({
             actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'admin',
             actor_role: current_user ? current_user.role : 'admin',
@@ -1335,6 +1380,28 @@ class AuthService {
 
     async recordKnownLegitIp(ma_nv, ip) {
         return recordKnownLegitIp(ma_nv, ip);
+    }
+
+    async logout(current_user, { device_id = null, ip_address = '' } = {}) {
+        if (!current_user || (!current_user.ma_nv && !current_user.username)) {
+            return { success: true, updated: 0, message: 'Đã đăng xuất an toàn.' };
+        }
+        const actorId = current_user.ma_nv || current_user.username;
+        const cleanDevId = device_id ? String(device_id).trim().slice(0, 128) : null;
+        const result = await markDeviceSessionLoggedOut(current_user, cleanDevId);
+        await logAuditEvent({
+            actor_id: actorId,
+            actor_role: current_user.role || 'worker',
+            action: 'LOGOUT',
+            resource: 'auth',
+            details: { device_id: cleanDevId, updated_sessions: result.updated },
+            ip_address: ip_address || ''
+        }).catch(() => {});
+        return {
+            success: true,
+            updated: result.updated,
+            message: 'Đã đăng xuất an toàn.'
+        };
     }
 
     // Expose cho test: reset toàn bộ state rate limiter

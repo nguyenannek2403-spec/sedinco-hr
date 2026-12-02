@@ -48,7 +48,7 @@ export default function DesktopHeader({
     loadMore,
     markRead,
     markAllRead
-  } = useNotifications({ limit: 20, autoFetch: true });
+  } = useNotifications({ limit: 50, autoFetch: true });
 
   useEffect(() => {
     fetchNotifications({ filterOverride: filter, offset: 0, append: false });
@@ -66,6 +66,15 @@ export default function DesktopHeader({
     if (!notif) return;
     await markRead(notif);
     setShowAlertPanel(false);
+    const cat = String(notif.category || "").toLowerCase();
+    const targetTab = String(notif.target_tab || "").toLowerCase();
+    const type = String(notif.type || "").toLowerCase();
+    if (cat === "security" || targetTab === "change_password" || type === "password_change_reminder") {
+      if (typeof onChangePasswordRequest === "function") {
+        onChangePasswordRequest();
+      }
+      return;
+    }
     if (typeof onNavigateAlert === "function") {
       onNavigateAlert({
         id: notif.id,

@@ -80,15 +80,14 @@ const ANDROID_MODEL_NAMES = [
   { re: /V\d{4}[A-Z]?/i, prefix: "vivo" }
 ];
 
-export function sanitizeSingleDeviceModelName(rawName) {
+export function normalizeCleanDeviceName(rawName) {
   if (!rawName || typeof rawName !== "string") return UNKNOWN_DEVICE_LABEL;
-  let clean = rawName.trim().slice(0, 100);
-  if (!clean || /^Thiết bị di động$/i.test(clean) || /^Mobile Device$/i.test(clean)) {
-    return UNKNOWN_DEVICE_LABEL;
-  }
-  const hwMatch = APPLE_HARDWARE_CODES[clean.toLowerCase()];
+  let clean = rawName.trim();
+  const firstToken = clean.split(/\s+/)[0] || "";
+  const hwMatch = APPLE_HARDWARE_CODES[firstToken.toLowerCase()];
   if (hwMatch) return hwMatch;
-  if (clean.includes("/")) {
+
+  if (clean.includes("/") && !/Build\//i.test(clean) && !/Mozilla\//i.test(clean)) {
     if (/iPhone\s*SE\s*\/\s*5s/i.test(clean)) return "iPhone SE";
     if (/iPhone\s*8\s*\/\s*SE/i.test(clean)) return "iPhone 8";
     if (/iPhone\s*X\s*\/\s*XS\s*\/\s*11\s*Pro/i.test(clean)) return "iPhone 11 Pro";
@@ -99,11 +98,61 @@ export function sanitizeSingleDeviceModelName(rawName) {
     if (/iPhone\s*12\s*\/\s*13\s*Pro\s*Max/i.test(clean)) return "iPhone 14 Plus";
     if (/iPhone\s*14\s*Pro\s*\/\s*15/i.test(clean)) return "iPhone 15";
     if (/iPhone\s*14\s*\/\s*15\s*Pro\s*Max/i.test(clean)) return "iPhone 15 Pro Max";
-    if (/Xiaomi\s*\/\s*Redmi/i.test(clean)) return clean.replace(/Xiaomi\s*\/\s*Redmi/i, "Xiaomi").trim();
-    const parts = clean.split("/").map((s) => s.trim()).filter(Boolean);
-    clean = parts[0] || UNKNOWN_DEVICE_LABEL;
+    if (/Xiaomi\s*\/\s*Redmi/i.test(clean)) {
+      clean = clean.replace(/Xiaomi\s*\/\s*Redmi/i, "Xiaomi").trim();
+    } else {
+      const parts = clean.split("/").map((s) => s.trim()).filter(Boolean);
+      clean = parts[0] || UNKNOWN_DEVICE_LABEL;
+    }
   }
-  return clean || UNKNOWN_DEVICE_LABEL;
+
+  clean = clean
+    .replace(/\[(?:Máy\s*#)?[A-F0-9]{4,8}\]/gi, "")
+    .replace(/\(\s*(?:iOS|Android|iPadOS|macOS|Windows|Linux)\b[^)]*\)/gi, "")
+    .replace(/\(\s*[A-F0-9]{4,8}\s*\)/gi, "")
+    .replace(/\(\s*Máy\s*#?[A-F0-9]{4,8}\s*\)/gi, "")
+    .replace(/\s+Build\/[^\s)]+/gi, "")
+    .replace(/\s+(?:Chrome|Safari|Edge|Edg|Firefox|OPR|Zalo|ZaloMiniApp|AppleWebKit|Mobile)\/\S+/gi, "")
+    .replace(/;\s*wv\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  if (/^Mozilla\//i.test(clean)) {
+    if (/iPad/i.test(clean)) return "iPad";
+    if (/iPhone/i.test(clean)) return "iPhone";
+    if (/Android/i.test(clean)) return "Điện thoại Android";
+    if (/Macintosh|Mac OS/i.test(clean)) return "MacBook";
+    if (/Windows/i.test(clean)) return "Windows PC";
+  }
+
+  const low = clean.toLowerCase();
+  if (!clean || /^Thiết bị di động$/i.test(clean) || /^Mobile Device$/i.test(clean) || low === "unknown") {
+    return UNKNOWN_DEVICE_LABEL;
+  }
+  if (low === "android" || low === "điện thoại android" || low === "thiết bị android") {
+    return "Điện thoại Android";
+  }
+  if (low === "ios") return "iPhone";
+  if (low === "apple ipad" || low === "ipad") return "iPad";
+  if (low === "trình duyệt macos" || low === "macos" || low === "macbook") return "MacBook";
+  if (low === "trình duyệt windows" || low === "windows" || low === "windows pc") return "Windows PC";
+  if (low === "trình duyệt linux" || low === "linux") return "Linux PC";
+
+  for (const pat of ANDROID_MODEL_NAMES) {
+    if (pat.re.test(clean)) {
+      if (pat.name) return pat.name;
+      if (!low.startsWith(pat.prefix.toLowerCase())) {
+        return `${pat.prefix} ${clean}`.slice(0, 80);
+      }
+      break;
+    }
+  }
+
+  return clean.slice(0, 80);
+}
+
+export function sanitizeSingleDeviceModelName(rawName) {
+  return normalizeCleanDeviceName(rawName);
 }
 
 function fnv1aHex(str) {
@@ -212,62 +261,40 @@ export function detectDeviceModelName(sdkInfo = null) {
   const dpr = Math.round(Number(info?.pixelRatio || (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1));
 
   const rawSys = String(info?.system || info?.osVersion || "").trim();
-  const iosUaMatch = ua.match(/(?:CPU\s+)?(?:iPhone\s+)?OS\s+([\d_]+)/i);
-  const androidUaMatch = ua.match(/Android\s+([\d.]+)/i);
-  const iosVer = rawSys && /iOS/i.test(rawSys)
-    ? rawSys.replace(/^iOS\s*/i, "").trim()
-    : (iosUaMatch ? iosUaMatch[1].replace(/_/g, ".") : (rawSys || ""));
-  const androidVer = rawSys && /Android/i.test(rawSys)
-    ? rawSys.replace(/^Android\s*/i, "").trim()
-    : (androidUaMatch ? androidUaMatch[1] : (rawSys || ""));
-
-  // 1. Lấy thông tin brand & model từ SDK hoặc High-Entropy Client Hints
-  const brand = String(info?.brand || "").trim();
-  const model = String(info?.model || "").trim();
-
-  if (model && APPLE_HARDWARE_CODES[model.toLowerCase()]) {
-    const mapped = APPLE_HARDWARE_CODES[model.toLowerCase()];
-    return iosVer ? `${mapped} (iOS ${iosVer})`.slice(0, 100) : mapped;
-  }
-
-  // 2. Xử lý riêng iOS (Safari / Zalo WKWebView đôi khi chỉ ghi 'iPhone')
-  const isIOS = /iPhone|iPad|iPod/i.test(ua) || /iOS/i.test(String(info?.platform || ""));
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) || /iOS/i.test(String(info?.platform || "")) || /iOS/i.test(rawSys);
   if (isIOS) {
-    const verSuffix = iosVer ? ` (iOS ${iosVer})` : "";
-    if (/iPad/i.test(ua) || /iPad/i.test(model)) return `Apple iPad${verSuffix}`.slice(0, 100);
+    if (/iPad/i.test(ua) || /iPad/i.test(model)) return "iPad";
     if (model && /iPhone\s*\d+/i.test(model) && !model.includes("/")) {
-      return `${sanitizeSingleDeviceModelName(model)}${verSuffix}`.slice(0, 100);
+      return normalizeCleanDeviceName(model);
     }
     if (sw > 0 && sh > 0 && dpr > 0) {
       const minSide = Math.min(sw, sh);
       const maxSide = Math.max(sw, sh);
       const key = `${minSide}x${maxSide}@${dpr}`;
-      if (IOS_SCREEN_MODELS[key]) return `${IOS_SCREEN_MODELS[key]}${verSuffix}`.slice(0, 100);
+      if (IOS_SCREEN_MODELS[key]) return IOS_SCREEN_MODELS[key];
     }
-    return `iPhone${verSuffix}`.slice(0, 100);
+    return "iPhone";
   }
 
   // 3. Xử lý Android (dịch mã kỹ thuật SM-xxx, CPHxxx, RMXxxx...)
   const uaModelMatch = ua.match(/Android\s+[^;]+;\s*([^;)]+)/i);
   const candidate = model || (uaModelMatch ? uaModelMatch[1].replace(/\s*Build\/.*$/i, "").trim() : "");
-  const androidSuffix = androidVer ? ` (Android ${androidVer})` : "";
   if (candidate && !/^K$/i.test(candidate)) {
     for (const pat of ANDROID_MODEL_NAMES) {
       if (pat.re.test(candidate)) {
-        const base = pat.name || `${pat.prefix} ${candidate}`;
-        return `${base}${androidSuffix}`.slice(0, 100);
+        return normalizeCleanDeviceName(pat.name || `${pat.prefix} ${candidate}`);
       }
     }
     if (brand && !candidate.toLowerCase().startsWith(brand.toLowerCase())) {
-      return sanitizeSingleDeviceModelName(`${brand} ${candidate}${androidSuffix}`);
+      return normalizeCleanDeviceName(`${brand} ${candidate}`);
     }
-    return sanitizeSingleDeviceModelName(`${candidate}${androidSuffix}`);
+    return normalizeCleanDeviceName(candidate);
   }
 
-  if (/Android/i.test(ua)) return brand ? `${brand}${androidSuffix || " Android"}` : `Android${androidSuffix}`;
-  if (/Macintosh|Mac OS/i.test(ua)) return "Trình duyệt macOS";
-  if (/Windows/i.test(ua)) return "Trình duyệt Windows";
-  if (/Linux/i.test(ua)) return "Trình duyệt Linux";
+  if (/Android/i.test(ua)) return "Điện thoại Android";
+  if (/Macintosh|Mac OS/i.test(ua)) return "MacBook";
+  if (/Windows/i.test(ua)) return "Windows PC";
+  if (/Linux/i.test(ua)) return "Linux PC";
 
   try {
     const cached = localStorage.getItem(DEVICE_MODEL_CACHE_KEY);

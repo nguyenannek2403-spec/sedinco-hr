@@ -11,6 +11,9 @@ import {
   Copy,
   Building2,
   Smartphone,
+  Laptop,
+  Tablet,
+  ShieldAlert,
   CheckCircle2,
   XCircle,
   RotateCcw,
@@ -34,10 +37,9 @@ import { getShiftLabel } from "../../utils/viLabels";
 import { formatViCurrency, formatViNumber, parseViNumberInput } from "../../utils/viNumberFormat";
 import { ROLES } from "../../constants/roles";
 import {
-  computeDeviceShortTag,
-  formatEmployeeDeviceLabel,
+  getDeviceIdentitySync,
+  normalizeCleanDeviceName,
   parseKnownDevices,
-  sanitizeSingleDeviceModelName,
   UNKNOWN_DEVICE_LABEL
 } from "../../utils/deviceIdentity";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -140,26 +142,29 @@ function getEmployeeDeviceSummary(emp) {
       hasAnyAlert: false,
       primaryId: "",
       primaryName: "",
-      primaryTag: "",
       latestSeenAt: "",
       primaryLabel: "Không áp dụng thiết bị cá nhân"
     };
   }
   const known = parseKnownDevices(emp?.known_devices_json);
-  const sortedHistory = [...known].sort((a, b) => {
-    const ta = new Date(a?.last_seen || a?.first_seen || 0).getTime() || 0;
-    const tb = new Date(b?.last_seen || b?.first_seen || 0).getTime() || 0;
-    return tb - ta;
-  });
+  const sortedHistory = [...known]
+    .sort((a, b) => {
+      const ta = new Date(a?.last_seen || a?.first_seen || 0).getTime() || 0;
+      const tb = new Date(b?.last_seen || b?.first_seen || 0).getTime() || 0;
+      return tb - ta;
+    })
+    .slice(0, 5);
   const latestItem = sortedHistory[0] || null;
-  const distinctDevices = new Set(known.map((d) => d.device_id || d.device_name).filter(Boolean));
-  const hasMultiAlert = Boolean(emp?.multi_device_alert) || distinctDevices.size >= 2;
+  const hasMultiAlert = Boolean(emp?.multi_device_alert);
   const hasPendingChange = Boolean(emp?.pending_device_id);
-  const primaryId = latestItem?.device_id || emp?.bound_device_id || "";
-  const rawPrimaryName = latestItem?.device_name || emp?.bound_device_name || (primaryId ? UNKNOWN_DEVICE_LABEL : "");
-  const primaryName = rawPrimaryName ? sanitizeSingleDeviceModelName(rawPrimaryName) : "";
-  const primaryTag = latestItem?.short_tag || (primaryId ? computeDeviceShortTag(primaryId) : "");
-  const latestSeenAt = latestItem?.last_seen || latestItem?.first_seen || "";
+  const primaryId = latestItem?.device_id || emp?.last_login_device_id || emp?.bound_device_id || "";
+  const rawPrimaryName =
+    latestItem?.device_name ||
+    emp?.last_login_device_name ||
+    emp?.bound_device_name ||
+    (primaryId ? UNKNOWN_DEVICE_LABEL : "");
+  const primaryName = rawPrimaryName ? normalizeCleanDeviceName(rawPrimaryName) : "";
+  const latestSeenAt = latestItem?.last_seen || latestItem?.first_seen || emp?.last_login_at || "";
 
   return {
     known,
@@ -169,11 +174,8 @@ function getEmployeeDeviceSummary(emp) {
     hasAnyAlert: hasMultiAlert || hasPendingChange,
     primaryId,
     primaryName,
-    primaryTag,
     latestSeenAt,
-    primaryLabel: primaryName
-      ? formatEmployeeDeviceLabel(emp.ho_ten || emp.ma_nv, primaryName, primaryTag, hasMultiAlert)
-      : `${emp.ho_ten || emp.ma_nv} : Chưa ghi nhận thiết bị`
+    primaryLabel: primaryName || "Chưa ghi nhận thiết bị"
   };
 }
 
@@ -257,8 +259,9 @@ export default function EmployeeManagementTab({
   }, []);
   const [savingDetail, setSavingDetail] = useState(false);
   const [resolvingDevice, setResolvingDevice] = useState(false);
-  const [showAllDevices, setShowAllDevices] = useState(false);
   const [detailDeviceState, setDetailDeviceState] = useState({ loading: false, data: null });
+  const [resetAllStep, setResetAllStep] = useState(0); // 0: đóng, 1: bước xác nhận 1, 2: bước xác nhận cuối
+  const [resettingAllDevices, setResettingAllDevices] = useState(false);
 
   // Trạng thái thêm phụ cấp động trong Modal
   const [isAddingAllowance, setIsAddingAllowance] = useState(false);
@@ -377,30 +380,67 @@ export default function EmployeeManagementTab({
     }
   }, []);
 
-  const handleSetPrimaryDevice = async (emp, dev) => {
-    if (!isAdmin || !emp?.ma_nv || !dev?.device_id) return;
-    setResolvingDevice(true);
-    try {
-      const res = await safePost(`/employees/${encodeURIComponent(emp.ma_nv)}/primary-device`, {
-        device_id: dev.device_id,
-        device_name: dev.device_name || UNKNOWN_DEVICE_LABEL
-      });
-      if (res?.success) {
-        if (showToast) {
-          showToast(res.message || "Đã cập nhật thiết bị chính thành công!", "success");
+  const confirmResetUserDevices = (emp) => {
+    if (!isAdmin || !emp?.ma_nv || resolvingDevice) return;
+    const displayName = emp.ho_ten || "nhân sự";
+    setConfirmAction({
+      open: true,
+      title: `Reset thiết bị của ${displayName}?`,
+      message: `Thao tác này sẽ xóa toàn bộ danh sách thiết bị đang lưu của ${displayName} và thu hồi phiên đăng nhập hiện tại để nhân sự đăng nhập lại sạch sẽ từ đầu.`,
+      confirmLabel: "Xác nhận Reset thiết bị",
+      danger: true,
+      onExecute: async () => {
+        setResolvingDevice(true);
+        try {
+          const res = await safePost(`/admin/devices/reset/${encodeURIComponent(emp.ma_nv)}`, {});
+          if (res?.success) {
+            if (showToast) {
+              showToast(res.message || `Đã reset thiết bị của ${displayName}.`, "success");
+            }
+            await Promise.all([loadEmployeeDeviceHistory(emp.ma_nv), fetchEmployees()]);
+            if (onRefreshAlerts) onRefreshAlerts();
+          } else if (showToast) {
+            showToast(res?.message || "Không thể reset thiết bị nhân sự.", "error");
+          }
+        } catch (err) {
+          if (showToast) {
+            showToast(err?.message || "Không thể reset thiết bị nhân sự.", "error");
+          }
+        } finally {
+          setResolvingDevice(false);
         }
-        await Promise.all([
-          loadEmployeeDeviceHistory(emp.ma_nv),
-          fetchEmployees()
-        ]);
+      }
+    });
+  };
+
+  const executeResetAllDevices = async () => {
+    if (!isAdmin || resettingAllDevices) return;
+    setResettingAllDevices(true);
+    try {
+      const currentDeviceId = getDeviceIdentitySync()?.device_id || undefined;
+      const res = await safePost(
+        "/admin/devices/reset-all",
+        currentDeviceId ? { device_id: currentDeviceId } : {}
+      );
+      if (res?.success) {
+        setResetAllStep(0);
+        if (showToast) {
+          showToast(res.message || "Đã reset toàn bộ thiết bị nhân viên thành công!", "success");
+        }
+        await fetchEmployees();
+        if (detailEmp?.ma_nv) {
+          await loadEmployeeDeviceHistory(detailEmp.ma_nv);
+        }
         if (onRefreshAlerts) onRefreshAlerts();
+      } else if (showToast) {
+        showToast(res?.message || "Không thể reset toàn bộ thiết bị.", "error");
       }
     } catch (err) {
       if (showToast) {
-        showToast(err?.message || "Không thể cập nhật thiết bị chính.", "error");
+        showToast(err?.message || "Không thể reset toàn bộ thiết bị.", "error");
       }
     } finally {
-      setResolvingDevice(false);
+      setResettingAllDevices(false);
     }
   };
 
@@ -916,7 +956,18 @@ export default function EmployeeManagementTab({
           />
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isAdmin && (
+            <AppButton
+              variant="secondary"
+              icon={RotateCcw}
+              data-testid="reset-all-devices-btn"
+              onClick={() => setResetAllStep(1)}
+              className="text-xs sm:text-sm px-3 py-2 !border-rose-200 dark:!border-rose-800/80 !text-rose-700 dark:!text-rose-300 hover:!bg-rose-50 dark:hover:!bg-rose-950/60"
+            >
+              Reset toàn bộ thiết bị nhân viên
+            </AppButton>
+          )}
           {canCreateEmployees && (
             <AppButton
               variant="primary"
@@ -1051,6 +1102,35 @@ export default function EmployeeManagementTab({
           }
         }}
         onConfirm={executeConfirmedAction}
+      />
+
+      <ConfirmDialog
+        open={resetAllStep > 0}
+        title={
+          resetAllStep === 1
+            ? "Reset toàn bộ thiết bị nhân viên?"
+            : "Xác nhận lần cuối: Reset toàn bộ thiết bị"
+        }
+        message={
+          resetAllStep === 1
+            ? "Thao tác này sẽ xóa toàn bộ danh sách thiết bị đang lưu của tất cả nhân viên và đăng xuất họ khỏi ứng dụng (trừ phiên hiện tại của bạn). Bạn có muốn tiếp tục?"
+            : "Tất cả nhân viên sẽ bị xóa lịch sử thiết bị và thu hồi phiên đăng nhập ngay lập tức. Nhấn xác nhận để thực thi."
+        }
+        confirmLabel={resetAllStep === 1 ? "Tiếp tục bước xác nhận" : "Xác nhận Reset toàn bộ"}
+        variant={resetAllStep === 1 ? "warning" : "danger"}
+        loading={resettingAllDevices}
+        onCancel={() => {
+          if (!resettingAllDevices) {
+            setResetAllStep(0);
+          }
+        }}
+        onConfirm={() => {
+          if (resetAllStep === 1) {
+            setResetAllStep(2);
+          } else {
+            executeResetAllDevices();
+          }
+        }}
       />
 
       {/* Modal Tài Khoản Mới Tạo (Mật khẩu tạm 1 lần) */}
@@ -1627,100 +1707,65 @@ export default function EmployeeManagementTab({
                 </div>
               </section>
 
-              {/* NHÓM 3 — THIẾT BỊ ĐĂNG NHẬP & LỊCH SỬ THIẾT BỊ (CHỈ CẢNH BÁO MỀM, ADMIN CHỌN THIẾT BỊ CHÍNH) */}
+              {/* NHÓM 3 — PHIÊN THIẾT BỊ ĐĂNG NHẬP KIỂU FACEBOOK (ONLINE / OFFLINE, TỐI ĐA 5 MÁY, RESET ADMIN) */}
               {detailEmp.role !== "admin" && (() => {
                 const apiDev = detailDeviceState.data;
-                const primaryDev = apiDev?.primary_device?.device_id
-                  ? apiDev.primary_device
-                  : detailEmp.bound_device_id
-                  ? {
-                      device_id: detailEmp.bound_device_id,
-                      device_name: detailDevSummary.primaryLabel,
-                      short_tag: computeDeviceShortTag(detailEmp.bound_device_id),
-                      set_at: detailEmp.primary_device_set_at || null
-                    }
-                  : null;
-                const primaryId = primaryDev?.device_id || null;
-                const rawHistory =
-                  Array.isArray(apiDev?.history) && apiDev.history.length > 0
+                const rawSessions =
+                  Array.isArray(apiDev?.sessions)
+                    ? apiDev.sessions
+                    : Array.isArray(apiDev?.history)
                     ? apiDev.history
                     : deviceHistoryList.map((d) => ({
                         device_id: d.device_id,
                         device_name: d.device_name,
-                        short_tag: d.short_tag,
                         ip_address: d.ip,
+                        last_seen_at: d.last_seen,
                         created_at: d.last_seen,
-                        login_count: d.login_count,
-                        action_type: "LOGIN"
+                        last_action: "LOGIN",
+                        status: "OFFLINE",
+                        is_online: false,
+                        warning_type: "NONE"
                       }));
-                const visibleLogs = showAllDevices ? rawHistory : rawHistory.slice(0, 5);
+                const sessions = rawSessions.slice(0, 5);
                 const latestSeenAt = apiDev?.last_login?.at || detailDevSummary.latestSeenAt;
 
                 return (
-                <section className="space-y-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-4">
+                <section
+                  data-testid="employee-device-sessions-section"
+                  className="space-y-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-2xl p-4"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-black text-emerald-700 dark:text-emerald-300 uppercase tracking-wider flex items-center gap-2">
-                      <Smartphone className="w-4 h-4 shrink-0" />
-                      <span>3. Thiết bị đăng nhập &amp; chấm công</span>
-                    </h3>
-                    {isAdmin && (deviceHistoryList.length > 0 || rawHistory.length > 0) && (
+                    <div>
+                      <h3 className="text-xs font-black text-emerald-700 dark:text-emerald-300 uppercase tracking-wider flex items-center gap-2">
+                        <Smartphone className="w-4 h-4 shrink-0" />
+                        <span>3. Phiên thiết bị đăng nhập (tối đa 5 máy)</span>
+                      </h3>
+                      {latestSeenAt && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          Hoạt động gần nhất: {formatViDateTime(latestSeenAt)}
+                        </p>
+                      )}
+                    </div>
+                    {isAdmin && (
                       <AppButton
                         variant="secondary"
                         icon={RotateCcw}
+                        data-testid="reset-user-devices-btn"
                         loading={resolvingDevice}
-                        onClick={async () => {
-                          await handleResolveDevices(detailEmp, "reset_devices");
-                          await loadEmployeeDeviceHistory(detailEmp.ma_nv);
-                        }}
-                        className="text-xs px-2.5 py-1.5"
+                        onClick={() => confirmResetUserDevices(detailEmp)}
+                        className="text-xs px-3 py-1.5 !border-rose-200 dark:!border-rose-800/80 !text-rose-700 dark:!text-rose-300 hover:!bg-rose-50 dark:hover:!bg-rose-950/60"
                       >
-                        Làm mới lịch sử
+                        Reset thiết bị
                       </AppButton>
                     )}
                   </div>
 
-                  {/* Thiết bị chính hiện tại */}
-                  <div
-                    data-testid="primary-device-card"
-                    className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm space-y-1.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <span className="text-slate-500 dark:text-slate-400 font-semibold">
-                        Thiết bị chính hiện tại:
-                      </span>
-                      {primaryId && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold">
-                          Thiết bị chính
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-bold text-emerald-700 dark:text-emerald-300 whitespace-normal break-words">
-                      📱{" "}
-                      {primaryDev?.device_id
-                        ? `${sanitizeSingleDeviceModelName(primaryDev.device_name || UNKNOWN_DEVICE_LABEL)}${
-                            primaryDev.short_tag ? ` (${primaryDev.short_tag})` : ""
-                          }`
-                        : detailDevSummary.primaryLabel || "Chưa ghi nhận thiết bị chính"}
-                    </div>
-                    {primaryDev?.set_at && (
-                      <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words">
-                        Thiết lập lúc: {formatViDateTime(primaryDev.set_at)}
-                      </div>
-                    )}
-                    {latestSeenAt && (
-                      <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words">
-                        Hoạt động gần nhất: {formatViDateTime(latestSeenAt)}
-                        {apiDev?.last_login?.device_name ? ` (${apiDev.last_login.device_name})` : ""}
-                      </div>
-                    )}
-                  </div>
-
                   {detailDevSummary.hasMultiAlert && (
-                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-500/60 text-xs text-amber-900 dark:text-amber-100">
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-500/60 text-xs text-rose-900 dark:text-rose-100">
                       <div className="flex items-start gap-2 font-bold leading-snug">
-                        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                         <span className="whitespace-normal break-words">
-                          Ghi nhận tài khoản từng dùng nhiều hơn 1 thiết bị (hệ thống chỉ cảnh báo mềm, không chặn thao tác).
+                          Phát hiện dấu hiệu dùng chung thiết bị với tài khoản nhân sự khác trong vòng 7 ngày (chỉ cảnh báo đối soát).
                         </span>
                       </div>
                     </div>
@@ -1729,7 +1774,7 @@ export default function EmployeeManagementTab({
                   {detailDevSummary.hasPendingChange && (
                     <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-500/60 space-y-2.5 text-xs">
                       <div className="font-bold text-amber-900 dark:text-amber-200 whitespace-normal break-words">
-                        📱 Đề xuất đổi thiết bị: {sanitizeSingleDeviceModelName(detailEmp.pending_device_name || detailEmp.pending_device_id)}
+                        📱 Đề xuất đổi thiết bị: {normalizeCleanDeviceName(detailEmp.pending_device_name || UNKNOWN_DEVICE_LABEL)}
                       </div>
                       {detailEmp.device_change_reason && (
                         <div className="text-amber-800 dark:text-amber-100 whitespace-normal break-words">Lý do: {detailEmp.device_change_reason}</div>
@@ -1759,118 +1804,102 @@ export default function EmployeeManagementTab({
                     </div>
                   )}
 
-                  {/* Lịch sử thiết bị đã dùng + đặt làm thiết bị chính */}
                   {detailDeviceState.loading ? (
                     <div className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                      Đang tải lịch sử thiết bị...
+                      Đang tải danh sách thiết bị...
                     </div>
-                  ) : rawHistory.length > 0 ? (
+                  ) : sessions.length > 0 ? (
                     <div className="space-y-2">
                       <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                        Lịch sử thiết bị &amp; đối soát ({rawHistory.length}):
+                        Thiết bị đang lưu ({sessions.length}/5):
                       </div>
-                      {visibleLogs.map((dev, idx) => {
-                        const tag = dev.short_tag || (dev.device_id ? computeDeviceShortTag(dev.device_id) : "");
-                        const isPrimaryItem = Boolean(primaryId && dev.device_id === primaryId);
+                      {sessions.map((dev, idx) => {
+                        const isOnline = dev.is_online === true || dev.status === "ONLINE";
+                        const isSharedWarn = dev.warning_type === "SHARED_DEVICE";
+                        const cleanName = normalizeCleanDeviceName(dev.device_name || UNKNOWN_DEVICE_LABEL);
+                        const actionCode = dev.last_action || dev.action_type;
                         const actionLabel =
-                          dev.action_type === "CHECK_IN"
+                          actionCode === "CHECK_IN"
                             ? "Vào ca"
-                            : dev.action_type === "CHECK_OUT"
+                            : actionCode === "CHECK_OUT"
                             ? "Tan ca"
-                            : dev.action_type === "PRIMARY_CHANGED"
-                            ? "Đặt thiết bị chính"
                             : "Đăng nhập";
-                        const isSharedWarn = String(dev.warning_type || "").includes("SHARED");
-                        const warnBadge = isSharedWarn
-                            ? `Dùng chung: ${dev.shared_with_user_label || dev.shared_with_user_id || "Nhân viên khác"}`
-                            : dev.warning_type === "NEW_DEVICE"
-                            ? "Thiết bị lạ"
-                            : "";
-                        const displayName = sanitizeSingleDeviceModelName(dev.device_name || UNKNOWN_DEVICE_LABEL);
+                        const seenTime = dev.last_seen_at || dev.created_at;
+                        const DeviceIcon =
+                          dev.device_type === "DESKTOP"
+                            ? Laptop
+                            : dev.device_type === "TABLET"
+                            ? Tablet
+                            : Smartphone;
+
                         return (
                           <div
-                            key={`${dev.id || dev.device_id || "dev"}-${dev.created_at || idx}`}
-                            data-testid={`device-history-row-${idx}`}
-                            className={`p-3 rounded-xl border space-y-2 text-xs ${
+                            key={`${dev.id || dev.device_id || "dev"}-${idx}`}
+                            data-testid={`device-session-row-${idx}`}
+                            className={`p-3 rounded-xl border text-xs transition ${
                               isSharedWarn
                                 ? "bg-rose-50/70 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/50 text-rose-900 dark:text-rose-100"
-                                : dev.warning_type === "NEW_DEVICE"
-                                ? "bg-amber-50/70 dark:bg-amber-950/35 border-amber-300 dark:border-amber-500/50 text-amber-900 dark:text-amber-100"
-                                : isPrimaryItem
-                                ? "bg-emerald-50/70 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-500/50 text-emerald-900 dark:text-emerald-100"
+                                : isOnline
+                                ? "bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-600/40 text-slate-900 dark:text-slate-100"
                                 : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
                             }`}
                           >
-                            <div className="min-w-0 space-y-1">
-                              <div className="font-bold whitespace-normal break-words">
-                                📱 {displayName}{tag ? ` (${tag})` : ""}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="px-2 py-0.5 rounded bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold">
-                                  {actionLabel}
-                                </span>
-                                {isPrimaryItem && (
-                                  <span className="px-2 py-0.5 rounded bg-emerald-200 dark:bg-emerald-500/30 text-emerald-900 dark:text-emerald-200 text-[11px] font-bold">
-                                    Thiết bị chính
-                                  </span>
-                                )}
-                                {warnBadge && (
-                                  <span
-                                    className={`px-2 py-0.5 rounded text-[11px] font-bold whitespace-normal break-words ${
-                                      isSharedWarn
-                                        ? "bg-rose-200 dark:bg-rose-500/30 text-rose-900 dark:text-rose-200"
-                                        : "bg-amber-200 dark:bg-amber-500/30 text-amber-900 dark:text-amber-200"
-                                    }`}
-                                  >
-                                    ⚠️ {warnBadge}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-slate-500 dark:text-slate-400 whitespace-normal break-words">
-                                {dev.created_at ? formatViDateTime(dev.created_at) : ""}
-                                {dev.login_count ? ` • ${dev.login_count} lượt` : ""}
-                                {dev.ip_address ? ` • IP: ${dev.ip_address}` : ""}
-                              </div>
-                            </div>
-                            {isAdmin && dev.device_id && !isPrimaryItem && (
-                              <div className="pt-1">
-                                <button
-                                  type="button"
-                                  disabled={resolvingDevice}
-                                  data-testid={`set-primary-device-${dev.device_id}`}
-                                  onClick={() => handleSetPrimaryDevice(detailEmp, dev)}
-                                  className="min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold whitespace-normal break-words cursor-pointer transition"
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <div
+                                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                                    isOnline
+                                      ? "bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
+                                  }`}
                                 >
-                                  Đặt làm thiết bị chính
-                                </button>
+                                  <DeviceIcon className="w-4 h-4" />
+                                </div>
+                                <div className="min-w-0 space-y-1">
+                                  <div className="font-bold text-sm text-slate-900 dark:text-white whitespace-normal break-words">
+                                    {cleanName}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-normal break-words">
+                                    {actionLabel}
+                                    {seenTime ? ` • ${formatViDateTime(seenTime)}` : ""}
+                                    {!isOnline && dev.logged_out_at ? " • Đã đăng xuất" : ""}
+                                    {dev.ip_address ? ` • IP: ${dev.ip_address}` : ""}
+                                  </div>
+                                  {isSharedWarn && (
+                                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-200/80 dark:bg-rose-500/30 text-rose-900 dark:text-rose-200 text-[11px] font-bold whitespace-normal break-words">
+                                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                                      <span>
+                                        Dùng chung thiết bị với: {dev.shared_with_name || dev.shared_with_user_label || "Nhân sự khác"}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            )}
+
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 ${
+                                  isOnline
+                                    ? "bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
+                                    : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400"
+                                }`}
+                              >
+                                <span
+                                  className={`w-2 h-2 rounded-full ${
+                                    isOnline ? "bg-emerald-500" : "bg-slate-400"
+                                  }`}
+                                />
+                                {dev.status_label || (isOnline ? "Đang hoạt động" : "Ngoại tuyến")}
+                              </span>
+                            </div>
                           </div>
                         );
                       })}
-
-                      {rawHistory.length > 5 && (
-                        <button
-                          type="button"
-                          data-testid="device-history-toggle-btn"
-                          onClick={() => setShowAllDevices((prev) => !prev)}
-                          className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-[#E11D48] dark:text-rose-300 flex items-center justify-center gap-1.5 transition cursor-pointer"
-                        >
-                          {showAllDevices ? (
-                            <>
-                              <ChevronUp className="w-4 h-4" />
-                              <span>Thu gọn</span>
-                            </>
-                          ) : (
-                            <>
-                              <ChevronDown className="w-4 h-4" />
-                              <span>Xem thêm chi tiết ({rawHistory.length})</span>
-                            </>
-                          )}
-                        </button>
-                      )}
                     </div>
-                  ) : null}
+                  ) : (
+                    <div className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                      Chưa ghi nhận thiết bị đăng nhập nào (hoặc vừa được Admin reset).
+                    </div>
+                  )}
                 </section>
                 );
               })()}

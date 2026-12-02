@@ -655,3 +655,14 @@ export function formatErrorMessage(rawMessage) {
     .replace(/\s*\(attendance_edit\)/gi, '')
     .replace(/\bTimeout\b/gi, 'Quá thời gian chờ');
 }
+
+export function resolveSafeActorName(rawActor, fallback = 'Quản trị viên') {
+  const clean = String(rawActor || '').trim();
+  if (!clean) return '';
+  const low = clean.toLowerCase();
+  if (low === 'admin' || low === 'administrator') return 'Quản trị viên';
+  if (/^(NV\d+|TEST_[A-Z0-9_]+|EMP_[A-Z0-9_]+)$/i.test(clean)) {
+    return fallback;
+  }
+  return clean.replace(/\s*\(\s*(?:NV\d+|ADMIN)\s*\)/gi, '').trim() || fallback;
+}

@@ -6,6 +6,8 @@ const { authenticateToken, requireAuth, requireRole } = require('../middlewares/
 // Public & Protected auth endpoints (Xác thực nội bộ duy nhất bằng Tài khoản / SĐT / Mã NV + Mật khẩu)
 router.post('/login', (req, res, next) => authController.login(req, res, next));
 router.post('/auth/login', (req, res, next) => authController.login(req, res, next));
+router.post('/logout', authenticateToken, requireAuth, (req, res, next) => authController.logout(req, res, next));
+router.post('/auth/logout', authenticateToken, requireAuth, (req, res, next) => authController.logout(req, res, next));
 router.post('/admin/login', (req, res, next) => authController.adminLogin(req, res, next));
 router.post('/admin/register', authenticateToken, requireAuth, requireRole('admin'), (req, res, next) => authController.adminRegister(req, res, next));
 

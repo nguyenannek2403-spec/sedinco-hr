@@ -20,7 +20,7 @@ import {
   resolveDailyFinancials,
   getNoteBadgeClass
 } from "../../utils/payslipHelpers";
-import { getRequestTypeLabel, getRequestStatusInfo } from "../../utils/viLabels";
+import { getRequestTypeLabel, getRequestStatusInfo, resolveSafeActorName } from "../../utils/viLabels";
 import {
   getMonthlyStandardWorkdays,
   getVietnamTodayIso,
@@ -699,10 +699,10 @@ export default function WorkerHistoryTab({
                   </div>
                 )}
 
-                {detailLog?.proxy_by && (
+                {(detailLog?.proxy_by_name || detailLog?.proxy_by) && (
                   <div className="bg-blue-50 dark:bg-blue-950/40 p-3 rounded-2xl border border-blue-200 dark:border-blue-500/30 text-blue-800 dark:text-blue-200 space-y-0.5">
                     <strong className="block text-xs whitespace-normal break-words">
-                      Chấm công hộ bởi {detailLog.proxy_by}
+                      Chấm công hộ bởi {resolveSafeActorName(detailLog.proxy_by_name || detailLog.actor_name || detailLog.proxy_by, "Quản trị viên")}
                     </strong>
                     {detailLog.proxy_note && (
                       <span className="text-xs block whitespace-normal break-words">{detailLog.proxy_note}</span>

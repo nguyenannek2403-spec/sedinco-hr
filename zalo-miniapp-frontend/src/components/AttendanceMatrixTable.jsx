@@ -512,7 +512,7 @@ export default function AttendanceMatrixTable({
       if (onRecordAuditLog) {
         onRecordAuditLog(
           "Điều chỉnh ngày công",
-          `Sửa công ngày ${targetDayNum}/${month}/${year} của ${editingCell.emp.ho_ten} (${targetMaNv}) thành [${
+          `Sửa công ngày ${targetDayNum}/${month}/${year} của ${editingCell.emp.ho_ten} thành [${
             resolvedStatus || "Xóa công"
           }${finalOtHours > 0 ? ` • OT ${finalOtHours}h` : ""}]`,
           "Quản trị viên cập nhật bảng công"
@@ -1225,7 +1225,7 @@ export default function AttendanceMatrixTable({
                             className="font-bold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/60 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-700/60 whitespace-normal break-words"
                           >
                             ⚠️ Cảnh báo thiết bị:{" "}
-                            {cellDetail.device_warning_note || "Chấm công từ thiết bị khác / dùng chung"}
+                            {cellDetail.device_warning_note || "Phát hiện dùng chung thiết bị"}
                           </div>
                         )}
                       </div>

@@ -112,6 +112,86 @@ function parseJsonDetails(raw) {
     }
 }
 
+function escapeRegExp(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function getPersonnelDisplayMap(dbQuery = query) {
+    const map = new Map();
+    const [empRows, admRows] = await Promise.all([
+        dbQuery('SELECT ma_nv, ho_ten, login_username FROM employees').catch(() => []),
+        dbQuery('SELECT username, ho_ten, login_username FROM admins').catch(() => [])
+    ]);
+    for (const r of empRows || []) {
+        const name = String(r?.ho_ten || '').trim();
+        if (!name) continue;
+        if (r.ma_nv) map.set(String(r.ma_nv).trim().toLowerCase(), name);
+        if (r.login_username) map.set(String(r.login_username).trim().toLowerCase(), name);
+    }
+    for (const a of admRows || []) {
+        const name = String(a?.ho_ten || '').trim() || 'Quản trị viên';
+        if (a.username) map.set(String(a.username).trim().toLowerCase(), name);
+        if (a.login_username) map.set(String(a.login_username).trim().toLowerCase(), name);
+    }
+    if (!map.has('admin')) {
+        map.set('admin', 'Quản trị viên');
+    }
+    if (!map.has('system')) {
+        map.set('system', 'Hệ thống');
+    }
+    return map;
+}
+
+function resolveDisplayActorName(rawActor, nameMap = null, fallback = 'Quản trị viên') {
+    const clean = String(rawActor || '').trim();
+    if (!clean) return fallback;
+    const low = clean.toLowerCase();
+    if (nameMap && nameMap.has(low)) {
+        return nameMap.get(low);
+    }
+    if (low === 'admin' || low === 'administrator' || low === 'quản trị viên') {
+        return (nameMap && nameMap.get('admin')) || 'Quản trị viên';
+    }
+    // Tránh trả raw mã NV chưa tìm thấy ra UI người dùng cuối
+    if (/^NV\d+$/i.test(clean) || /^TEST_/i.test(clean) || /^EMP_/i.test(clean)) {
+        return 'Quản lý';
+    }
+    return clean;
+}
+
+function sanitizeDisplayText(rawText, nameMap = null) {
+    if (rawText === undefined || rawText === null) return rawText;
+    let text = String(rawText);
+    if (!text) return text;
+
+    // 1. Gỡ đuôi "(MA_NV)" / "(admin)" đứng cạnh họ tên (VD: "Nguyễn Văn An (NV001)" -> "Nguyễn Văn An")
+    text = text.replace(/\s*\(\s*(?:NV\d+|ADMIN|TEST_[A-Z0-9_]+|EMP_[A-Z0-9_]+)\s*\)/gi, '');
+
+    // 2. Chuyển mẫu "NV003 - Lê Văn Cường" -> "Lê Văn Cường"
+    text = text.replace(/\b(?:NV\d+|TEST_[A-Z0-9_]+)\s*[-–:|]\s*([^\n,;()]+)/gi, '$1');
+
+    if (nameMap && nameMap.size > 0) {
+        // 3. Thay thế mã đăng nhập đứng độc lập thành Họ và tên
+        const keys = Array.from(nameMap.keys())
+            .filter((k) => k && k.length >= 2 && !/^\d{9,11}$/.test(k))
+            .sort((a, b) => b.length - a.length);
+        for (const k of keys) {
+            const fullName = nameMap.get(k);
+            if (!fullName || fullName.toLowerCase() === k) continue;
+            // Gỡ "(code)" nếu có
+            const parenRe = new RegExp(`\\s*\\(\\s*${escapeRegExp(k)}\\s*\\)`, 'gi');
+            text = text.replace(parenRe, '');
+            // Chỉ thay standalone token cho mã tài khoản (không thay số điện thoại hay phần đường dẫn/email)
+            const re = new RegExp(`(?<![./@\\w-])${escapeRegExp(k)}(?![./@\\w-])`, 'gi');
+            text = text.replace(re, fullName);
+        }
+    }
+
+    return text.replace(/\s{2,}/g, ' ').trim();
+}
+
+const MAX_NOTIFICATIONS_PER_USER = 50;
+
 class NotificationService {
     resolveRecipientKey(user) {
         if (!user) {
@@ -145,8 +225,6 @@ class NotificationService {
 
         const workerTitle = `📢 Đã chốt kỳ công & Bảng lương Tháng ${m}/${y}`;
         const workerMsg = `Kỳ công và phiếu lương Tháng ${m}/${y} của bạn đã được chốt minh bạch. Bấm để xem chi tiết từng ngày công và bảng lương.`;
-        const adminTitle = `✅ Đã chốt kỳ công Tháng ${m}/${y}`;
-        const adminMsg = `Đã khóa sổ kỳ công Tháng ${m}/${y}${lockedBy ? ` (${lockedBy})` : ''} và gửi thông báo bảng công, bảng lương tới toàn bộ ${empList.length} nhân viên.`;
 
         const rows = empList.map((e) => [
             e.ma_nv,
@@ -164,22 +242,6 @@ class NotificationService {
             `${m}_${y}`,
             0
         ]);
-        rows.push([
-            'ADMIN',
-            null,
-            'PERIOD_LOCKED_PAYROLL',
-            'period_locked',
-            'info',
-            adminTitle,
-            adminMsg,
-            m,
-            y,
-            null,
-            'management',
-            'payroll',
-            `${m}_${y}`,
-            0
-        ]);
 
         if (rows.length > 0) {
             const placeholders = rows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
@@ -194,14 +256,68 @@ class NotificationService {
 
         return {
             notified_employees: empList.length,
-            notified_admin: true
+            notified_admin: false
         };
     }
 
+    async syncPasswordReminderNotification(user, { resetUnread = false, dbQuery = query } = {}) {
+        if (!user) return { synced: false };
+        const recipient = this.resolveRecipientKey(user);
+        const isPureAdmin = recipient === 'ADMIN' || String(user.role || '').toLowerCase() === 'admin';
+        const alertKey = `password_reminder:${recipient}`;
+
+        let mustChange = false;
+        if (isPureAdmin) {
+            const admKey = user.username || user.ma_nv || 'admin';
+            const rows = await dbQuery('SELECT COALESCE(must_change_password, 0) AS mc FROM admins WHERE username = ? LIMIT 1', [admKey]).catch(() => []);
+            mustChange = Boolean(rows?.[0]?.mc);
+        } else {
+            const rows = await dbQuery('SELECT COALESCE(must_change_password, 0) AS mc FROM employees WHERE ma_nv = ? LIMIT 1', [recipient]).catch(() => []);
+            mustChange = Boolean(rows?.[0]?.mc);
+        }
+
+        if (!mustChange) {
+            await dbQuery(
+                'DELETE FROM user_notifications WHERE recipient_ma_nv = ? AND alert_key = ?',
+                [recipient, alertKey]
+            ).catch(() => {});
+            return { synced: false, cleared: true };
+        }
+
+        const title = 'Nhắc nhở bảo mật: Đổi mật khẩu mặc định';
+        const message = 'Bạn đang dùng mật khẩu mặc định ban đầu. Bấm vào đây để đổi sang mật khẩu dễ nhớ của riêng bạn.';
+        await dbQuery(
+            `INSERT INTO user_notifications
+             (recipient_ma_nv, alert_key, type, category, severity, title, message, target_ma_nv, target_tab, target_subtab, target_id, is_read, read_at, created_at)
+             VALUES (?, ?, 'PASSWORD_CHANGE_REMINDER', 'security', 'medium', ?, ?, ?, 'change_password', NULL, 'change_password', 0, NULL, NOW())
+             ON DUPLICATE KEY UPDATE
+                title = VALUES(title),
+                message = VALUES(message),
+                type = VALUES(type),
+                category = VALUES(category),
+                severity = VALUES(severity),
+                target_tab = VALUES(target_tab),
+                target_id = VALUES(target_id)${resetUnread ? ', is_read = 0, read_at = NULL, created_at = NOW()' : ''}`,
+            [recipient, alertKey, title, message, recipient === 'ADMIN' ? null : recipient]
+        ).catch(() => {});
+
+        return { synced: true, active: true };
+    }
+
+    async clearPasswordReminderNotification(userOrKey, dbQuery = query) {
+        const recipient = typeof userOrKey === 'string' ? userOrKey : this.resolveRecipientKey(userOrKey);
+        if (!recipient) return;
+        await dbQuery(
+            'DELETE FROM user_notifications WHERE recipient_ma_nv = ? AND alert_key = ?',
+            [recipient, `password_reminder:${recipient}`]
+        ).catch(() => {});
+    }
+
     /**
-     * V29: Đồng bộ cảnh báo hệ thống (Gian lận GPS, Đa thiết bị, Khiếu nại lương, Đơn chờ duyệt)
-     * thành bản ghi bền vững trong user_notifications theo (recipient_ma_nv, alert_key).
-     * TUYỆT ĐỐI KHÔNG ghi đè is_read / read_at khi đã tồn tại để giữ nguyên trạng thái Đã đọc.
+     * V73: Chỉ đồng bộ các thông báo thực sự cần hành động cho Admin/Accountant:
+     * 1. Đơn từ mới chờ duyệt (pending_request)
+     * 2. Khiếu nại phiếu lương (salary_dispute)
+     * 3. Gian lận chấm công/thiết bị thực sự (SHARED_DEVICE đã do deviceIdentityHelper ghi với cooldown 1 lần/ngày; bỏ hoàn toàn NEW_DEVICE & deviceRows)
      */
     async syncSystemAlertsForUser(user) {
         if (!user) return { synced: 0 };
@@ -219,7 +335,7 @@ class NotificationService {
         const allowDispute = role === 'admin' || perms.payroll_view_all !== false;
         const allowRequest = role === 'admin' || perms.leave_view_all !== false;
 
-        const [fraudRows, deviceRows, disputedRows, reqRows] = await Promise.all([
+        const [fraudRows, disputedRows, reqRows] = await Promise.all([
             role === 'admin'
                 ? query(`
                     SELECT a.id, a.actor_id, e.ho_ten, a.details
@@ -230,17 +346,6 @@ class NotificationService {
                       AND (e.role IS NULL OR e.role != 'admin')
                     ORDER BY a.created_at DESC
                     LIMIT 15
-                `).catch(() => [])
-                : Promise.resolve([]),
-            role === 'admin'
-                ? query(`
-                    SELECT ma_nv, ho_ten, pending_device_id, pending_device_name, device_change_reason,
-                           COALESCE(multi_device_alert, 0) as multi_device_alert
-                    FROM employees
-                    WHERE ((pending_device_id IS NOT NULL AND pending_device_id != '') OR COALESCE(multi_device_alert, 0) = 1)
-                      AND (role IS NULL OR role != 'admin')
-                    ORDER BY COALESCE(multi_device_alert, 0) DESC, ma_nv ASC
-                    LIMIT 50
                 `).catch(() => [])
                 : Promise.resolve([]),
             allowDispute
@@ -275,13 +380,14 @@ class NotificationService {
         for (const f of fraudRows || []) {
             const parsed = parseJsonDetails(f.details);
             const reasonText = parsed.reason || parsed.fraud_reason || parsed.fraud_type || 'Cảnh báo bất thường khi chấm công';
+            const displayName = f.ho_ten || 'Nhân viên';
             upsertRows.push([
                 recipient,
                 `fraud:${f.id}`,
                 'SYSTEM_ALERT_FRAUD',
                 'fraud',
                 'critical',
-                `Cảnh báo an ninh: ${f.ho_ten || f.actor_id} (${f.actor_id})`,
+                `Cảnh báo an ninh: ${displayName}`,
                 String(reasonText).slice(0, 500),
                 null,
                 null,
@@ -293,40 +399,15 @@ class NotificationService {
             ]);
         }
 
-        for (const d of deviceRows || []) {
-            const isMulti = Number(d.multi_device_alert) === 1;
-            const hasPending = Boolean(d.pending_device_id);
-            const deviceDesc = isMulti && hasPending
-                ? `Phát hiện đăng nhập nhiều máy & chờ duyệt đổi sang ${d.pending_device_name || 'thiết bị mới'}`
-                : isMulti
-                    ? 'Phát hiện đăng nhập nhiều máy khác nhau — cần khóa cố định 1 máy'
-                    : `Yêu cầu đổi sang ${d.pending_device_name || 'thiết bị mới'}: ${d.device_change_reason || 'Cập nhật thiết bị'}`;
-            upsertRows.push([
-                recipient,
-                `device:${d.ma_nv}`,
-                'SYSTEM_ALERT_DEVICE',
-                'device',
-                'high',
-                `${isMulti ? 'Cảnh báo thiết bị' : 'Duyệt đổi thiết bị'}: ${d.ho_ten || d.ma_nv} (${d.ma_nv})`,
-                deviceDesc.slice(0, 500),
-                null,
-                null,
-                d.ma_nv,
-                'management',
-                'employees',
-                String(d.ma_nv),
-                0
-            ]);
-        }
-
         for (const s of disputedRows || []) {
+            const displayName = s.ho_ten || 'Nhân viên';
             upsertRows.push([
                 recipient,
                 `dispute:${s.id}`,
                 'SYSTEM_ALERT_DISPUTE',
                 'salary_dispute',
                 'high',
-                `Khiếu nại lương T${s.thang}/${s.nam}: ${s.ho_ten || s.ma_nv} (${s.ma_nv})`,
+                `Khiếu nại lương T${s.thang}/${s.nam}: ${displayName}`,
                 String(s.dispute_reason || 'Nhân viên báo sai số liệu bảng lương').slice(0, 500),
                 s.thang || null,
                 s.nam || null,
@@ -342,13 +423,14 @@ class NotificationService {
             const typeLabel = resolveRequestTypeLabel(r.request_type);
             const winText = formatRequestWindowVi(r.start_datetime, r.end_datetime);
             const fallbackMsg = winText ? `Thời gian: ${winText}` : `Ngày đề nghị: ${r.request_date || ''}`.trim();
+            const displayName = r.ho_ten || 'Nhân viên';
             upsertRows.push([
                 recipient,
                 `request:${r.id}`,
                 'SYSTEM_ALERT_REQUEST',
                 'pending_request',
                 'medium',
-                `${typeLabel}: ${r.ho_ten || r.ma_nv} (${r.ma_nv})`,
+                `${typeLabel}: ${displayName}`,
                 r.reason ? `${String(r.reason).slice(0, 160)}${winText ? ` (${winText})` : ''}` : fallbackMsg,
                 null,
                 null,
@@ -384,14 +466,58 @@ class NotificationService {
         return { synced: upsertRows.length };
     }
 
-    async getMyNotifications(user, { limit = 20, offset = 0, filter = 'all', sync = true } = {}) {
+    async cleanupUserNotifications(recipient, { isAdmin = false } = {}) {
+        try {
+            // 1. Dọn thông báo đã đọc quá 30 ngày
+            await query(
+                `DELETE FROM user_notifications
+                 WHERE recipient_ma_nv = ?
+                   AND is_read = 1
+                   AND COALESCE(read_at, created_at) < DATE_SUB(NOW(), INTERVAL 30 DAY)
+                   AND (alert_key IS NULL OR alert_key NOT LIKE 'password_reminder:%')`,
+                [recipient]
+            ).catch(() => {});
+
+            // 2. Loại bỏ thông báo rác khỏi chuông Admin (login/NEW_DEVICE/xác nhận đọc lương/tự khóa sổ)
+            if (isAdmin) {
+                await query(
+                    `DELETE FROM user_notifications
+                     WHERE recipient_ma_nv = 'ADMIN'
+                       AND (type IN ('DEVICE_NEW_DEVICE', 'DEVICE_NEW_AND_SHARED_DEVICE', 'SYSTEM_ALERT_DEVICE', 'SALARY_CONFIRMED', 'SALARY_RECEIVED', 'PERIOD_LOCKED_PAYROLL')
+                            OR alert_key LIKE 'device:%')`,
+                    []
+                ).catch(() => {});
+            }
+
+            // 3. Giới hạn tối đa 50 thông báo mới nhất cho mỗi người dùng (ưu tiên giữ unread & password_reminder)
+            const excessRows = await query(
+                `SELECT id FROM user_notifications
+                 WHERE recipient_ma_nv = ?
+                   AND (alert_key IS NULL OR alert_key NOT LIKE 'password_reminder:%')
+                 ORDER BY is_read ASC, created_at DESC, id DESC
+                 LIMIT 200 OFFSET ?`,
+                [recipient, MAX_NOTIFICATIONS_PER_USER]
+            ).catch(() => []);
+            if (Array.isArray(excessRows) && excessRows.length > 0) {
+                const delIds = excessRows.map((x) => x.id).filter(Boolean);
+                if (delIds.length > 0) {
+                    const ph = delIds.map(() => '?').join(',');
+                    await query(`DELETE FROM user_notifications WHERE id IN (${ph})`, delIds).catch(() => {});
+                }
+            }
+        } catch {}
+    }
+
+    async getMyNotifications(user, { limit = 50, offset = 0, filter = 'all', sync = true } = {}) {
         const recipient = this.resolveRecipientKey(user);
         const role = String(user.role || '').toLowerCase();
+        await this.syncPasswordReminderNotification(user).catch(() => {});
         if (sync !== false && (role === 'admin' || role === 'accountant')) {
             await this.syncSystemAlertsForUser(user).catch(() => {});
         }
+        await this.cleanupUserNotifications(recipient, { isAdmin: role === 'admin' }).catch(() => {});
 
-        const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+        const safeLimit = Math.min(MAX_NOTIFICATIONS_PER_USER, Math.max(1, parseInt(limit, 10) || MAX_NOTIFICATIONS_PER_USER));
         const safeOffset = Math.max(0, parseInt(offset, 10) || 0);
         const rawFilter = String(filter || 'all').trim().toLowerCase();
         const normalizedFilter = rawFilter === 'unread' || rawFilter === 'read' ? rawFilter : 'all';
@@ -405,7 +531,7 @@ class NotificationService {
         }
         const whereSql = whereParts.join(' AND ');
 
-        const [rows, filteredCountRows, aggRows] = await Promise.all([
+        const [rows, filteredCountRows, aggRows, nameMap] = await Promise.all([
             query(
                 `SELECT id, recipient_ma_nv, alert_key, type, category, severity, title, message,
                         ref_month, ref_year, target_ma_nv, target_tab, target_subtab, target_id,
@@ -424,13 +550,16 @@ class NotificationService {
                  FROM user_notifications
                  WHERE recipient_ma_nv = ?`,
                 [recipient]
-            )
+            ),
+            getPersonnelDisplayMap(query)
         ]);
 
         const notifications = (rows || []).map((r) => ({
             ...r,
+            title: sanitizeDisplayText(r.title, nameMap),
+            message: sanitizeDisplayText(r.message, nameMap),
             is_read: Number(r.is_read) === 1 ? 1 : 0,
-            category: r.category || (r.type === 'PERIOD_LOCKED_PAYROLL' ? 'period_locked' : 'general'),
+            category: r.category || (r.type === 'PERIOD_LOCKED_PAYROLL' ? 'period_locked' : r.type === 'PASSWORD_CHANGE_REMINDER' ? 'security' : 'general'),
             severity: r.severity || 'info'
         }));
 
@@ -501,9 +630,9 @@ class NotificationService {
             if (!firstId || !employeeId) return { notified: 0 };
 
             let displayName = employeeName ? String(employeeName).trim() : '';
-            if (!displayName) {
+            if (!displayName || displayName === employeeId) {
                 const empRows = await dbQuery('SELECT ho_ten FROM employees WHERE ma_nv = ? LIMIT 1', [employeeId]).catch(() => []);
-                displayName = empRows?.[0]?.ho_ten || employeeId;
+                displayName = empRows?.[0]?.ho_ten || 'Nhân viên';
             }
 
             const perms = await getAccountantPermissions().catch(() => ({}));
@@ -520,8 +649,8 @@ class NotificationService {
             const typeLabel = resolveRequestTypeLabel(requestType);
             const winText = formatRequestWindowVi(startDatetime, endDatetime);
             const startParts = parseVnDatetimeParts(startDatetime);
-            const title = `${typeLabel}: ${displayName} (${employeeId})`.slice(0, 255);
-            const message = `Nhân viên ${displayName} (${employeeId}) vừa gửi đơn ${typeLabel}${winText ? ` (${winText})` : ''}.`.slice(0, 500);
+            const title = `${typeLabel}: ${displayName}`.slice(0, 255);
+            const message = `Nhân viên ${displayName} vừa gửi đơn ${typeLabel}${winText ? ` (${winText})` : ''}.`.slice(0, 500);
             const alertKey = `request:${firstId}`;
 
             const rows = [...recipients].map((recipient) => [
@@ -588,11 +717,12 @@ class NotificationService {
 
             const notifType = isApproved ? 'REQUEST_APPROVED' : 'REQUEST_REJECTED';
             const severity = isApproved ? 'info' : 'high';
-            const actorLabel = actorId || 'Quản lý';
+            const nameMap = await getPersonnelDisplayMap(dbQuery);
+            const actorLabel = resolveDisplayActorName(actorId, nameMap, 'Quản trị viên');
             const title = isApproved
                 ? `✅ Đơn ${typeLabel} đã được duyệt`.slice(0, 255)
                 : `❌ Đơn ${typeLabel} đã bị từ chối`.slice(0, 255);
-            const cleanReject = rejectReason ? String(rejectReason).trim() : '';
+            const cleanReject = rejectReason ? sanitizeDisplayText(String(rejectReason).trim(), nameMap) : '';
             const message = isApproved
                 ? `Đơn ${typeLabel}${winText ? ` (${winText})` : ''} của bạn đã được ${actorLabel} phê duyệt.`
                 : `Đơn ${typeLabel}${winText ? ` (${winText})` : ''} của bạn đã bị ${actorLabel} từ chối.${cleanReject ? ` Lý do: ${cleanReject}` : ''}`;
@@ -656,5 +786,8 @@ const notificationService = new NotificationService();
 module.exports = notificationService;
 module.exports.REQUEST_TYPE_LABELS = REQUEST_TYPE_LABELS;
 module.exports.resolveRequestTypeLabel = resolveRequestTypeLabel;
+module.exports.getPersonnelDisplayMap = getPersonnelDisplayMap;
+module.exports.resolveDisplayActorName = resolveDisplayActorName;
+module.exports.sanitizeDisplayText = sanitizeDisplayText;
 module.exports.notifyRequestCreated = notificationService.notifyRequestCreated.bind(notificationService);
 module.exports.notifyRequestProcessed = notificationService.notifyRequestProcessed.bind(notificationService);

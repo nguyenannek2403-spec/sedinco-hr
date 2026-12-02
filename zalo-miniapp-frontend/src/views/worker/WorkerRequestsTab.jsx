@@ -19,7 +19,8 @@ import {
   formatVnDateTimeRange,
   formatVnDateDisplay,
   formatEstimatedUnitsLabel,
-  normalizeImpactedDates
+  normalizeImpactedDates,
+  resolveSafeActorName
 } from "../../utils/viLabels";
 import { formatViCurrency } from "../../utils/viNumberFormat";
 
@@ -287,7 +288,8 @@ export default function WorkerRequestsTab({
             const shiftLabel = getShiftScopeLabel(req.shift_scope);
             const corrLabel = getCorrectionModeLabel(req.correction_mode);
             const impactedChips = normalizeImpactedDates(req.impacted_dates);
-            const approverName = req.approved_by || req.processed_by || "";
+            const rawApprover = req.approved_by_name || req.approver_name || req.processed_by_name || req.approved_by || req.processed_by || "";
+            const approverName = rawApprover ? resolveSafeActorName(rawApprover, "Quản trị viên") : "";
             const processedTimeText = formatProcessedTimeVi(req.processed_at, req.processed_at_vn);
 
             return (

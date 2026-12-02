@@ -23,7 +23,8 @@ const REQUIRED_TABLES = [
     'media_assets',
     'media_upload_events',
     'media_usage_snapshots',
-    'user_device_logs'
+    'user_device_logs',
+    'user_device_sessions'
 ];
 
 function toPromiseClient(client) {

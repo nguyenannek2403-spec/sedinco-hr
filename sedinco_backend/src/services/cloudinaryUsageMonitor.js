@@ -423,12 +423,14 @@ class CloudinaryUsageMonitor {
                  LIMIT 20`
             ),
             query(
-                `SELECT actor_id,
-                        SUM(CASE WHEN event_type LIKE 'rejected_%' THEN 1 ELSE 0 END) AS reject_count,
-                        MAX(created_at) AS last_event_at
-                 FROM media_upload_events
-                 WHERE created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
-                 GROUP BY actor_id
+                `SELECT m.actor_id, COALESCE(e.ho_ten, a.ho_ten, m.actor_id) AS actor_name,
+                        SUM(CASE WHEN m.event_type LIKE 'rejected_%' THEN 1 ELSE 0 END) AS reject_count,
+                        MAX(m.created_at) AS last_event_at
+                 FROM media_upload_events m
+                 LEFT JOIN employees e ON e.ma_nv = m.actor_id
+                 LEFT JOIN admins a ON a.username = m.actor_id
+                 WHERE m.created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+                 GROUP BY m.actor_id, e.ho_ten, a.ho_ten
                  HAVING reject_count >= 5
                  ORDER BY reject_count DESC
                  LIMIT 10`
@@ -467,9 +469,10 @@ class CloudinaryUsageMonitor {
             anomalyAlerts.push({
                 severity: 'high',
                 code: 'USER_REJECTION_BURST',
-                title: `Tài khoản ${u.actor_id} có ${u.reject_count} lượt upload bị từ chối trong 24h`,
+                title: `${u.actor_name || 'Nhân viên'} có ${u.reject_count} lượt upload bị từ chối trong 24h`,
                 description: 'Có dấu hiệu spam upload hoặc gửi tệp sai định dạng liên tiếp.',
                 actor_id: u.actor_id,
+                actor_name: u.actor_name || 'Nhân viên',
                 created_at: u.last_event_at
             });
         }
@@ -479,9 +482,10 @@ class CloudinaryUsageMonitor {
                 anomalyAlerts.push({
                     severity: 'medium',
                     code: 'HEAVY_DAILY_UPLOADER',
-                    title: `${u.ho_ten} (${u.uploaded_by}) đã dùng >= 70% hạn mức ngày`,
+                    title: `${u.ho_ten || 'Nhân viên'} đã dùng >= 70% hạn mức ngày`,
                     description: `Dung lượng tải lên hôm nay đạt ${Math.round(Number(u.today_bytes) / (1024 * 1024) * 10) / 10} MB.`,
-                    actor_id: u.uploaded_by
+                    actor_id: u.uploaded_by,
+                    actor_name: u.ho_ten || 'Nhân viên'
                 });
             }
         }

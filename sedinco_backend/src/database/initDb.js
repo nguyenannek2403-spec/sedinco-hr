@@ -192,6 +192,29 @@ async function initDatabase() {
             INDEX idx_udl_dev_created (device_id, created_at)
         ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
 
+        // V73: Facebook-style deduplicated device sessions table (max 5 devices per user, ONLINE/OFFLINE)
+        await query(`CREATE TABLE IF NOT EXISTS user_device_sessions (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            user_id VARCHAR(64) NOT NULL,
+            user_role VARCHAR(20) NOT NULL DEFAULT 'worker',
+            device_id VARCHAR(128) NOT NULL,
+            device_name VARCHAR(255) NOT NULL,
+            device_type VARCHAR(32) NULL,
+            ip_address VARCHAR(64) NULL,
+            last_action VARCHAR(32) NOT NULL DEFAULT 'LOGIN',
+            warning_type VARCHAR(40) NOT NULL DEFAULT 'NONE',
+            shared_with_user_id VARCHAR(64) NULL,
+            shared_with_user_name VARCHAR(255) NULL,
+            is_active TINYINT(1) NOT NULL DEFAULT 1,
+            last_seen_at DATETIME NOT NULL,
+            logged_out_at DATETIME NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_uds_user_device (user_id, device_id),
+            INDEX idx_uds_user_seen (user_id, last_seen_at),
+            INDEX idx_uds_device_seen (device_id, last_seen_at)
+        ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+
         // 5. Bảng Đơn từ (requests)
         await query(`CREATE TABLE IF NOT EXISTS requests (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -877,6 +900,60 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
         { name: 'created_at', definition: 'DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP' }
     ]);
 
+    // 1b. Đảm bảo bảng user_device_sessions tồn tại (V73 Facebook-style sessions, max 5/user)
+    if (!existingTables.has('user_device_sessions')) {
+        const createUdsSql = `
+            CREATE TABLE IF NOT EXISTS user_device_sessions (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                user_id VARCHAR(64) NOT NULL,
+                user_role VARCHAR(20) NOT NULL DEFAULT 'worker',
+                device_id VARCHAR(128) NOT NULL,
+                device_name VARCHAR(255) NOT NULL,
+                device_type VARCHAR(32) NULL,
+                ip_address VARCHAR(64) NULL,
+                last_action VARCHAR(32) NOT NULL DEFAULT 'LOGIN',
+                warning_type VARCHAR(40) NOT NULL DEFAULT 'NONE',
+                shared_with_user_id VARCHAR(64) NULL,
+                shared_with_user_name VARCHAR(255) NULL,
+                is_active TINYINT(1) NOT NULL DEFAULT 1,
+                last_seen_at DATETIME NOT NULL,
+                logged_out_at DATETIME NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uniq_uds_user_device (user_id, device_id),
+                INDEX idx_uds_user_seen (user_id, last_seen_at),
+                INDEX idx_uds_device_seen (device_id, last_seen_at)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+        `;
+        try {
+            await execMigrationSql(dbPool, createUdsSql);
+            existingTables.add('user_device_sessions');
+            addedColumns.push('user_device_sessions (table)');
+        } catch (err) {
+            console.error('[MIGRATION ERROR]', {
+                dbName,
+                table: 'user_device_sessions',
+                code: err.code || null,
+                errno: err.errno || null,
+                sqlMessage: err.sqlMessage || err.message
+            });
+            throw err;
+        }
+    }
+
+    await ensureTableColumns('user_device_sessions', [
+        { name: 'user_role', definition: "VARCHAR(20) NOT NULL DEFAULT 'worker'" },
+        { name: 'device_type', definition: 'VARCHAR(32) NULL' },
+        { name: 'ip_address', definition: 'VARCHAR(64) NULL' },
+        { name: 'last_action', definition: "VARCHAR(32) NOT NULL DEFAULT 'LOGIN'" },
+        { name: 'warning_type', definition: "VARCHAR(40) NOT NULL DEFAULT 'NONE'" },
+        { name: 'shared_with_user_id', definition: 'VARCHAR(64) NULL' },
+        { name: 'shared_with_user_name', definition: 'VARCHAR(255) NULL' },
+        { name: 'is_active', definition: 'TINYINT(1) NOT NULL DEFAULT 1' },
+        { name: 'last_seen_at', definition: 'DATETIME NOT NULL' },
+        { name: 'logged_out_at', definition: 'DATETIME NULL' }
+    ]);
+
     // 2. Bảng requests (V71 full datetime, units/hours, shift_scope, approved_by + upgrade ENUM)
     const reqCols = await ensureTableColumns('requests', [
         { name: 'advance_amount', definition: 'DECIMAL(12,0) DEFAULT 0' },
@@ -1059,9 +1136,66 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
         }
     }
 
+    // 8. V73 Backfill sạch user_device_sessions nếu bảng mới tạo còn rỗng (rút gọn tên máy, max 5/user)
+    if (existingTables.has('user_device_sessions') && existingTables.has('user_device_logs')) {
+        try {
+            const cntRows = await execMigrationSql(dbPool, 'SELECT COUNT(*) AS cnt FROM user_device_sessions').catch(() => []);
+            const hasRows = Number(cntRows?.[0]?.cnt || 0) > 0;
+            if (!hasRows) {
+                const { normalizeCleanDeviceName, detectDeviceType } = require('../utils/deviceIdentityHelper');
+                const recentLogs = await execMigrationSql(
+                    dbPool,
+                    `SELECT udl.employee_id, udl.device_id, udl.device_name, udl.action_type, udl.warning_type,
+                            udl.shared_with_user_id, udl.shared_with_user_label, udl.ip_address, udl.created_at,
+                            COALESCE(e.role, 'worker') AS user_role, pe.ho_ten AS peer_ho_ten
+                     FROM user_device_logs udl
+                     LEFT JOIN employees e ON e.ma_nv = udl.employee_id
+                     LEFT JOIN employees pe ON pe.ma_nv = udl.shared_with_user_id
+                     ORDER BY udl.created_at DESC, udl.id DESC
+                     LIMIT 300`
+                ).catch(() => []);
+                const perUserCount = new Map();
+                const seenPairs = new Set();
+                for (const row of recentLogs || []) {
+                    const uid = String(row.employee_id || '').trim();
+                    const did = String(row.device_id || '').trim();
+                    if (!uid || !did) continue;
+                    const pairKey = `${uid}::${did}`;
+                    if (seenPairs.has(pairKey)) continue;
+                    const c = perUserCount.get(uid) || 0;
+                    if (c >= 5) continue;
+                    seenPairs.add(pairKey);
+                    perUserCount.set(uid, c + 1);
+                    const cleanName = normalizeCleanDeviceName(row.device_name || did);
+                    const isShared = String(row.warning_type || '').includes('SHARED');
+                    const sharedName = isShared ? (row.peer_ho_ten || null) : null;
+                    await execMigrationSql(
+                        dbPool,
+                        `INSERT IGNORE INTO user_device_sessions
+                         (user_id, user_role, device_id, device_name, device_type, ip_address, last_action, warning_type, shared_with_user_id, shared_with_user_name, is_active, last_seen_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+                        [
+                            uid,
+                            row.user_role || 'worker',
+                            did.slice(0, 128),
+                            cleanName.slice(0, 255),
+                            detectDeviceType(cleanName),
+                            row.ip_address ? String(row.ip_address).slice(0, 64) : null,
+                            String(row.action_type || 'LOGIN').slice(0, 32),
+                            isShared ? 'SHARED_DEVICE' : 'NONE',
+                            isShared ? (row.shared_with_user_id || null) : null,
+                            sharedName ? String(sharedName).slice(0, 255) : null,
+                            row.created_at || new Date()
+                        ]
+                    ).catch(() => {});
+                }
+            }
+        } catch {}
+    }
+
     const summaryParts = [...addedColumns, ...modifiedColumns, ...addedIndexes];
     console.log(
-        `[MIGRATION] DB=${dbName} - Checked/Applied V70-V71 schema OK (added: [${summaryParts.join(', ')}], backfilled: ${backfilledCount})`
+        `[MIGRATION] DB=${dbName} - Checked/Applied V70-V73 schema OK (added: [${summaryParts.join(', ')}], backfilled: ${backfilledCount})`
     );
     return { dbName, addedColumns, modifiedColumns, addedIndexes, backfilledCount };
 }

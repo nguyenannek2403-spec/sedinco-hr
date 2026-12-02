@@ -273,6 +273,20 @@ class AuthController {
             next(err);
         }
     }
+
+    async logout(req, res, next) {
+        try {
+            const body = req.body || {};
+            const deviceId = body.device_id || req.headers['x-device-id'] || null;
+            const result = await authService.logout(req.user, {
+                device_id: deviceId,
+                ip_address: req.clientIp || req.ip || ''
+            });
+            return res.json(result);
+        } catch (err) {
+            next(err);
+        }
+    }
 }
 
 module.exports = new AuthController();

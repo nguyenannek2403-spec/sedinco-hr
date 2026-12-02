@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { ROLES } from "../constants/roles";
 import {
   setAuthToken,
+  getAuthToken,
+  API_BASE,
   safeGet,
   safePost,
   setOnUnauthorizedCallback
@@ -20,7 +22,7 @@ import {
   loadSkipPasswordChange,
   saveSkipPasswordChange
 } from "../services/authService";
-import { getDeviceIdentity, sanitizeSingleDeviceModelName } from "../utils/deviceIdentity";
+import { getDeviceIdentity, getDeviceIdentitySync, normalizeCleanDeviceName } from "../utils/deviceIdentity";
 
 function mapRawUserToSession(rawUser, validToken) {
   let resolvedRole = ROLES.WORKER;
@@ -50,17 +52,14 @@ function mapRawUserToSession(rawUser, validToken) {
       bound_device_name: isPureAdmin
         ? null
         : (rawUser?.current_device || rawUser?.bound_device_name)
-        ? sanitizeSingleDeviceModelName(rawUser.current_device || rawUser.bound_device_name)
+        ? normalizeCleanDeviceName(rawUser.current_device || rawUser.bound_device_name)
         : null,
-      primary_device_id: isPureAdmin ? null : (rawUser?.primary_device_id || rawUser?.bound_device_id || null),
-      primary_device_name: isPureAdmin
-        ? null
-        : (rawUser?.primary_device_name || rawUser?.bound_device_name)
-        ? sanitizeSingleDeviceModelName(rawUser.primary_device_name || rawUser.bound_device_name)
-        : null,
-      primary_device_set_at: isPureAdmin ? null : (rawUser?.primary_device_set_at || null),
       last_login_device_id: isPureAdmin ? null : (rawUser?.last_login_device_id || null),
-      last_login_device_name: isPureAdmin ? null : (rawUser?.last_login_device_name || null),
+      last_login_device_name: isPureAdmin
+        ? null
+        : rawUser?.last_login_device_name
+        ? normalizeCleanDeviceName(rawUser.last_login_device_name)
+        : null,
       last_login_at: isPureAdmin ? null : (rawUser?.last_login_at || null),
       current_device: isPureAdmin ? null : (rawUser?.current_device || null),
       known_devices_json: isPureAdmin ? null : (rawUser?.known_devices_json || null),
@@ -280,8 +279,28 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
 
   const logout = useCallback(() => {
     setLoginError("");
+    try {
+      const tok = getAuthToken() || currentUser?.token || "";
+      const devId = getDeviceIdentitySync()?.device_id || "";
+      if (tok && typeof fetch === "function") {
+        const rawOverride = typeof window !== "undefined" && window.__API_BASE__ ? String(window.__API_BASE__).trim().replace(/\/+$/, "") : "";
+        const base = rawOverride
+          ? (rawOverride.endsWith("/api") ? rawOverride : `${rawOverride}/api`)
+          : API_BASE;
+        fetch(`${base}/auth/logout`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${tok}`,
+            ...(devId ? { "X-Device-Id": devId } : {})
+          },
+          body: JSON.stringify({ device_id: devId || null }),
+          keepalive: true
+        }).catch(() => {});
+      }
+    } catch {}
     return handleForceLogout("Bạn đã đăng xuất an toàn.", { showRevokedError: false });
-  }, [handleForceLogout]);
+  }, [handleForceLogout, currentUser]);
 
   const clearCache = useCallback(() => {
     try {
@@ -391,7 +410,9 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
           await saveSkipPasswordChange(userKey, false);
         }
         const updatedRecents = await pushRecentUsername(rawIdentifier);
-        const devWarn = res.device_warning || rawUser.device_warning || null;
+        const rawDevWarn = res.device_warning || rawUser.device_warning || null;
+        // V73: Chỉ giữ cảnh báo thiết bị khi thực sự có gian lận SHARED_DEVICE (không hiện popup cho NEW_DEVICE)
+        const devWarn = rawDevWarn && String(rawDevWarn.type || "").toUpperCase() === "SHARED_DEVICE" ? rawDevWarn : null;
 
         setRecentUsernames(updatedRecents);
         setSessionNetworkError("");

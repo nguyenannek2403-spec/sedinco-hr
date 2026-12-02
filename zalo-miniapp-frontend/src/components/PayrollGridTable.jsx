@@ -671,7 +671,7 @@ export default function PayrollGridTable({
                   >
                     <div className="min-w-0 text-xs space-y-0.5">
                       <div className="font-bold text-slate-900 dark:text-white">
-                        {dItem.ho_ten || dId} <span className="font-mono text-[#E11D48] dark:text-rose-300">({dId})</span>
+                        {dItem.ho_ten || "Nhân viên"}
                       </div>
                       <p className="text-slate-600 dark:text-slate-300 break-words">
                         {dItem.dispute_reason || dItem.dispute_note || "Nhân viên báo cáo sai lệch số liệu lương/công"}
@@ -1155,7 +1155,7 @@ export default function PayrollGridTable({
         title="Điều chỉnh thưởng / phạt"
         subtitle={
           adjustItem
-            ? `${adjustItem.ho_ten} (${adjustItem.ma_nv || adjustItem.id_nhan_vien}) • Tháng ${adjustItem._targetMonth || month}/${adjustItem._targetYear || year}`
+            ? `${adjustItem.ho_ten || "Nhân viên"} • Tháng ${adjustItem._targetMonth || month}/${adjustItem._targetYear || year}`
             : ""
         }
         maxWidthClass="max-w-md"

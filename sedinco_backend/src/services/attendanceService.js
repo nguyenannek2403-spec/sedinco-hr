@@ -3,7 +3,7 @@ const { query, withTransaction } = require('../config/db');
 const { logAuditEvent, getAccountantPermissions } = require('../middlewares/authMiddleware');
 const { calculateDistanceMeters } = require('../utils/geoHelper');
 const { parseAllowedLocations, normalizeIp } = require('./companyService');
-const { parseDeviceIdentity, recordEmployeeDeviceActivity } = require('../utils/deviceIdentityHelper');
+const { parseDeviceIdentity, normalizeCleanDeviceName, recordEmployeeDeviceActivity } = require('../utils/deviceIdentityHelper');
 const {
     evaluateMisaDailyAttendance,
     calculateDailyEarnedAmount,
@@ -1039,7 +1039,8 @@ class AttendanceService {
         const empIds = emps.map((e) => e.ma_nv);
         const empPh = empIds.map(() => '?').join(',');
 
-        const [csRows, logs, holidays, otRegs, approvedReqs] = await Promise.all([
+        const notificationService = require('./notificationService');
+        const [csRows, logs, holidays, otRegs, approvedReqs, nameMap] = await Promise.all([
             query('SELECT * FROM company_settings LIMIT 1').catch(() => []),
             query(
                 `SELECT employee_id, DAY(record_date) as day,
@@ -1084,7 +1085,8 @@ class AttendanceService {
                    )
                  ORDER BY request_date ASC, id ASC`,
                 [...empIds, `${monthEndInclusive} 23:59:59`, `${startDateStr} 00:00:00`, startDateStr, monthEndInclusive]
-            ).catch(() => [])
+            ).catch(() => []),
+            notificationService.getPersonnelDisplayMap(query)
         ]);
 
         const companySettings = { ...((csRows && csRows[0]) ? csRows[0] : {}), today_vn_override: todayStr };
@@ -1147,6 +1149,17 @@ class AttendanceService {
                     const c = calcByIso.get(log.record_date);
                     const finalStatus = c ? c.status : log.status;
                     days[log.day - 1] = finalStatus;
+                    const resolvedLinkedReqs = (c ? c.linked_requests : []).map((lr) => {
+                        const appName = lr.approved_by
+                            ? notificationService.resolveDisplayActorName(lr.approved_by, nameMap, 'Quản trị viên')
+                            : null;
+                        return { ...lr, approved_by: appName, approved_by_name: appName, approver_name: appName };
+                    });
+                    const isSharedIn = String(log.check_in_device_warning || '').toUpperCase().includes('SHARED');
+                    const isSharedOut = String(log.check_out_device_warning || '').toUpperCase().includes('SHARED');
+                    const proxyByName = log.proxy_by
+                        ? notificationService.resolveDisplayActorName(log.proxy_by, nameMap, 'Quản trị viên')
+                        : null;
                     dayDetails[log.day - 1] = {
                         status: finalStatus,
                         check_in_time: log.check_in_time || null,
@@ -1168,7 +1181,7 @@ class AttendanceService {
                         early_penalty_amount: c ? c.early_penalty_amount : 0,
                         net_day_income: c ? c.net_day_income : 0,
                         daily_earned_amount: c ? c.daily_earned_amount : 0,
-                        linked_requests: c ? c.linked_requests : [],
+                        linked_requests: resolvedLinkedReqs,
                         work_location_type: modes.is_field_work ? 'FIELD_WORK' : (log.work_location_type || 'OFFICE'),
                         check_in_mode: modes.check_in_mode,
                         check_out_mode: modes.check_out_mode,
@@ -1177,17 +1190,19 @@ class AttendanceService {
                         is_auto_accountant: rawDur === 'AUTO_ACCOUNTANT',
                         field_note: log.field_note || null,
                         location_name: log.location_name || null,
+                        proxy_by: proxyByName,
+                        proxy_by_name: proxyByName,
+                        actor_name: proxyByName,
                         check_in_device_id: log.check_in_device_id || null,
-                        check_in_device_name: log.check_in_device_name || null,
-                        check_in_device_warning: log.check_in_device_warning || null,
+                        check_in_device_name: log.check_in_device_name ? normalizeCleanDeviceName(log.check_in_device_name) : null,
+                        check_in_device_warning: isSharedIn ? log.check_in_device_warning : null,
                         check_out_device_id: log.check_out_device_id || null,
-                        check_out_device_name: log.check_out_device_name || null,
-                        check_out_device_warning: log.check_out_device_warning || null,
-                        device_warning_note: log.device_warning_note || null,
-                        has_device_warning: Boolean(
-                            (log.check_in_device_warning && log.check_in_device_warning !== 'NONE') ||
-                            (log.check_out_device_warning && log.check_out_device_warning !== 'NONE')
-                        ),
+                        check_out_device_name: log.check_out_device_name ? normalizeCleanDeviceName(log.check_out_device_name) : null,
+                        check_out_device_warning: isSharedOut ? log.check_out_device_warning : null,
+                        device_warning_note: (isSharedIn || isSharedOut) && log.device_warning_note
+                            ? notificationService.sanitizeDisplayText(log.device_warning_note, nameMap)
+                            : null,
+                        has_device_warning: Boolean(isSharedIn || isSharedOut),
                         attendance_note: c ? c.attendance_note : buildDailyAttendanceNote(log, companySettings)
                     };
                 }
@@ -1201,6 +1216,12 @@ class AttendanceService {
                 const hol = holidayMap[iso];
                 if (c && (c.is_auto_holiday || (c.linked_requests && c.linked_requests.length > 0))) {
                     days[d - 1] = c.status;
+                    const resolvedLinkedReqs = (c ? c.linked_requests : []).map((lr) => {
+                        const appName = lr.approved_by
+                            ? notificationService.resolveDisplayActorName(lr.approved_by, nameMap, 'Quản trị viên')
+                            : null;
+                        return { ...lr, approved_by: appName, approved_by_name: appName, approver_name: appName };
+                    });
                     dayDetails[d - 1] = {
                         status: c.status,
                         check_in_time: null,
@@ -1222,7 +1243,7 @@ class AttendanceService {
                         early_penalty_amount: c.early_penalty_amount,
                         net_day_income: c.net_day_income,
                         daily_earned_amount: c.daily_earned_amount,
-                        linked_requests: c.linked_requests || [],
+                        linked_requests: resolvedLinkedReqs,
                         is_holiday: Boolean(hol),
                         holiday_name: hol ? hol.holiday_name : null,
                         attendance_note: c.attendance_note
@@ -1314,7 +1335,8 @@ class AttendanceService {
         }).catch(() => null);
 
         const { startDateStr, endDateStr } = getMonthDateBounds(m, y);
-        const [csRows, logs, holidays, otRegs, todayLogRows] = await Promise.all([
+        const notificationService = require('./notificationService');
+        const [csRows, logs, holidays, otRegs, todayLogRows, nameMap] = await Promise.all([
             query('SELECT * FROM company_settings LIMIT 1').catch(() => []),
             query(
                 `SELECT DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
@@ -1358,7 +1380,8 @@ class AttendanceService {
                  WHERE employee_id = ? AND record_date = ?
                  LIMIT 1`,
                 [ma_nv, todayStr]
-            )
+            ),
+            notificationService.getPersonnelDisplayMap(query)
         ]);
 
         const cs = (csRows && csRows[0]) ? csRows[0] : {};
@@ -1419,6 +1442,12 @@ class AttendanceService {
         });
 
         const existingDates = new Set(validLogs.map((l) => String(l.record_date || '').slice(0, 10)).filter(Boolean));
+        const mapLinkedRequestsClean = (list) => (list || []).map((lr) => {
+            const appName = lr.approved_by
+                ? notificationService.resolveDisplayActorName(lr.approved_by, nameMap, 'Quản trị viên')
+                : null;
+            return { ...lr, approved_by: appName, approved_by_name: appName, approver_name: appName };
+        });
         const enrichedLogs = validLogs.map((l) => {
             const iso = String(l.record_date || '').slice(0, 10);
             const matchedHol = holidayMap[iso] || findHolidayForDate(holidays || [], iso);
@@ -1429,8 +1458,18 @@ class AttendanceService {
                 : (matchedHol && String(l.status || '').toUpperCase() === 'L'
                     ? `Nghỉ lễ hưởng nguyên lương (${matchedHol.holiday_name})`
                     : buildDailyAttendanceNote(l, { ...cs, today_vn_override: todayStr }));
+            const proxyByName = l.proxy_by
+                ? notificationService.resolveDisplayActorName(l.proxy_by, nameMap, 'Quản trị viên')
+                : null;
             return {
                 ...l,
+                proxy_by: proxyByName,
+                proxy_by_name: proxyByName,
+                actor_name: proxyByName,
+                proxy_note: l.proxy_note ? notificationService.sanitizeDisplayText(l.proxy_note, nameMap) : null,
+                check_in_device_name: l.check_in_device_name ? normalizeCleanDeviceName(l.check_in_device_name) : null,
+                check_out_device_name: l.check_out_device_name ? normalizeCleanDeviceName(l.check_out_device_name) : null,
+                device_warning_note: l.device_warning_note ? notificationService.sanitizeDisplayText(l.device_warning_note, nameMap) : null,
                 status: c ? c.status : l.status,
                 duration_status: c ? c.duration_status : l.duration_status,
                 shift_label: c ? c.shift_label : null,
@@ -1448,7 +1487,7 @@ class AttendanceService {
                 early_penalty_amount: c ? c.early_penalty_amount : 0,
                 net_day_income: c ? c.net_day_income : 0,
                 daily_earned_amount: c ? c.daily_earned_amount : 0,
-                linked_requests: c ? c.linked_requests : [],
+                linked_requests: mapLinkedRequestsClean(c ? c.linked_requests : []),
                 work_location_type: modes.is_field_work ? 'FIELD_WORK' : (l.work_location_type || 'OFFICE'),
                 check_in_mode: modes.check_in_mode,
                 check_out_mode: modes.check_out_mode,
@@ -1492,7 +1531,7 @@ class AttendanceService {
                     early_penalty_amount: c.early_penalty_amount,
                     net_day_income: c.net_day_income,
                     daily_earned_amount: c.daily_earned_amount,
-                    linked_requests: c.linked_requests || [],
+                    linked_requests: mapLinkedRequestsClean(c.linked_requests || []),
                     is_auto_holiday: Boolean(c.is_auto_holiday),
                     holiday_name: hol ? hol.holiday_name : null,
                     date_label: formatViDateWithWeekday(iso),
@@ -1528,14 +1567,22 @@ class AttendanceService {
 
         const todayRawModes = todayRaw ? parseAttendanceModes(todayRaw) : null;
         const todayCalcRow = todayRaw ? calcByIso.get(todayStr) : null;
+        const todayRawProxyName = todayRaw?.proxy_by
+            ? notificationService.resolveDisplayActorName(todayRaw.proxy_by, nameMap, 'Quản trị viên')
+            : null;
         const today_record = todayRaw && (todayRaw.check_in_time || String(todayRaw.duration_status || '').toUpperCase().startsWith('ADMIN_ADJUSTED') || !['0', 'KL', 'KP', 'V', 'ABSENT'].includes(String(todayRaw.status || '').toUpperCase()))
             ? {
                   ...todayRaw,
+                  proxy_by: todayRawProxyName,
+                  proxy_by_name: todayRawProxyName,
+                  check_in_device_name: todayRaw.check_in_device_name ? normalizeCleanDeviceName(todayRaw.check_in_device_name) : null,
+                  check_out_device_name: todayRaw.check_out_device_name ? normalizeCleanDeviceName(todayRaw.check_out_device_name) : null,
+                  device_warning_note: todayRaw.device_warning_note ? notificationService.sanitizeDisplayText(todayRaw.device_warning_note, nameMap) : null,
                   status: todayCalcRow ? todayCalcRow.status : todayRaw.status,
                   work_credit: todayCalcRow ? todayCalcRow.work_credit : (todayRaw.work_credit !== null ? Number(todayRaw.work_credit) : 0),
                   duration_status: todayCalcRow ? todayCalcRow.duration_status : todayRaw.duration_status,
                   shift_label: todayCalcRow ? todayCalcRow.shift_label : null,
-                  linked_requests: todayCalcRow ? todayCalcRow.linked_requests : [],
+                  linked_requests: mapLinkedRequestsClean(todayCalcRow ? todayCalcRow.linked_requests : []),
                   work_location_type: todayRawModes.is_field_work ? 'FIELD_WORK' : (todayRaw.work_location_type || 'OFFICE'),
                   check_in_mode: todayRawModes.check_in_mode,
                   check_out_mode: todayRawModes.check_out_mode,

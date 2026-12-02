@@ -217,15 +217,20 @@ class EmployeeController {
         }
     }
 
-    async setPrimaryDevice(req, res, next) {
+    async resetUserDevices(req, res, next) {
         try {
-            const targetId = req.params.id || req.params.ma_nv;
-            const { device_id, device_name } = req.body || {};
-            const result = await employeeService.setEmployeePrimaryDevice(
-                targetId,
-                { device_id, device_name },
-                req.user
-            );
+            const targetId = req.params.userId || req.params.id || req.params.ma_nv;
+            const result = await employeeService.resetUserDevices(targetId, req.user);
+            return res.json(result);
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async resetAllDevices(req, res, next) {
+        try {
+            const currentDeviceId = req.body?.device_id || req.headers['x-device-id'] || null;
+            const result = await employeeService.resetAllDevices(req.user, currentDeviceId);
             return res.json(result);
         } catch (err) {
             next(err);

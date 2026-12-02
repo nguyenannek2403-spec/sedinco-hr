@@ -588,7 +588,7 @@ function summarizePaidLeaveMaps(approvedByDate, pendingByDate) {
     };
 }
 
-function serializeRequestTimestamps(row) {
+function serializeRequestTimestamps(row, nameMap = null) {
     if (!row) return row;
     const createdAtIso = row.created_at instanceof Date
         ? row.created_at.toISOString()
@@ -609,19 +609,50 @@ function serializeRequestTimestamps(row) {
     const reqCat = classifyRequestCategory(row.request_type, row.shift_scope);
     const impacted_dates = computeImpactedDates(startIso, endIso, reqCat);
 
+    const rawApprover = row.approved_by || row.processed_by || null;
+    const resolvedApproverName = rawApprover
+        ? (row.approver_ho_ten || notificationService.resolveDisplayActorName(rawApprover, nameMap, 'Quản trị viên'))
+        : null;
+    const resolvedProcessedName = row.processed_by
+        ? (row.processed_by === row.approved_by && resolvedApproverName
+            ? resolvedApproverName
+            : notificationService.resolveDisplayActorName(row.processed_by, nameMap, resolvedApproverName || 'Quản trị viên'))
+        : resolvedApproverName;
+    const cleanRejectReason = row.reject_reason
+        ? notificationService.sanitizeDisplayText(row.reject_reason, nameMap)
+        : null;
+    const stLower = String(row.status || 'pending').toLowerCase();
+    const employeeDisplayName = row.ho_ten || row.employee_name || 'Nhân viên';
+    const actionNote = resolvedApproverName
+        ? (stLower === 'rejected'
+            ? `${resolvedApproverName} đã từ chối`
+            : stLower === 'approved'
+                ? `${resolvedApproverName} đã duyệt`
+                : stLower === 'cancelled'
+                    ? `${employeeDisplayName} đã hủy`
+                    : `${resolvedApproverName} đã xử lý`)
+        : null;
+
     return {
         ...row,
+        employee_name: employeeDisplayName,
         request_date_iso: reqDateIso || row.request_date_iso || null,
         start_datetime: startDatetimeStr,
         end_datetime: endDatetimeStr,
         estimated_units: row.estimated_units !== null && row.estimated_units !== undefined ? Number(row.estimated_units) : null,
         estimated_hours: row.estimated_hours !== null && row.estimated_hours !== undefined ? Number(row.estimated_hours) : null,
         shift_scope: row.shift_scope || null,
-        approved_by: row.approved_by || null,
-        processed_by: row.processed_by || null,
+        approved_by: resolvedApproverName,
+        processed_by: resolvedProcessedName,
+        approved_by_name: resolvedApproverName,
+        approver_name: resolvedApproverName,
+        processed_by_name: resolvedProcessedName,
+        actor_name: resolvedApproverName,
+        action_note: actionNote,
+        review_note: cleanRejectReason || actionNote,
         processed_at: processedAtIso,
         processed_at_vn: formatVietnamDateTime(row.processed_at),
-        reject_reason: row.reject_reason || null,
+        reject_reason: cleanRejectReason,
         correction_mode: row.correction_mode || null,
         check_in_time: row.check_in_time || null,
         check_out_time: row.check_out_time || null,
@@ -770,8 +801,8 @@ async function buildPaidLeaveUsageMap(empIds = []) {
     return summaryMap;
 }
 
-function attachMonthlyLeaveMeta(reqRow, usageByKey, monthlyQuota) {
-    const serialized = serializeRequestTimestamps(reqRow);
+function attachMonthlyLeaveMeta(reqRow, usageByKey, monthlyQuota, nameMap = null) {
+    const serialized = serializeRequestTimestamps(reqRow, nameMap);
     const k = `${reqRow.ma_nv}|${reqRow.request_year}-${reqRow.request_month}`;
     const entry = usageByKey.get(k);
     const approvedCount = entry ? entry.approvedCount : 0;
@@ -843,7 +874,14 @@ const REQUEST_SELECT_COLUMNS = `
     DATE_FORMAT(r.end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime,
     r.estimated_units, r.estimated_hours, r.shift_scope,
     r.reason, r.status, r.created_at,
-    r.processed_at, r.processed_by, r.approved_by, r.reject_reason
+    r.processed_at, r.processed_by, r.approved_by, r.reject_reason,
+    COALESCE(ae.ho_ten, aa.ho_ten) as approver_ho_ten
+`;
+
+const REQUEST_APPROVER_JOINS = `
+    LEFT JOIN employees e ON r.employee_id = e.ma_nv
+    LEFT JOIN employees ae ON ae.ma_nv = COALESCE(r.approved_by, r.processed_by)
+    LEFT JOIN admins aa ON aa.username = COALESCE(r.approved_by, r.processed_by)
 `;
 
 class RequestService {
@@ -855,22 +893,25 @@ class RequestService {
         const sql = `
             SELECT ${REQUEST_SELECT_COLUMNS}
             FROM requests r
-            LEFT JOIN employees e ON r.employee_id = e.ma_nv
+            ${REQUEST_APPROVER_JOINS}
             ORDER BY r.created_at DESC, r.id DESC
             LIMIT ? OFFSET ?
         `;
-        const results = (await query(sql, [limit, offset])) || [];
-        if (results.length === 0) return [];
+        const [results, nameMap] = await Promise.all([
+            query(sql, [limit, offset]),
+            notificationService.getPersonnelDisplayMap(query)
+        ]);
+        if (!results || results.length === 0) return [];
 
         const monthlyQuota = await getMonthlyLeaveQuota(query);
         const empIds = [...new Set(results.map((r) => r.ma_nv).filter(Boolean))];
         const usageByKey = await buildPaidLeaveUsageMap(empIds);
 
-        return results.map((r) => attachMonthlyLeaveMeta(r, usageByKey, monthlyQuota));
+        return results.map((r) => attachMonthlyLeaveMeta(r, usageByKey, monthlyQuota, nameMap));
     }
 
     async getRequestsGroupedByEmployee() {
-        const [employeesRows, requestRows, monthlyQuota] = await Promise.all([
+        const [employeesRows, requestRows, monthlyQuota, nameMap] = await Promise.all([
             query(
                 `SELECT ma_nv, ho_ten, chuc_danh,
                         COALESCE(NULLIF(department, ''), 'Khối Công trình') as department,
@@ -882,11 +923,12 @@ class RequestService {
             query(
                 `SELECT ${REQUEST_SELECT_COLUMNS}
                  FROM requests r
-                 LEFT JOIN employees e ON r.employee_id = e.ma_nv
+                 ${REQUEST_APPROVER_JOINS}
                  ORDER BY r.created_at DESC, r.id DESC
                  LIMIT 600`
             ).catch(() => []),
-            getMonthlyLeaveQuota(query)
+            getMonthlyLeaveQuota(query),
+            notificationService.getPersonnelDisplayMap(query)
         ]);
 
         const empIds = (employeesRows || []).map((e) => e.ma_nv).filter(Boolean);
@@ -896,7 +938,7 @@ class RequestService {
         const requestsByEmp = new Map();
         for (const r of requestRows || []) {
             if (!r.ma_nv) continue;
-            const enriched = attachMonthlyLeaveMeta(r, usageByKey, monthlyQuota);
+            const enriched = attachMonthlyLeaveMeta(r, usageByKey, monthlyQuota, nameMap);
             if (!requestsByEmp.has(r.ma_nv)) requestsByEmp.set(r.ma_nv, []);
             requestsByEmp.get(r.ma_nv).push(enriched);
         }
@@ -976,13 +1018,16 @@ class RequestService {
         const sql = `
             SELECT ${REQUEST_SELECT_COLUMNS}
             FROM requests r
-            LEFT JOIN employees e ON r.employee_id = e.ma_nv
+            ${REQUEST_APPROVER_JOINS}
             WHERE r.employee_id = ?
             ORDER BY r.created_at DESC, r.id DESC
             LIMIT ? OFFSET ?
         `;
-        const results = (await query(sql, [employee_id, limit, offset])) || [];
-        return results.map(serializeRequestTimestamps);
+        const [results, nameMap] = await Promise.all([
+            query(sql, [employee_id, limit, offset]),
+            notificationService.getPersonnelDisplayMap(query)
+        ]);
+        return (results || []).map((r) => serializeRequestTimestamps(r, nameMap));
     }
 
     async getLeaveBalance(ma_nv, year = null, month = null) {
@@ -1707,7 +1752,8 @@ class RequestService {
             }
 
             // Khóa hàng nhân viên để serialize phê duyệt đơn và kiểm tra hạn mức phép tháng
-            await txQuery('SELECT ma_nv FROM employees WHERE ma_nv = ? FOR UPDATE', [row.employee_id]);
+            const lockedEmpRows = await txQuery('SELECT ma_nv, ho_ten FROM employees WHERE ma_nv = ? FOR UPDATE', [row.employee_id]);
+            const targetEmpName = lockedEmpRows?.[0]?.ho_ten || 'Nhân viên';
             const schedule = await fetchCompanySchedule(txQuery);
 
             if (normalizedStatus === 'approved' && isPaidLeaveRequestType(row.request_type)) {
@@ -1727,7 +1773,7 @@ class RequestService {
                     });
                     if (usage.approvedCount >= monthlyQuota - 1e-6 || (usage.approvedCount + addUnits) > monthlyQuota + 1e-6) {
                         const error = new Error(
-                            `Nhân viên ${row.employee_id} đã sử dụng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Chỉ có thể duyệt Nghỉ không lương!`
+                            `${targetEmpName} đã sử dụng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Chỉ có thể duyệt Nghỉ không lương!`
                         );
                         error.statusCode = 400;
                         error.code = 'MONTHLY_PAID_LEAVE_EXCEEDED';
@@ -2278,17 +2324,34 @@ class RequestService {
         const offset = (page - 1) * limit;
 
         const sql = `
-            SELECT o.id, o.employee_id, e.ho_ten, e.chuc_danh,
+            SELECT o.id, o.employee_id, e.ho_ten, e.ho_ten as employee_name, e.chuc_danh,
                    DATE_FORMAT(o.work_date, '%d/%m/%Y') as work_date_display,
-                   o.work_date, o.expected_hours, o.reason, o.approved_by, o.status, o.created_at
+                   o.work_date, o.expected_hours, o.reason, o.approved_by, o.status, o.created_at,
+                   COALESCE(ae.ho_ten, aa.ho_ten) as approver_ho_ten
             FROM ot_registrations o
             LEFT JOIN employees e ON o.employee_id COLLATE utf8mb4_unicode_ci = e.ma_nv COLLATE utf8mb4_unicode_ci
+            LEFT JOIN employees ae ON ae.ma_nv COLLATE utf8mb4_unicode_ci = o.approved_by COLLATE utf8mb4_unicode_ci
+            LEFT JOIN admins aa ON aa.username COLLATE utf8mb4_unicode_ci = o.approved_by COLLATE utf8mb4_unicode_ci
             WHERE MONTH(o.work_date) = ? AND YEAR(o.work_date) = ?
             ORDER BY o.work_date DESC, o.created_at DESC
             LIMIT ? OFFSET ?
         `;
-        const rows = await query(sql, [m, y, limit, offset]);
-        return rows || [];
+        const [rows, nameMap] = await Promise.all([
+            query(sql, [m, y, limit, offset]),
+            notificationService.getPersonnelDisplayMap(query)
+        ]);
+        return (rows || []).map((row) => {
+            const approverName = row.approved_by
+                ? (row.approver_ho_ten || notificationService.resolveDisplayActorName(row.approved_by, nameMap, 'Quản trị viên'))
+                : null;
+            return {
+                ...row,
+                approved_by: approverName,
+                approved_by_name: approverName,
+                approver_name: approverName,
+                actor_name: approverName
+            };
+        });
     }
 
     async updateOtRegistrationStatus(id, status, current_user = null) {

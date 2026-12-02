@@ -24,7 +24,8 @@ import {
   formatVnDateTimeRange,
   formatVnDateDisplay,
   formatEstimatedUnitsLabel,
-  normalizeImpactedDates
+  normalizeImpactedDates,
+  resolveSafeActorName
 } from "../../utils/viLabels";
 import { formatViCurrency } from "../../utils/viNumberFormat";
 import {
@@ -759,7 +760,10 @@ export default function RequestsManagementTab({
               : "";
             const latestShiftLabel = latest ? getShiftScopeLabel(latest.shift_scope) : "";
             const latestImpactedChips = latest ? normalizeImpactedDates(latest.impacted_dates) : [];
-            const latestApprover = latest ? latest.approved_by || latest.processed_by || "" : "";
+            const rawLatestApprover = latest
+              ? latest.approved_by_name || latest.approver_name || latest.processed_by_name || latest.approved_by || latest.processed_by || ""
+              : "";
+            const latestApprover = rawLatestApprover ? resolveSafeActorName(rawLatestApprover, "Quản trị viên") : "";
             const deptLabel = emp.department || defaultDepartmentName;
 
             return (
@@ -1009,7 +1013,8 @@ export default function RequestsManagementTab({
                 const shiftLabel = getShiftScopeLabel(req.shift_scope);
                 const corrLabel = getCorrectionModeLabel(req.correction_mode);
                 const impactedChips = normalizeImpactedDates(req.impacted_dates);
-                const approverName = req.approved_by || req.processed_by || "";
+                const rawItemApprover = req.approved_by_name || req.approver_name || req.processed_by_name || req.approved_by || req.processed_by || "";
+                const approverName = rawItemApprover ? resolveSafeActorName(rawItemApprover, "Quản trị viên") : "";
 
                 return (
                   <div
