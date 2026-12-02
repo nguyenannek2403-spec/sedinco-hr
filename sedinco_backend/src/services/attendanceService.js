@@ -467,10 +467,13 @@ class AttendanceService {
               AND (check_out_time IS NULL OR TRIM(check_out_time) = '')
               AND (duration_status IS NULL OR (
                   duration_status NOT LIKE 'ADMIN_ADJUSTED%'
-                  AND duration_status NOT IN ('FORGOT_CHECKOUT_MORNING', 'FORGOT_CHECKOUT_AFTERNOON')
+                  AND duration_status NOT LIKE 'MANUAL%'
+                  AND duration_status NOT LIKE 'APPROVED%'
+                  AND duration_status NOT IN ('AUTO_ACCOUNTANT', 'AUTO_SETTLED_NEXT_DAY', 'FORGOT_CHECKOUT_MORNING', 'FORGOT_CHECKOUT_AFTERNOON')
               ))
-              AND status NOT IN ('P', 'L', 'KP', 'V')
-              AND (proxy_by IS NULL OR proxy_by = '')
+              AND status NOT IN ('P', 'L', 'KP', 'KL', 'V', 'OT', '1/OT')
+              AND (proxy_by IS NULL OR TRIM(proxy_by) = '')
+              AND (proxy_note IS NULL OR TRIM(proxy_note) = '')
         `;
         if (month && year) {
             const m = parseInt(month, 10);
@@ -590,7 +593,12 @@ class AttendanceService {
                      linked_request_ids = COALESCE(NULLIF(?, ''), linked_request_ids)
                  WHERE id = ?
                    AND (check_out_time IS NULL OR TRIM(check_out_time) = '')
-                   AND (duration_status IS NULL OR duration_status NOT LIKE 'ADMIN_ADJUSTED%')`,
+                   AND (duration_status IS NULL OR (
+                       duration_status NOT LIKE 'ADMIN_ADJUSTED%'
+                       AND duration_status NOT LIKE 'MANUAL%'
+                       AND duration_status NOT LIKE 'APPROVED%'
+                       AND duration_status != 'AUTO_ACCOUNTANT'
+                   ))`,
                 [
                     settled.status,
                     settled.work_credit,
@@ -3706,15 +3714,20 @@ class AttendanceService {
             if (log) {
                 const durStatus = String(log.duration_status || '').trim().toUpperCase();
                 const rawSt = String(log.status || '').trim().toUpperCase();
-                const isAdminAdjusted = durStatus.startsWith('ADMIN_ADJUSTED') || Boolean(log.proxy_by);
-                // Tôn trọng 100% kết quả Admin đã chỉnh công tay
-                if (isAdminAdjusted) continue;
+                const isProtectedRecord =
+                    durStatus.startsWith('ADMIN_ADJUSTED') ||
+                    durStatus.startsWith('MANUAL') ||
+                    durStatus.startsWith('APPROVED') ||
+                    durStatus === 'AUTO_ACCOUNTANT' ||
+                    Boolean(log.proxy_by && String(log.proxy_by).trim());
+                // Tôn trọng 100% kết quả Admin đã chỉnh công tay & Kế toán tự động (AUTO_ACCOUNTANT)
+                if (isProtectedRecord) continue;
 
                 // V71 CRITICAL FIX: Chốt các bản ghi đã check-in nhưng quên check-out (0.5 sáng / 0 chiều)
                 const hasOpenCheckIn = Boolean(
                     log.check_in_time &&
                     (!log.check_out_time || String(log.check_out_time).trim() === '') &&
-                    !['P', 'L', 'KP', 'V'].includes(rawSt)
+                    !['P', 'L', 'KP', 'KL', 'V', 'OT', '1/OT'].includes(rawSt)
                 );
                 if (hasOpenCheckIn) {
                     const settled = settleForgotCheckOut({

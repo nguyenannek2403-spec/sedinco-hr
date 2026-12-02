@@ -347,7 +347,11 @@ function calculateEmployeeSalary({
         const cleanIsoDate = normalizePureIsoDate(log.record_date_iso || log.record_date);
         const rawLogStatusUpper = String(log.status || '').trim().toUpperCase();
         const rawDurStatusUpper = String(log.duration_status || '').trim().toUpperCase();
-        const isAdminAdjustedRecord = rawDurStatusUpper.startsWith('ADMIN_ADJUSTED') || Boolean(log.proxy_by);
+        const isAdminAdjustedRecord =
+            rawDurStatusUpper.startsWith('ADMIN_ADJUSTED') ||
+            rawDurStatusUpper.startsWith('MANUAL') ||
+            rawDurStatusUpper === 'AUTO_ACCOUNTANT' ||
+            Boolean(log.proxy_by && String(log.proxy_by).trim());
 
         // V65 Guardrail: Không bao giờ tự chấm Nghỉ không lương cho ngày hôm nay (cleanIsoDate >= todayVnIso) nếu chưa hết ngày và không phải Admin chỉnh tay
         if (
@@ -395,7 +399,7 @@ function calculateEmployeeSalary({
             cleanIsoDate &&
             (isExplicitForgotStatus || cleanIsoDate < todayVnIso) &&
             !isAdminAdjustedRecord &&
-            !['P', 'L', 'KP', 'V'].includes(rawLogStatusUpper) &&
+            !['P', 'L', 'KP', 'KL', 'V', 'OT', '1/OT'].includes(rawLogStatusUpper) &&
             log.check_in_time &&
             !log.check_out_time
         );

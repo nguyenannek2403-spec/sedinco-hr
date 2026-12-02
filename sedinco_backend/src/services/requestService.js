@@ -181,6 +181,13 @@ function expandDateRange(fromIso, toIso) {
     return list;
 }
 
+function formatDbDatetimeVn(isoDate, timeStr) {
+    const cleanDate = normalizeIsoDate(isoDate);
+    if (!cleanDate) return null;
+    const cleanTime = formatTimeHHMMSS(timeStr, '08:00:00') || '08:00:00';
+    return `${cleanDate} ${cleanTime}`;
+}
+
 function normalizeOptionalReqTime(val) {
     if (!val || typeof val !== 'string') return null;
     return formatTimeHHMMSS(val, null);
@@ -1158,7 +1165,12 @@ class RequestService {
         let cleanCheckIn = null;
         let cleanCheckOut = null;
 
-        if (reqCategory !== 'SALARY_ADVANCE') {
+        if (reqCategory === 'SALARY_ADVANCE') {
+            startTimeStr = rawStartDt?.timeStr || schedule.workStartHHMMSS;
+            endTimeStr = rawEndDt?.timeStr || schedule.workEndHHMMSS;
+            startDatetimeVal = formatDbDatetimeVn(startIso, startTimeStr);
+            endDatetimeVal = formatDbDatetimeVn(startIso, endTimeStr);
+        } else {
             if (reqCategory === 'ATTENDANCE_COMPENSATION') {
                 let existingAtt = null;
                 if (!rawStartDt?.hasExplicitTime || !rawEndDt?.hasExplicitTime) {
@@ -1255,8 +1267,8 @@ class RequestService {
                 throw error;
             }
 
-            startDatetimeVal = `${startIso} ${startTimeStr}`;
-            endDatetimeVal = `${effectiveEndIso} ${endTimeStr}`;
+            startDatetimeVal = formatDbDatetimeVn(startIso, startTimeStr);
+            endDatetimeVal = formatDbDatetimeVn(effectiveEndIso, endTimeStr);
         }
 
         const metrics = computeRequestMetrics({
@@ -1462,15 +1474,19 @@ class RequestService {
             });
         }
 
-        // Gửi thông báo tức thì cho Admin & Kế toán có quyền xem/duyệt đơn (ngoài TX, non-fatal)
-        notificationService.notifyRequestCreated({
-            requestIds: txResult.ids,
-            employeeId: targetId,
-            employeeName: txResult.employee_name,
-            requestType: cleanType,
-            startDatetime: startDatetimeVal,
-            endDatetime: endDatetimeVal
-        }).catch(() => {});
+        // Gửi thông báo tức thì cho Admin & Kế toán có quyền xem/duyệt đơn (ngoài TX, cô lập lỗi tuyệt đối)
+        try {
+            await notificationService.notifyRequestCreated({
+                requestIds: txResult.ids,
+                employeeId: targetId,
+                employeeName: txResult.employee_name,
+                requestType: cleanType,
+                startDatetime: startDatetimeVal,
+                endDatetime: endDatetimeVal
+            });
+        } catch (notifErr) {
+            console.error('[RequestService] notifyRequestCreated failed (non-fatal):', notifErr?.code || '', notifErr?.message || notifErr);
+        }
 
         const { employee_name, ...publicData } = txResult;
         return { success: true, data: publicData };
@@ -1983,17 +1999,21 @@ class RequestService {
             });
         }
 
-        // Gửi thông báo kết quả duyệt/từ chối tức thì tới nhân viên tạo đơn (ngoài TX, non-fatal)
-        notificationService.notifyRequestProcessed({
-            requestId: reqId,
-            employeeId: reqData.employee_id,
-            requestType: reqData.request_type,
-            status: normalizedStatus,
-            actorId,
-            rejectReason: cleanRejectReason,
-            startDatetime: reqData.startDatetimeStr,
-            endDatetime: reqData.endDatetimeStr
-        }).catch(() => {});
+        // Gửi thông báo kết quả duyệt/từ chối tức thì tới nhân viên tạo đơn (ngoài TX, cô lập lỗi tuyệt đối)
+        try {
+            await notificationService.notifyRequestProcessed({
+                requestId: reqId,
+                employeeId: reqData.employee_id,
+                requestType: reqData.request_type,
+                status: normalizedStatus,
+                actorId,
+                rejectReason: cleanRejectReason,
+                startDatetime: reqData.startDatetimeStr,
+                endDatetime: reqData.endDatetimeStr
+            });
+        } catch (notifErr) {
+            console.error('[RequestService] notifyRequestProcessed failed (non-fatal):', notifErr?.code || '', notifErr?.message || notifErr);
+        }
 
         return { success: true };
     }

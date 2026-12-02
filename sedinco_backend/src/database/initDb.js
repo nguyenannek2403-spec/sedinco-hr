@@ -573,29 +573,8 @@ async function initDatabase() {
         await query("ALTER TABLE requests ADD COLUMN processed_by VARCHAR(50) NULL").catch(() => {});
         await query("ALTER TABLE requests ADD COLUMN reject_reason TEXT NULL").catch(() => {});
 
-        // V71: Full datetime range requests (DD/MM/YYYY HH:mm), linked attendance requests & early-leave penalty rate
-        await query("ALTER TABLE requests ADD COLUMN start_datetime DATETIME NULL").catch(() => {});
-        await query("ALTER TABLE requests ADD COLUMN end_datetime DATETIME NULL").catch(() => {});
-        await query("ALTER TABLE requests ADD COLUMN estimated_units DECIMAL(4,2) DEFAULT NULL").catch(() => {});
-        await query("ALTER TABLE requests ADD COLUMN estimated_hours DECIMAL(6,2) DEFAULT NULL").catch(() => {});
-        await query("ALTER TABLE requests ADD COLUMN shift_scope VARCHAR(30) NULL").catch(() => {});
-        await query("ALTER TABLE requests ADD COLUMN approved_by VARCHAR(50) NULL").catch(() => {});
-        await query("CREATE INDEX idx_req_start_end ON requests (employee_id, start_datetime, end_datetime)").catch(() => {});
-        await query("ALTER TABLE attendance_logs ADD COLUMN linked_request_ids VARCHAR(255) NULL").catch(() => {});
-        await query("ALTER TABLE company_settings ADD COLUMN early_penalty_per_minute DECIMAL(15,2) DEFAULT 0").catch(() => {});
-        await query(`
-            UPDATE requests
-            SET start_datetime = COALESCE(
-                    start_datetime,
-                    CONCAT(DATE_FORMAT(request_date, '%Y-%m-%d'), ' ', COALESCE(NULLIF(check_in_time, ''), '08:00:00'))
-                ),
-                end_datetime = COALESCE(
-                    end_datetime,
-                    CONCAT(DATE_FORMAT(request_date, '%Y-%m-%d'), ' ', COALESCE(NULLIF(check_out_time, ''), '17:00:00'))
-                ),
-                approved_by = COALESCE(approved_by, CASE WHEN status = 'approved' THEN processed_by ELSE NULL END)
-            WHERE start_datetime IS NULL OR end_datetime IS NULL
-        `).catch(() => {});
+        // V71: Full datetime range requests, linked attendance requests & early-leave penalty rate
+        // Đã chuyển sang ensureProductionSchemaUpToDate(pool) chạy bằng INFORMATION_SCHEMA an toàn trên cả TiDB Production & Local MySQL (không nuốt lỗi .catch(() => {})).
         await query("ALTER TABLE employees ADD COLUMN bank_code VARCHAR(32) NULL").catch(() => {});
         await query("ALTER TABLE employees ADD COLUMN bank_name VARCHAR(120) NULL").catch(() => {});
         await query("ALTER TABLE employees ADD COLUMN bank_account_number VARCHAR(50) NULL").catch(() => {});
@@ -732,12 +711,362 @@ async function initDatabase() {
         await query("UPDATE attendance_logs SET check_in_image = NULL WHERE check_in_image IS NOT NULL").catch(() => {});
         await query("DELETE FROM idempotency_keys WHERE created_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)").catch(() => {});
 
+        // V71.1: Chạy idempotent auto-migration V70–V71 dựa trên INFORMATION_SCHEMA cho mọi môi trường
+        await ensureProductionSchemaUpToDate();
+
         console.log('✅ Khởi tạo cấu trúc Database (12 bảng tinh gọn + V6 Enterprise Schema) thành công!');
     } catch (err) {
         console.error('❌ Lỗi khởi tạo cấu trúc Database:', err.message);
     }
 }
 
+function normalizeMigrationTimeHms(rawTime, fallbackHms) {
+    if (rawTime === undefined || rawTime === null) return fallbackHms;
+    const s = String(rawTime).trim();
+    if (!s) return fallbackHms;
+    const match = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (!match) return fallbackHms;
+    const hh = Number(match[1]);
+    const mm = Number(match[2]);
+    const ss = Number(match[3] || 0);
+    if (!Number.isInteger(hh) || !Number.isInteger(mm) || !Number.isInteger(ss) || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) {
+        return fallbackHms;
+    }
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+async function execMigrationSql(dbPool, sql, params = []) {
+    const dbConfig = require('../config/db');
+    const targetPool = dbPool || dbConfig.pool;
+    if (!targetPool || targetPool === dbConfig.pool) {
+        return query(sql, params);
+    }
+    if (typeof targetPool.promise === 'function') {
+        const [rows] = await targetPool.promise().query(sql, params);
+        return rows;
+    }
+    const res = await targetPool.query(sql, params);
+    return Array.isArray(res) && Array.isArray(res[0]) ? res[0] : res;
+}
+
+/**
+ * V71.1: Idempotent TiDB/MySQL Auto-Migration on Boot (NOT gated by ALLOW_RUNTIME_DDL).
+ * Kiểm tra INFORMATION_SCHEMA trước khi ADD COLUMN từng cột đơn lẻ (tương thích TiDB Cloud)
+ * và log đầy đủ mã lỗi SQL nếu xảy ra sự cố thực sự.
+ */
+async function ensureProductionSchemaUpToDate(dbPool = null) {
+    const dbRows = await execMigrationSql(dbPool, 'SELECT DATABASE() AS db_name');
+    const dbName = dbRows?.[0]?.db_name || 'unknown';
+
+    const tableRows = await execMigrationSql(
+        dbPool,
+        'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE()'
+    );
+    const existingTables = new Set((tableRows || []).map((r) => String(r.TABLE_NAME || '').toLowerCase()));
+
+    const addedColumns = [];
+    const modifiedColumns = [];
+    const addedIndexes = [];
+
+    const ensureTableColumns = async (tableName, columnSpecs) => {
+        if (!existingTables.has(tableName.toLowerCase())) {
+            return new Map();
+        }
+        const colRows = await execMigrationSql(
+            dbPool,
+            'SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+            [tableName]
+        );
+        const colMap = new Map();
+        for (const r of colRows || []) {
+            colMap.set(String(r.COLUMN_NAME).toLowerCase(), r);
+        }
+
+        for (const spec of columnSpecs) {
+            if (!colMap.has(spec.name.toLowerCase())) {
+                const sql = `ALTER TABLE \`${tableName}\` ADD COLUMN \`${spec.name}\` ${spec.definition}`;
+                try {
+                    await execMigrationSql(dbPool, sql);
+                    addedColumns.push(`${tableName}.${spec.name}`);
+                    colMap.set(spec.name.toLowerCase(), { COLUMN_NAME: spec.name });
+                } catch (err) {
+                    console.error('[MIGRATION ERROR]', {
+                        dbName,
+                        table: tableName,
+                        column: spec.name,
+                        sql,
+                        code: err.code || null,
+                        errno: err.errno || null,
+                        sqlMessage: err.sqlMessage || err.message
+                    });
+                    throw err;
+                }
+            }
+        }
+        return colMap;
+    };
+
+    const ensureTableIndex = async (tableName, indexName, columnExpr) => {
+        if (!existingTables.has(tableName.toLowerCase())) return;
+        const idxRows = await execMigrationSql(
+            dbPool,
+            'SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?',
+            [tableName, indexName]
+        );
+        if (!idxRows || idxRows.length === 0) {
+            const sql = `CREATE INDEX \`${indexName}\` ON \`${tableName}\` (${columnExpr})`;
+            try {
+                await execMigrationSql(dbPool, sql);
+                addedIndexes.push(`${tableName}.${indexName}`);
+            } catch (err) {
+                console.error('[MIGRATION ERROR]', {
+                    dbName,
+                    table: tableName,
+                    index: indexName,
+                    sql,
+                    code: err.code || null,
+                    errno: err.errno || null,
+                    sqlMessage: err.sqlMessage || err.message
+                });
+                throw err;
+            }
+        }
+    };
+
+    // 1. Đảm bảo bảng user_device_logs tồn tại (V70)
+    if (!existingTables.has('user_device_logs')) {
+        const createUdlSql = `
+            CREATE TABLE IF NOT EXISTS user_device_logs (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                employee_id VARCHAR(20) NOT NULL,
+                device_id VARCHAR(128) NOT NULL,
+                device_name VARCHAR(255) NULL,
+                action_type VARCHAR(20) NOT NULL DEFAULT 'LOGIN',
+                warning_type VARCHAR(40) NOT NULL DEFAULT 'NONE',
+                shared_with_user_id VARCHAR(20) NULL,
+                shared_with_user_label VARCHAR(255) NULL,
+                ip_address VARCHAR(64) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_udl_emp_created (employee_id, created_at),
+                INDEX idx_udl_device_created (device_id, created_at)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+        `;
+        try {
+            await execMigrationSql(dbPool, createUdlSql);
+            existingTables.add('user_device_logs');
+            addedColumns.push('user_device_logs (table)');
+        } catch (err) {
+            console.error('[MIGRATION ERROR]', {
+                dbName,
+                table: 'user_device_logs',
+                code: err.code || null,
+                errno: err.errno || null,
+                sqlMessage: err.sqlMessage || err.message
+            });
+            throw err;
+        }
+    }
+
+    await ensureTableColumns('user_device_logs', [
+        { name: 'device_name', definition: 'VARCHAR(255) NULL' },
+        { name: 'action_type', definition: "VARCHAR(20) NOT NULL DEFAULT 'LOGIN'" },
+        { name: 'warning_type', definition: "VARCHAR(40) NOT NULL DEFAULT 'NONE'" },
+        { name: 'shared_with_user_id', definition: 'VARCHAR(20) NULL' },
+        { name: 'shared_with_user_label', definition: 'VARCHAR(255) NULL' },
+        { name: 'ip_address', definition: 'VARCHAR(64) NULL' },
+        { name: 'created_at', definition: 'DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP' }
+    ]);
+
+    // 2. Bảng requests (V71 full datetime, units/hours, shift_scope, approved_by + upgrade ENUM)
+    const reqCols = await ensureTableColumns('requests', [
+        { name: 'advance_amount', definition: 'DECIMAL(12,0) DEFAULT 0' },
+        { name: 'correction_mode', definition: 'VARCHAR(30) NULL' },
+        { name: 'check_in_time', definition: 'VARCHAR(10) NULL' },
+        { name: 'check_out_time', definition: 'VARCHAR(10) NULL' },
+        { name: 'evidence_image', definition: 'MEDIUMTEXT NULL' },
+        { name: 'processed_at', definition: 'DATETIME NULL' },
+        { name: 'processed_by', definition: 'VARCHAR(50) NULL' },
+        { name: 'reject_reason', definition: 'TEXT NULL' },
+        { name: 'start_datetime', definition: 'DATETIME NULL' },
+        { name: 'end_datetime', definition: 'DATETIME NULL' },
+        { name: 'estimated_units', definition: 'DECIMAL(4,2) DEFAULT NULL' },
+        { name: 'estimated_hours', definition: 'DECIMAL(6,2) DEFAULT NULL' },
+        { name: 'shift_scope', definition: 'VARCHAR(30) NULL' },
+        { name: 'approved_by', definition: 'VARCHAR(50) NULL' }
+    ]);
+
+    for (const typeColName of ['request_type', 'type']) {
+        const colInfo = reqCols.get(typeColName);
+        if (colInfo && String(colInfo.DATA_TYPE || '').toLowerCase() === 'enum') {
+            const isNullable = String(colInfo.IS_NULLABLE || '').toUpperCase() === 'YES';
+            const alterTypeSql = `ALTER TABLE \`requests\` MODIFY COLUMN \`${typeColName}\` VARCHAR(50) ${isNullable ? 'NULL' : 'NOT NULL'}`;
+            try {
+                await execMigrationSql(dbPool, alterTypeSql);
+                modifiedColumns.push(`requests.${typeColName}->VARCHAR(50)`);
+            } catch (err) {
+                console.error('[MIGRATION ERROR]', {
+                    dbName,
+                    table: 'requests',
+                    column: typeColName,
+                    sql: alterTypeSql,
+                    code: err.code || null,
+                    errno: err.errno || null,
+                    sqlMessage: err.sqlMessage || err.message
+                });
+                throw err;
+            }
+        }
+    }
+
+    await ensureTableIndex('requests', 'idx_req_start_end', 'employee_id, start_datetime, end_datetime');
+
+    // 3. Bảng attendance_logs
+    await ensureTableColumns('attendance_logs', [
+        { name: 'morning_worked_minutes', definition: 'INT DEFAULT 0' },
+        { name: 'afternoon_worked_minutes', definition: 'INT DEFAULT 0' },
+        { name: 'work_credit', definition: 'DECIMAL(4,2) NULL' },
+        { name: 'duration_status', definition: 'VARCHAR(40) NULL' },
+        { name: 'check_in_device_id', definition: 'VARCHAR(128) NULL' },
+        { name: 'check_in_device_name', definition: 'VARCHAR(255) NULL' },
+        { name: 'check_in_device_warning', definition: 'VARCHAR(64) NULL' },
+        { name: 'check_out_device_id', definition: 'VARCHAR(128) NULL' },
+        { name: 'check_out_device_name', definition: 'VARCHAR(255) NULL' },
+        { name: 'check_out_device_warning', definition: 'VARCHAR(64) NULL' },
+        { name: 'device_warning_note', definition: 'VARCHAR(500) NULL' },
+        { name: 'location_source', definition: "VARCHAR(20) DEFAULT 'raw'" },
+        { name: 'is_low_trust', definition: 'TINYINT(1) DEFAULT 0' },
+        { name: 'late_minutes', definition: 'INT DEFAULT 0' },
+        { name: 'early_leave_minutes', definition: 'INT DEFAULT 0' },
+        { name: 'work_hours', definition: 'DECIMAL(5,2) DEFAULT 0' },
+        { name: 'location_name', definition: 'VARCHAR(150) NULL' },
+        { name: 'field_note', definition: 'TEXT NULL' },
+        { name: 'work_location_type', definition: "VARCHAR(30) DEFAULT 'OFFICE'" },
+        { name: 'shift_type', definition: "VARCHAR(30) DEFAULT 'FULL_DAY'" },
+        { name: 'proxy_by', definition: 'VARCHAR(50) NULL' },
+        { name: 'proxy_note', definition: 'VARCHAR(255) NULL' },
+        { name: 'linked_request_ids', definition: 'VARCHAR(255) NULL' }
+    ]);
+
+    // 4. Bảng company_settings
+    await ensureTableColumns('company_settings', [
+        { name: 'late_policy_type', definition: "VARCHAR(30) DEFAULT 'PER_MINUTE'" },
+        { name: 'free_late_occurrences', definition: 'INT DEFAULT 3' },
+        { name: 'late_penalty_per_minute', definition: 'DECIMAL(15,2) NULL' },
+        { name: 'late_penalty_amount', definition: 'DECIMAL(15,2) NULL' },
+        { name: 'max_late_minutes_for_half_day', definition: 'INT DEFAULT 60' },
+        { name: 'probation_allowance_full', definition: 'TINYINT(1) DEFAULT 1' },
+        { name: 'ot_calculation_mode', definition: "VARCHAR(30) DEFAULT 'APPROVED_OR_AUTO'" },
+        { name: 'free_late_exempts_halfday', definition: 'TINYINT(1) DEFAULT 0' },
+        { name: 'negative_salary_policy', definition: "VARCHAR(30) DEFAULT 'CLAMP_ZERO'" },
+        { name: 'allowance_presets', definition: 'TEXT NULL' },
+        { name: 'monthly_paid_leave_limit', definition: 'DECIMAL(4,1) NOT NULL DEFAULT 1.0' },
+        { name: 'early_penalty_per_minute', definition: 'DECIMAL(15,2) DEFAULT 0' }
+    ]);
+
+    // 5. Bảng employees (và bảng users nếu có)
+    const userDeviceAndAuthColumns = [
+        { name: 'must_change_password', definition: 'TINYINT(1) DEFAULT 0' },
+        { name: 'bound_device_id', definition: 'VARCHAR(100) NULL' },
+        { name: 'bound_device_name', definition: 'VARCHAR(150) NULL' },
+        { name: 'device_binding_mode', definition: "VARCHAR(20) DEFAULT 'recording'" },
+        { name: 'pending_device_id', definition: 'VARCHAR(100) NULL' },
+        { name: 'pending_device_name', definition: 'VARCHAR(150) NULL' },
+        { name: 'device_change_reason', definition: 'TEXT NULL' },
+        { name: 'known_devices_json', definition: 'TEXT NULL' },
+        { name: 'multi_device_alert', definition: 'TINYINT(1) DEFAULT 0' },
+        { name: 'token_version', definition: 'INT NOT NULL DEFAULT 1' },
+        { name: 'primary_device_set_at', definition: 'DATETIME NULL' },
+        { name: 'last_login_device_id', definition: 'VARCHAR(128) NULL' },
+        { name: 'last_login_device_name', definition: 'VARCHAR(255) NULL' },
+        { name: 'last_login_at', definition: 'DATETIME NULL' }
+    ];
+
+    await ensureTableColumns('employees', [
+        ...userDeviceAndAuthColumns,
+        { name: 'annual_leave_quota', definition: 'DECIMAL(4,1) DEFAULT 1.0' },
+        { name: 'shift_type', definition: "VARCHAR(30) DEFAULT 'FULL_DAY'" },
+        { name: 'custom_start_time', definition: 'VARCHAR(10) NULL' },
+        { name: 'custom_end_time', definition: 'VARCHAR(10) NULL' },
+        { name: 'department', definition: "VARCHAR(120) NULL DEFAULT 'Khối Công trình'" },
+        { name: 'font_scale', definition: 'INT NOT NULL DEFAULT 100' },
+        { name: 'phone', definition: 'VARCHAR(30) NULL' },
+        { name: 'login_username', definition: 'VARCHAR(100) NULL' },
+        { name: 'theme_preference', definition: "VARCHAR(15) NOT NULL DEFAULT 'light'" },
+        { name: 'custom_allowances', definition: 'TEXT NULL' }
+    ]);
+
+    if (existingTables.has('users')) {
+        await ensureTableColumns('users', userDeviceAndAuthColumns);
+    }
+
+    // 6. Bảng admins
+    await ensureTableColumns('admins', [
+        { name: 'must_change_password', definition: 'TINYINT(1) DEFAULT 0' },
+        { name: 'token_version', definition: 'INT NOT NULL DEFAULT 1' },
+        { name: 'avatar_url', definition: 'TEXT NULL' },
+        { name: 'font_scale', definition: 'INT NOT NULL DEFAULT 100' },
+        { name: 'phone', definition: 'VARCHAR(30) NULL' },
+        { name: 'login_username', definition: 'VARCHAR(100) NULL' },
+        { name: 'theme_preference', definition: "VARCHAR(15) NOT NULL DEFAULT 'light'" }
+    ]);
+
+    // 7. Backfill requests cũ còn thiếu start_datetime / end_datetime / approved_by
+    let backfilledCount = 0;
+    if (existingTables.has('requests')) {
+        let defaultWorkStart = '08:00:00';
+        let defaultWorkEnd = '17:30:00';
+        if (existingTables.has('company_settings')) {
+            const csRows = await execMigrationSql(dbPool, 'SELECT work_start, work_end FROM company_settings LIMIT 1').catch(() => []);
+            if (csRows && csRows[0]) {
+                defaultWorkStart = normalizeMigrationTimeHms(csRows[0].work_start, '08:00:00');
+                defaultWorkEnd = normalizeMigrationTimeHms(csRows[0].work_end, '17:30:00');
+            }
+        }
+
+        const pendingBackfill = await execMigrationSql(
+            dbPool,
+            `SELECT id, DATE_FORMAT(request_date, '%Y-%m-%d') AS req_ymd, check_in_time, check_out_time,
+                    start_datetime, end_datetime, status, processed_by, approved_by
+             FROM requests
+             WHERE (start_datetime IS NULL OR end_datetime IS NULL) AND request_date IS NOT NULL
+                OR (status = 'approved' AND approved_by IS NULL AND processed_by IS NOT NULL)`
+        );
+
+        for (const row of pendingBackfill || []) {
+            const sets = [];
+            const vals = [];
+            if (row.req_ymd && /^\d{4}-\d{2}-\d{2}$/.test(String(row.req_ymd))) {
+                if (row.start_datetime == null) {
+                    const startHms = normalizeMigrationTimeHms(row.check_in_time, defaultWorkStart);
+                    sets.push('start_datetime = ?');
+                    vals.push(`${row.req_ymd} ${startHms}`);
+                }
+                if (row.end_datetime == null) {
+                    const endHms = normalizeMigrationTimeHms(row.check_out_time, defaultWorkEnd);
+                    sets.push('end_datetime = ?');
+                    vals.push(`${row.req_ymd} ${endHms}`);
+                }
+            }
+            if (String(row.status || '').toLowerCase() === 'approved' && row.approved_by == null && row.processed_by != null) {
+                sets.push('approved_by = ?');
+                vals.push(row.processed_by);
+            }
+            if (sets.length > 0) {
+                vals.push(row.id);
+                await execMigrationSql(dbPool, `UPDATE requests SET ${sets.join(', ')} WHERE id = ?`, vals);
+                backfilledCount++;
+            }
+        }
+    }
+
+    const summaryParts = [...addedColumns, ...modifiedColumns, ...addedIndexes];
+    console.log(
+        `[MIGRATION] DB=${dbName} - Checked/Applied V70-V71 schema OK (added: [${summaryParts.join(', ')}], backfilled: ${backfilledCount})`
+    );
+    return { dbName, addedColumns, modifiedColumns, addedIndexes, backfilledCount };
+}
+
 module.exports = {
-    initDatabase
+    initDatabase,
+    ensureProductionSchemaUpToDate
 };

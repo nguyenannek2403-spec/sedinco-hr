@@ -495,134 +495,144 @@ class NotificationService {
     }
 
     async notifyRequestCreated({ requestIds, employeeId, employeeName, requestType, startDatetime, endDatetime } = {}, dbQuery = query) {
-        const ids = Array.isArray(requestIds) ? requestIds.filter(Boolean) : (requestIds ? [requestIds] : []);
-        const firstId = ids[0];
-        if (!firstId || !employeeId) return { notified: 0 };
+        try {
+            const ids = Array.isArray(requestIds) ? requestIds.filter(Boolean) : (requestIds ? [requestIds] : []);
+            const firstId = ids[0];
+            if (!firstId || !employeeId) return { notified: 0 };
 
-        let displayName = employeeName ? String(employeeName).trim() : '';
-        if (!displayName) {
-            const empRows = await dbQuery('SELECT ho_ten FROM employees WHERE ma_nv = ? LIMIT 1', [employeeId]).catch(() => []);
-            displayName = empRows?.[0]?.ho_ten || employeeId;
-        }
-
-        const perms = await getAccountantPermissions().catch(() => ({}));
-        const recipients = new Set(['ADMIN']);
-        if (Boolean(perms.leave_view_all) || Boolean(perms.leave_approve)) {
-            const accRows = await dbQuery(
-                "SELECT ma_nv FROM employees WHERE role = 'accountant' AND (status IS NULL OR status != 'inactive') AND COALESCE(is_locked, 0) = 0"
-            ).catch(() => []);
-            for (const acc of accRows || []) {
-                if (acc?.ma_nv) recipients.add(String(acc.ma_nv));
+            let displayName = employeeName ? String(employeeName).trim() : '';
+            if (!displayName) {
+                const empRows = await dbQuery('SELECT ho_ten FROM employees WHERE ma_nv = ? LIMIT 1', [employeeId]).catch(() => []);
+                displayName = empRows?.[0]?.ho_ten || employeeId;
             }
-        }
 
-        const typeLabel = resolveRequestTypeLabel(requestType);
-        const winText = formatRequestWindowVi(startDatetime, endDatetime);
-        const startParts = parseVnDatetimeParts(startDatetime);
-        const title = `${typeLabel}: ${displayName} (${employeeId})`.slice(0, 255);
-        const message = `Nhân viên ${displayName} (${employeeId}) vừa gửi đơn ${typeLabel}${winText ? ` (${winText})` : ''}.`.slice(0, 500);
-        const alertKey = `request:${firstId}`;
+            const perms = await getAccountantPermissions().catch(() => ({}));
+            const recipients = new Set(['ADMIN']);
+            if (Boolean(perms.leave_view_all) || Boolean(perms.leave_approve)) {
+                const accRows = await dbQuery(
+                    "SELECT ma_nv FROM employees WHERE role = 'accountant' AND (status IS NULL OR status != 'inactive') AND COALESCE(is_locked, 0) = 0"
+                ).catch(() => []);
+                for (const acc of accRows || []) {
+                    if (acc?.ma_nv) recipients.add(String(acc.ma_nv));
+                }
+            }
 
-        const rows = [...recipients].map((recipient) => [
-            recipient,
-            alertKey,
-            'SYSTEM_ALERT_REQUEST',
-            'pending_request',
-            'medium',
-            title,
-            message,
-            startParts ? startParts.month : null,
-            startParts ? startParts.year : null,
-            employeeId,
-            'requests',
-            null,
-            String(firstId),
-            0
-        ]);
+            const typeLabel = resolveRequestTypeLabel(requestType);
+            const winText = formatRequestWindowVi(startDatetime, endDatetime);
+            const startParts = parseVnDatetimeParts(startDatetime);
+            const title = `${typeLabel}: ${displayName} (${employeeId})`.slice(0, 255);
+            const message = `Nhân viên ${displayName} (${employeeId}) vừa gửi đơn ${typeLabel}${winText ? ` (${winText})` : ''}.`.slice(0, 500);
+            const alertKey = `request:${firstId}`;
 
-        if (rows.length > 0) {
-            const placeholders = rows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
-            await dbQuery(
-                `INSERT INTO user_notifications
-                 (recipient_ma_nv, alert_key, type, category, severity, title, message, ref_month, ref_year, target_ma_nv, target_tab, target_subtab, target_id, is_read)
-                 VALUES ${placeholders}
-                 ON DUPLICATE KEY UPDATE
-                    title = VALUES(title),
-                    message = VALUES(message),
-                    category = VALUES(category),
-                    severity = VALUES(severity),
-                    ref_month = VALUES(ref_month),
-                    ref_year = VALUES(ref_year),
-                    target_ma_nv = VALUES(target_ma_nv),
-                    target_tab = VALUES(target_tab),
-                    target_subtab = VALUES(target_subtab),
-                    target_id = VALUES(target_id)`,
-                rows.flat()
-            );
-        }
-
-        return { notified: rows.length };
-    }
-
-    async notifyRequestProcessed({ requestId, employeeId, requestType, status, actorId, rejectReason, startDatetime, endDatetime } = {}, dbQuery = query) {
-        if (!requestId || !employeeId) return { notified: false };
-
-        const normalizedStatus = String(status || '').trim().toLowerCase();
-        const isApproved = normalizedStatus === 'approved';
-        const typeLabel = resolveRequestTypeLabel(requestType);
-        const winText = formatRequestWindowVi(startDatetime, endDatetime);
-        const startParts = parseVnDatetimeParts(startDatetime);
-
-        await dbQuery(
-            `UPDATE user_notifications
-             SET is_read = 1, read_at = COALESCE(read_at, NOW())
-             WHERE alert_key = ? AND is_read = 0`,
-            [`request:${requestId}`]
-        ).catch(() => {});
-
-        const notifType = isApproved ? 'REQUEST_APPROVED' : 'REQUEST_REJECTED';
-        const severity = isApproved ? 'info' : 'high';
-        const actorLabel = actorId || 'Quản lý';
-        const title = isApproved
-            ? `✅ Đơn ${typeLabel} đã được duyệt`.slice(0, 255)
-            : `❌ Đơn ${typeLabel} đã bị từ chối`.slice(0, 255);
-        const cleanReject = rejectReason ? String(rejectReason).trim() : '';
-        const message = isApproved
-            ? `Đơn ${typeLabel}${winText ? ` (${winText})` : ''} của bạn đã được ${actorLabel} phê duyệt.`
-            : `Đơn ${typeLabel}${winText ? ` (${winText})` : ''} của bạn đã bị ${actorLabel} từ chối.${cleanReject ? ` Lý do: ${cleanReject}` : ''}`;
-
-        await dbQuery(
-            `INSERT INTO user_notifications
-             (recipient_ma_nv, alert_key, type, category, severity, title, message, ref_month, ref_year, target_ma_nv, target_tab, target_subtab, target_id, is_read, read_at, created_at)
-             VALUES (?, ?, ?, 'request', ?, ?, ?, ?, ?, ?, 'requests', NULL, ?, 0, NULL, NOW())
-             ON DUPLICATE KEY UPDATE
-                type = VALUES(type),
-                category = VALUES(category),
-                severity = VALUES(severity),
-                title = VALUES(title),
-                message = VALUES(message),
-                ref_month = VALUES(ref_month),
-                ref_year = VALUES(ref_year),
-                target_tab = VALUES(target_tab),
-                target_id = VALUES(target_id),
-                is_read = 0,
-                read_at = NULL,
-                created_at = NOW()`,
-            [
-                employeeId,
-                `request_processed:${requestId}`,
-                notifType,
-                severity,
+            const rows = [...recipients].map((recipient) => [
+                recipient,
+                alertKey,
+                'SYSTEM_ALERT_REQUEST',
+                'pending_request',
+                'medium',
                 title,
-                message.slice(0, 1000),
+                message,
                 startParts ? startParts.month : null,
                 startParts ? startParts.year : null,
                 employeeId,
-                String(requestId)
-            ]
-        );
+                'requests',
+                null,
+                String(firstId),
+                0
+            ]);
 
-        return { notified: true };
+            if (rows.length > 0) {
+                const placeholders = rows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+                await dbQuery(
+                    `INSERT INTO user_notifications
+                     (recipient_ma_nv, alert_key, type, category, severity, title, message, ref_month, ref_year, target_ma_nv, target_tab, target_subtab, target_id, is_read)
+                     VALUES ${placeholders}
+                     ON DUPLICATE KEY UPDATE
+                        title = VALUES(title),
+                        message = VALUES(message),
+                        category = VALUES(category),
+                        severity = VALUES(severity),
+                        ref_month = VALUES(ref_month),
+                        ref_year = VALUES(ref_year),
+                        target_ma_nv = VALUES(target_ma_nv),
+                        target_tab = VALUES(target_tab),
+                        target_subtab = VALUES(target_subtab),
+                        target_id = VALUES(target_id)`,
+                    rows.flat()
+                );
+            }
+
+            return { notified: rows.length };
+        } catch (err) {
+            console.error('[NotificationService] notifyRequestCreated failed (non-fatal):', err?.code || '', err?.sqlMessage || err?.message || err);
+            return { notified: 0, error: err?.message };
+        }
+    }
+
+    async notifyRequestProcessed({ requestId, employeeId, requestType, status, actorId, rejectReason, startDatetime, endDatetime } = {}, dbQuery = query) {
+        try {
+            if (!requestId || !employeeId) return { notified: false };
+
+            const normalizedStatus = String(status || '').trim().toLowerCase();
+            const isApproved = normalizedStatus === 'approved';
+            const typeLabel = resolveRequestTypeLabel(requestType);
+            const winText = formatRequestWindowVi(startDatetime, endDatetime);
+            const startParts = parseVnDatetimeParts(startDatetime);
+
+            await dbQuery(
+                `UPDATE user_notifications
+                 SET is_read = 1, read_at = COALESCE(read_at, NOW())
+                 WHERE alert_key = ? AND is_read = 0`,
+                [`request:${requestId}`]
+            ).catch((e) => console.error('[NotificationService] mark request alert read failed:', e?.message || e));
+
+            const notifType = isApproved ? 'REQUEST_APPROVED' : 'REQUEST_REJECTED';
+            const severity = isApproved ? 'info' : 'high';
+            const actorLabel = actorId || 'Quản lý';
+            const title = isApproved
+                ? `✅ Đơn ${typeLabel} đã được duyệt`.slice(0, 255)
+                : `❌ Đơn ${typeLabel} đã bị từ chối`.slice(0, 255);
+            const cleanReject = rejectReason ? String(rejectReason).trim() : '';
+            const message = isApproved
+                ? `Đơn ${typeLabel}${winText ? ` (${winText})` : ''} của bạn đã được ${actorLabel} phê duyệt.`
+                : `Đơn ${typeLabel}${winText ? ` (${winText})` : ''} của bạn đã bị ${actorLabel} từ chối.${cleanReject ? ` Lý do: ${cleanReject}` : ''}`;
+
+            await dbQuery(
+                `INSERT INTO user_notifications
+                 (recipient_ma_nv, alert_key, type, category, severity, title, message, ref_month, ref_year, target_ma_nv, target_tab, target_subtab, target_id, is_read, read_at, created_at)
+                 VALUES (?, ?, ?, 'request', ?, ?, ?, ?, ?, ?, 'requests', NULL, ?, 0, NULL, NOW())
+                 ON DUPLICATE KEY UPDATE
+                    type = VALUES(type),
+                    category = VALUES(category),
+                    severity = VALUES(severity),
+                    title = VALUES(title),
+                    message = VALUES(message),
+                    ref_month = VALUES(ref_month),
+                    ref_year = VALUES(ref_year),
+                    target_tab = VALUES(target_tab),
+                    target_id = VALUES(target_id),
+                    is_read = 0,
+                    read_at = NULL,
+                    created_at = NOW()`,
+                [
+                    employeeId,
+                    `request_processed:${requestId}`,
+                    notifType,
+                    severity,
+                    title,
+                    message.slice(0, 1000),
+                    startParts ? startParts.month : null,
+                    startParts ? startParts.year : null,
+                    employeeId,
+                    String(requestId)
+                ]
+            );
+
+            return { notified: true };
+        } catch (err) {
+            console.error('[NotificationService] notifyRequestProcessed failed (non-fatal):', err?.code || '', err?.sqlMessage || err?.message || err);
+            return { notified: false, error: err?.message };
+        }
     }
 
     async markAllAsRead(user) {
