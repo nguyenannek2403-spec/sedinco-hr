@@ -1,6 +1,112 @@
-import { sanitizeFormula } from "./api";
-import { formatViNumber, formatViWorkday } from "./viNumberFormat";
+import { sanitizeFormula, formatCsvCellRFC4180 } from "./api";
+import { formatViCurrency, formatViNumber, formatViWorkday } from "./viNumberFormat";
 import { getMonthlyStandardWorkdays } from "./workdayUtils";
+
+/**
+ * Định dạng tiền tệ VNĐ có giữ nguyên dấu âm (-150.000 đ) để tránh mất dấu hoặc chặn về 0.
+ */
+export function formatSignedCurrency(amount, { showPlus = false, showUnit = true } = {}) {
+  const n = Number(amount);
+  const safe = Number.isFinite(n) ? Math.round(n) : 0;
+  const normalized = Object.is(safe, -0) ? 0 : safe;
+  if (normalized < 0) {
+    return `-${formatViCurrency(Math.abs(normalized), showUnit)}`;
+  }
+  if (normalized > 0 && showPlus) {
+    return `+${formatViCurrency(normalized, showUnit)}`;
+  }
+  return formatViCurrency(normalized, showUnit);
+}
+
+/**
+ * Chuẩn hóa số liệu công & thu nhập chi tiết 1 ngày (hỗ trợ net_day_income âm).
+ */
+export function resolveDailyFinancials(log = null, unitDailyWage = 0, fallbackCredit = 0) {
+  const durStatus = String(log?.duration_status || "").trim().toUpperCase();
+  const status = String(log?.status || "").trim().toUpperCase();
+
+  let rawEarned =
+    log && log.earned_units !== undefined && log.earned_units !== null
+      ? Number(log.earned_units)
+      : log && log.work_credit !== undefined && log.work_credit !== null
+      ? Number(log.work_credit)
+      : Number(fallbackCredit ?? 0);
+  if (!Number.isFinite(rawEarned)) rawEarned = 0;
+
+  if (durStatus === "WORKING_IN_PROGRESS" || status === "WORKING") {
+    rawEarned = 0;
+  } else if (durStatus === "FORGOT_CHECKOUT_AFTERNOON" && !(Number(log?.paid_leave_units) > 0)) {
+    rawEarned = 0;
+  } else if (durStatus === "FORGOT_CHECKOUT_MORNING" && !(Number(log?.paid_leave_units) > 0)) {
+    rawEarned = 0.5;
+  }
+
+  const standardDayWage =
+    log && log.standard_day_wage !== undefined && log.standard_day_wage !== null
+      ? Number(log.standard_day_wage) || 0
+      : Number(unitDailyWage) || 0;
+
+  const hasExplicitGross =
+    (log && log.gross_day_wage !== undefined && log.gross_day_wage !== null) ||
+    (log && log.daily_base_amount !== undefined && log.daily_base_amount !== null);
+  const grossDayWage = hasExplicitGross
+    ? Number(log.gross_day_wage ?? log.daily_base_amount) || 0
+    : rawEarned > 0 && standardDayWage > 0
+    ? Math.round(standardDayWage * rawEarned)
+    : 0;
+
+  const halfDayDeduction =
+    log && log.half_day_deduction !== undefined && log.half_day_deduction !== null
+      ? Math.max(0, Number(log.half_day_deduction) || 0)
+      : rawEarned === 0.5 && standardDayWage > 0
+      ? Math.max(0, Math.round(standardDayWage - grossDayWage))
+      : 0;
+
+  const isAdminAdjustedFull = durStatus === "ADMIN_ADJUSTED_FULL";
+  const lateMinutes = isAdminAdjustedFull ? 0 : Math.max(0, Math.round(Number(log?.late_minutes) || 0));
+  const earlyMinutes = isAdminAdjustedFull
+    ? 0
+    : Math.max(0, Math.round(Number(log?.early_minutes ?? log?.early_leave_minutes) || 0));
+
+  const earlyPenaltyAmount = Math.max(0, Number(log?.early_penalty_amount) || 0);
+  const hasExplicitLatePenalty = log && log.late_penalty_amount !== undefined && log.late_penalty_amount !== null;
+  const latePenaltyAmount = hasExplicitLatePenalty
+    ? Math.max(0, Number(log.late_penalty_amount) || 0)
+    : Math.max(0, (Number(log?.daily_penalty_amount) || 0) - earlyPenaltyAmount);
+  const totalPenaltyAmount =
+    log && log.daily_penalty_amount !== undefined && log.daily_penalty_amount !== null
+      ? Math.max(Number(log.daily_penalty_amount) || 0, latePenaltyAmount + earlyPenaltyAmount)
+      : latePenaltyAmount + earlyPenaltyAmount;
+
+  const dailyHolidayAmount = Number(log?.daily_holiday_amount) || 0;
+  const dailyOtAmount = Number(log?.daily_ot_amount) || 0;
+
+  const rawNet =
+    log && log.net_day_income !== undefined && log.net_day_income !== null
+      ? Number(log.net_day_income)
+      : log && log.daily_earned_amount !== undefined && log.daily_earned_amount !== null
+      ? Number(log.daily_earned_amount)
+      : grossDayWage + dailyHolidayAmount + dailyOtAmount - totalPenaltyAmount;
+  const netDayIncome = Number.isFinite(rawNet) ? Math.round(rawNet) : 0;
+
+  const linkedRequests = Array.isArray(log?.linked_requests) ? log.linked_requests.filter(Boolean) : [];
+
+  return {
+    earnedUnits: rawEarned,
+    standardDayWage,
+    grossDayWage,
+    halfDayDeduction,
+    lateMinutes,
+    earlyMinutes,
+    latePenaltyAmount,
+    earlyPenaltyAmount,
+    totalPenaltyAmount,
+    dailyHolidayAmount,
+    dailyOtAmount,
+    netDayIncome,
+    linkedRequests
+  };
+}
 
 export function buildHolidayWorkSummaryLabel(slip) {
   const breakdown = Array.isArray(slip?.holidayWorkBreakdown) ? slip.holidayWorkBreakdown : [];
@@ -67,11 +173,17 @@ export function formatFullDateWithWeekday(isoStr) {
 
 export function resolveDailyStatusLabelVi({ log = null, credit = 0, isSunday = false, isFutureOrTodayEmpty = false } = {}) {
   if (log?.status_label_vi) return String(log.status_label_vi);
+  if (log?.shift_label) return String(log.shift_label);
   if (!log) {
     if (isSunday) return "Chủ nhật";
     return isFutureOrTodayEmpty ? "Chưa phát sinh" : "Nghỉ không lương";
   }
+  const dur = String(log.duration_status || "").trim().toUpperCase();
   const st = String(log.status || "").trim().toUpperCase();
+  if (st === "WORKING" || dur === "WORKING_IN_PROGRESS") return "Đang làm việc";
+  if (dur === "FORGOT_CHECKOUT_MORNING") return "Quên chấm công ra";
+  if (dur === "FORGOT_CHECKOUT_AFTERNOON") return "Quên chấm công ra ca chiều";
+  if (dur === "INVALID_SHORT_DURATION") return "Chưa đủ công";
   if (st === "L" || st === "HOLIDAY") return "Nghỉ lễ hưởng lương";
   if (st === "P" || st === "PAID_LEAVE") return "Nghỉ phép có lương";
   if (["KL", "KP", "V", "ABSENT", "0"].includes(st)) return isSunday ? "Chủ nhật" : "Nghỉ không lương";
@@ -112,11 +224,14 @@ export function resolveLogNote(log) {
     return String(log.attendance_note).trim();
   }
   const late = Math.max(0, Math.round(Number(log.late_minutes) || 0));
-  const early = Math.max(0, Math.round(Number(log.early_leave_minutes) || 0));
+  const early = Math.max(0, Math.round(Number(log.early_minutes ?? log.early_leave_minutes) || 0));
   const st = String(log.status || "").toUpperCase();
   const durStatus = String(log.duration_status || "").trim().toUpperCase();
   if (durStatus === "AUTO_ACCOUNTANT") {
     return "Tự động tính công Kế toán (1 công)";
+  }
+  if (durStatus === "WORKING_IN_PROGRESS" || st === "WORKING") {
+    return "Đang trong ca làm việc (chưa chấm công ra)";
   }
   const isAdminAdjustedFull = durStatus === "ADMIN_ADJUSTED_FULL";
   if (isAdminAdjustedFull && late === 0 && early === 0) {
@@ -125,6 +240,13 @@ export function resolveLogNote(log) {
     return "Đúng giờ • Đủ công";
   }
   const parts = [];
+  if (durStatus === "FORGOT_CHECKOUT_MORNING") {
+    parts.push("Quên chấm công ra — Tính nửa công ca sáng (0,5 công)");
+  } else if (durStatus === "FORGOT_CHECKOUT_AFTERNOON") {
+    parts.push("Quên chấm công ra ca chiều — Chưa đủ công (0 công)");
+  } else if (durStatus === "INVALID_SHORT_DURATION") {
+    parts.push("Thời gian làm việc quá ngắn — Chưa đủ công");
+  }
   if (late > 0) parts.push(`Vào muộn ${late} phút`);
   if (early > 0) parts.push(`Ra sớm ${early} phút`);
   if (parts.length > 0) return parts.join(" • ");
@@ -138,15 +260,23 @@ export function resolveLogNote(log) {
 export function getNoteBadgeClass(noteText) {
   const lower = String(noteText || "").toLowerCase();
   if (
+    lower.includes("0 công") ||
+    lower.includes("không tính công") ||
+    lower.includes("không lương") ||
+    lower.includes("vắng") ||
+    lower.includes("chưa đủ")
+  ) {
+    return "bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70";
+  }
+  if (
     lower.includes("vào muộn") ||
     lower.includes("ra sớm") ||
     lower.includes("quên check-out") ||
-    lower.includes("quá ngắn")
+    lower.includes("quên chấm công") ||
+    lower.includes("quá ngắn") ||
+    lower.includes("đang trong ca")
   ) {
     return "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70";
-  }
-  if (lower.includes("không lương") || lower.includes("vắng") || lower.includes("chưa đủ")) {
-    return "bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70";
   }
   if (lower.includes("nghỉ phép") || lower.includes("nghỉ lễ") || lower.includes("ngày lễ")) {
     return "bg-purple-50 text-purple-800 border-purple-200 dark:bg-purple-950/60 dark:text-purple-200 dark:border-purple-800/70";
@@ -186,6 +316,9 @@ export function buildSingleSlipCsv({
     ["Thưởng thêm", Number(item.bonusAmount || 0)],
     ["Khấu trừ BHXH", -Number(item.totalInsurance || item.insuranceDeduction || 0)],
     ["Phạt đi muộn", -Number(item.latePenaltyAmount || 0)],
+    ...(Number(item.earlyPenaltyAmount || 0) > 0
+      ? [["Phạt về sớm", -Number(item.earlyPenaltyAmount || 0)]]
+      : []),
     ["Phạt / Khấu trừ khác", -Number(item.penaltyAmount || 0)],
     ["Trừ tạm ứng lương", -Number(item.advanceDeduction || 0)],
     ["THỰC LĨNH (NET)", Number(item.netSalary || 0)],

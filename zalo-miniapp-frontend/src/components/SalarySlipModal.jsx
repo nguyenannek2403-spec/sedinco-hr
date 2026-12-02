@@ -19,7 +19,7 @@ import { safeGet, safePost, generateIdempotencyKey } from "../utils/api";
 import { exportEmployeeSalaryExcel } from "../utils/salaryExcelExport";
 import { zaloMediaService } from "../services/zalo-media.service";
 import { isZaloMiniAppRuntime } from "../services/zalo-sdk-core";
-import { formatViCurrency, formatViWorkday, formatViNumber } from "../utils/viNumberFormat";
+import { formatViWorkday, formatViNumber } from "../utils/viNumberFormat";
 import {
   getMonthlyStandardWorkdays,
   getVietnamTodayIso,
@@ -34,14 +34,22 @@ import {
   resolveDailyStatusLabelVi,
   getPositiveAllowances,
   resolveLogNote,
-  buildHolidayWorkSummaryLabel
+  buildHolidayWorkSummaryLabel,
+  formatSignedCurrency,
+  resolveDailyFinancials
 } from "../utils/payslipHelpers";
+import { getRequestTypeLabel, getRequestStatusInfo } from "../utils/viLabels";
 
 const VI_SHORT_WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 
 function resolveCompactDailyStatus(row) {
   if (!row) return "Chưa phát sinh";
   const st = String(row.status || "").trim().toUpperCase();
+  const dur = String(row.durationStatus || "").trim().toUpperCase();
+  if (st === "WORKING" || dur === "WORKING_IN_PROGRESS") return "Đang làm việc";
+  if (dur === "FORGOT_CHECKOUT_MORNING") return "Quên chấm ra (0,5)";
+  if (dur === "FORGOT_CHECKOUT_AFTERNOON") return "Quên chấm ra (0)";
+  if (dur === "INVALID_SHORT_DURATION") return "Chưa đủ công";
   if (st === "L" || st === "HOLIDAY") return "Nghỉ lễ";
   if (st === "P" || st === "PAID_LEAVE") return "Nghỉ phép";
   if (row.isSunday && row.credit <= 0 && row.otHours <= 0) return "Chủ nhật";
@@ -55,6 +63,8 @@ function resolveCompactDailyStatus(row) {
 function getDailyDotClass(colorName) {
   if (colorName === "green") return "bg-emerald-500";
   if (colorName === "blue") return "bg-sky-500";
+  if (colorName === "amber") return "bg-amber-500";
+  if (colorName === "indigo") return "bg-indigo-500";
   if (colorName === "red") return "bg-rose-500";
   return "bg-slate-400 dark:bg-slate-500";
 }
@@ -228,7 +238,7 @@ export default function SalarySlipModal({
     if (showToast) showToast(msg, type);
   };
 
-  const formatCurrency = (val) => formatViCurrency(val, true);
+  const formatCurrency = (val) => formatSignedCurrency(val, { showUnit: true });
 
   const positiveAllowances = useMemo(() => getPositiveAllowances(item), [item]);
   const totalPositiveAllowance = Number(item?.totalAllowance ?? item?.total_allowance ?? 0);
@@ -265,30 +275,30 @@ export default function SalarySlipModal({
       const note = log ? resolveLogNote(log) : meta.badgeText;
       const otHours = Number(log?.ot_hours_applied ?? log?.ot_hours) || 0;
       const { ddmmyyyy, weekdayFull } = formatFullDateWithWeekday(iso);
+      const durStatus = String(log?.duration_status || "").trim().toUpperCase();
+      const fin = resolveDailyFinancials(log, unitDailyWage, meta.credit);
+      const effectiveCredit =
+        meta.category === "WORKING" ||
+        durStatus === "FORGOT_CHECKOUT_MORNING" ||
+        durStatus === "FORGOT_CHECKOUT_AFTERNOON"
+          ? meta.credit
+          : fin.earnedUnits;
       const statusLabelVi = resolveDailyStatusLabelVi({
         log,
-        credit: meta.credit,
+        credit: effectiveCredit,
         isSunday,
         isFutureOrTodayEmpty
       });
+      const shiftLabel = log?.shift_label || statusLabelVi;
 
-      const hasBackendBase = log && log.daily_base_amount !== undefined && log.daily_base_amount !== null;
-      const dailyBaseAmount = hasBackendBase
-        ? Number(log.daily_base_amount) || 0
-        : meta.credit > 0
-          ? Math.round(unitDailyWage * meta.credit)
-          : 0;
-      const dailyHolidayAmount = Number(log?.daily_holiday_amount) || 0;
+      const dailyBaseAmount = fin.grossDayWage;
+      const dailyHolidayAmount = fin.dailyHolidayAmount;
       const holidayMultiplier = Number(log?.holiday_multiplier) || 0;
       const holidayWorkCredit = Number(log?.holiday_work_credit) || 0;
-      const hasBackendOt = log && log.daily_ot_amount !== undefined && log.daily_ot_amount !== null;
-      const dailyOtAmount = hasBackendOt ? Number(log.daily_ot_amount) || 0 : 0;
-      const dailyPenaltyAmount = Number(log?.daily_penalty_amount) || 0;
+      const dailyOtAmount = fin.dailyOtAmount;
+      const dailyPenaltyAmount = fin.totalPenaltyAmount;
       const dailyPenaltyReason = log?.daily_penalty_reason || null;
-      const dailyEarnedAmount =
-        log && log.daily_earned_amount !== undefined && log.daily_earned_amount !== null
-          ? Number(log.daily_earned_amount) || 0
-          : dailyBaseAmount + dailyHolidayAmount + dailyOtAmount - dailyPenaltyAmount;
+      const dailyEarnedAmount = fin.netDayIncome;
 
       const checkWindow =
         log?.check_in_time || log?.check_out_time
@@ -301,7 +311,8 @@ export default function SalarySlipModal({
         ? `Đi làm lễ (x${formatViNumber(holidayMultiplier)})`
         : resolveCompactDailyStatus({
             status: log ? (log.status || "0") : isSunday ? "CN" : isFutureOrTodayEmpty ? "" : "KL",
-            credit: meta.credit,
+            durationStatus: durStatus,
+            credit: effectiveCredit,
             otHours,
             isSunday,
             isFutureOrTodayEmpty
@@ -314,6 +325,12 @@ export default function SalarySlipModal({
           dailyHolidayAmount > 0 ||
           holidayWorkCredit > 0 ||
           dailyPenaltyAmount > 0 ||
+          fin.halfDayDeduction > 0 ||
+          fin.lateMinutes > 0 ||
+          fin.earlyMinutes > 0 ||
+          dailyEarnedAmount < 0 ||
+          fin.linkedRequests.length > 0 ||
+          log?.shift_label ||
           log?.holiday_name ||
           log?.location_name ||
           log?.proxy_by ||
@@ -331,12 +348,20 @@ export default function SalarySlipModal({
         dateLabel: formatDayWithWeekday(iso, log?.date_label),
         log,
         note,
-        credit: meta.credit,
+        credit: effectiveCredit,
         otHours,
         status: log ? (log.status || "0") : isSunday ? "CN" : isFutureOrTodayEmpty ? "" : "KL",
+        durationStatus: durStatus,
         compactStatus,
         statusLabelVi,
+        shiftLabel,
+        standardDayWage: fin.standardDayWage,
         dailyBaseAmount,
+        halfDayDeduction: fin.halfDayDeduction,
+        lateMinutes: fin.lateMinutes,
+        earlyMinutes: fin.earlyMinutes,
+        latePenaltyAmount: fin.latePenaltyAmount,
+        earlyPenaltyAmount: fin.earlyPenaltyAmount,
         dailyHolidayAmount,
         holidayMultiplier,
         holidayWorkCredit,
@@ -345,6 +370,7 @@ export default function SalarySlipModal({
         dailyPenaltyAmount,
         dailyPenaltyReason,
         dailyEarnedAmount,
+        linkedRequests: fin.linkedRequests,
         isSunday,
         isFutureOrTodayEmpty,
         colorName: meta.colorName,
@@ -769,6 +795,7 @@ export default function SalarySlipModal({
   })();
 
   const hasLatePenalty = Number(item?.latePenaltyAmount) > 0;
+  const hasEarlyPenalty = Number(item?.earlyPenaltyAmount) > 0;
   const hasManualPenalty = Number(item?.penaltyAmount) > 0;
   const hasAdvance = Number(item?.advanceDeduction) > 0;
   const hasInsurance = Number(item?.totalInsurance || item?.insuranceDeduction || 0) > 0;
@@ -778,6 +805,14 @@ export default function SalarySlipModal({
   const hasOt = Number(item?.totalOtHours) > 0 || Number(item?.otAmount) > 0;
   const hasSalaryByWork = Number(item?.salaryByWork) > 0;
   const canDoSendReport = Boolean(isAdminUser || (isAdminOrAccountant && typeof onSendReport === "function"));
+  const netSalaryVal = Number(item?.netSalary);
+  const safeNetSalary = Number.isFinite(netSalaryVal) ? netSalaryVal : 0;
+  const rawNetSalaryVal =
+    item?.rawNetSalary !== undefined && item?.rawNetSalary !== null
+      ? Number(item.rawNetSalary)
+      : safeNetSalary;
+  const safeRawNetSalary = Number.isFinite(rawNetSalaryVal) ? rawNetSalaryVal : safeNetSalary;
+  const carryOverDebtVal = Number(item?.carryOverDebt ?? item?.carry_over_debt ?? 0) || 0;
 
   return (
     <AppModal
@@ -992,11 +1027,29 @@ export default function SalarySlipModal({
                   </span>
                   <span
                     data-testid="payslip-net-total"
-                    className="text-2xl sm:text-3xl font-extrabold font-mono text-white tracking-tight"
+                    className={`text-2xl sm:text-3xl font-extrabold font-mono tracking-tight ${
+                      safeNetSalary < 0
+                        ? "px-2.5 py-0.5 rounded-xl bg-white dark:bg-rose-950/90 border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-300"
+                        : "text-white"
+                    }`}
                   >
-                    {formatCurrency(item.netSalary)}
+                    {formatCurrency(safeNetSalary)}
                   </span>
                 </div>
+                {(safeNetSalary < 0 || safeRawNetSalary < 0 || carryOverDebtVal > 0) && (
+                  <div
+                    data-testid="payslip-negative-salary-note"
+                    className="px-3 py-2 rounded-xl bg-white/95 dark:bg-rose-950/85 border border-rose-200 dark:border-rose-700 text-rose-700 dark:text-rose-200 text-xs font-semibold whitespace-normal break-words leading-snug"
+                  >
+                    {safeNetSalary < 0
+                      ? `Số dư thực lĩnh âm (${formatCurrency(safeNetSalary)}) do tổng phạt/khấu trừ vượt thu nhập tháng.`
+                      : `Thực lĩnh thực tế trước khi chặn về 0: ${formatCurrency(safeRawNetSalary)}${
+                          carryOverDebtVal > 0
+                            ? ` • Treo nợ chuyển kỳ sau: ${formatCurrency(carryOverDebtVal)}`
+                            : ""
+                        }`}
+                  </div>
+                )}
               </div>
 
               {/* Banner thông báo trạng thái */}
@@ -1139,6 +1192,24 @@ export default function SalarySlipModal({
                     </div>
                     <span className="font-mono font-bold text-sm text-rose-600 dark:text-rose-300 whitespace-nowrap shrink-0">
                       -{formatCurrency(item.latePenaltyAmount)}
+                    </span>
+                  </div>
+                )}
+
+                {hasEarlyPenalty && (
+                  <div data-testid="payslip-early-penalty-row" className="px-4 py-3 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-300 block">
+                        Phạt về sớm
+                      </span>
+                      {Number(item.totalEarlyMinutes || 0) > 0 && (
+                        <span className="text-xs text-slate-500 dark:text-slate-400 block">
+                          {formatViNumber(item.totalEarlyMinutes, 0)} phút
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono font-bold text-sm text-rose-600 dark:text-rose-300 whitespace-nowrap shrink-0">
+                      -{formatCurrency(item.earlyPenaltyAmount)}
                     </span>
                   </div>
                 )}
@@ -1438,14 +1509,16 @@ export default function SalarySlipModal({
                         {/* Cột giữa: Nhãn trạng thái ngắn gọn + badge OT / Phạt (chỉ hiện nếu có) */}
                         <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1.5">
                           <span
-                            className={`text-xs font-semibold truncate ${
+                            className={`text-xs font-semibold whitespace-normal break-words ${
                               row.colorName === "red"
                                 ? "text-rose-600 dark:text-rose-300"
                                 : row.colorName === "blue"
                                   ? "text-sky-700 dark:text-sky-300"
-                                  : row.colorName === "green"
-                                    ? "text-emerald-700 dark:text-emerald-300"
-                                    : "text-slate-500 dark:text-slate-400"
+                                  : row.colorName === "amber"
+                                    ? "text-amber-700 dark:text-amber-300"
+                                    : row.colorName === "green"
+                                      ? "text-emerald-700 dark:text-emerald-300"
+                                      : "text-slate-500 dark:text-slate-400"
                             }`}
                           >
                             {row.compactStatus}
@@ -1484,7 +1557,7 @@ export default function SalarySlipModal({
                               row.dailyEarnedAmount > 0
                                 ? "text-emerald-700 dark:text-emerald-300"
                                 : row.dailyEarnedAmount < 0
-                                  ? "text-rose-600 dark:text-rose-300"
+                                  ? "text-rose-600 dark:text-rose-400"
                                   : "text-slate-400 dark:text-slate-500"
                             }`}
                           >
@@ -1504,50 +1577,125 @@ export default function SalarySlipModal({
                       {isExpanded && row.hasDetails && (
                         <div
                           data-testid={`payslip-day-expand-${row.iso}`}
-                          className="px-3.5 pb-3 pt-1 bg-slate-50/90 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800 text-xs space-y-1 text-slate-600 dark:text-slate-300"
+                          className="px-3.5 pb-3 pt-2 bg-slate-50/90 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800 text-xs space-y-1.5 text-slate-600 dark:text-slate-300 whitespace-normal break-words"
                         >
                           <div className="flex flex-wrap justify-between gap-2">
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">
-                              {row.weekdayFull}, {row.fullDate} • {row.statusLabelVi}
+                            <span className="font-semibold text-slate-800 dark:text-slate-100 whitespace-normal break-words">
+                              {row.weekdayFull}, {row.fullDate} • {row.shiftLabel || row.statusLabelVi}
                             </span>
                             {row.checkWindow && (
-                              <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                              <span className="font-mono font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
                                 {row.checkWindow}
                               </span>
                             )}
                           </div>
-                          {row.dailyBaseAmount > 0 && (hasOt || hasPen || hasHolWork) && (
-                            <div>
-                              {hasHolWork
-                                ? `Lương ngày lễ hưởng nguyên lương (1x): ${formatCurrency(row.dailyBaseAmount)}`
-                                : `Lương công ngày: ${formatCurrency(row.dailyBaseAmount)}`}
+                          {(row.dailyBaseAmount > 0 || row.credit > 0 || hasPen || row.halfDayDeduction > 0) && (
+                            <div className="flex flex-wrap justify-between gap-2">
+                              <span className="whitespace-normal break-words">
+                                {hasHolWork
+                                  ? `Lương ngày lễ hưởng nguyên lương (1x)`
+                                  : `Tiền công đạt được (${formatViWorkday(row.credit)} công)`}
+                              </span>
+                              <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                                {row.dailyBaseAmount > 0 ? `+${formatCurrency(row.dailyBaseAmount)}` : formatCurrency(0)}
+                              </span>
+                            </div>
+                          )}
+                          {row.halfDayDeduction > 0 && (
+                            <div className="text-sky-800 dark:text-sky-200 font-semibold whitespace-normal break-words">
+                              Làm nửa ngày (giảm -{formatCurrency(row.halfDayDeduction)} so với 1 công chuẩn)
                             </div>
                           )}
                           {hasHolWork && (
-                            <div className="text-purple-700 dark:text-purple-300 font-semibold">
+                            <div className="text-purple-700 dark:text-purple-300 font-semibold whitespace-normal break-words">
                               Đi làm ngày lễ (x{formatViNumber(row.holidayMultiplier || 3, 2)}): +{formatCurrency(row.dailyHolidayAmount)}
                             </div>
                           )}
                           {hasOt && (
-                            <div className="text-indigo-700 dark:text-indigo-300 font-semibold">
+                            <div className="text-indigo-700 dark:text-indigo-300 font-semibold whitespace-normal break-words">
                               Tăng ca: +{formatViNumber(row.otHours)} giờ OT
                               {row.otMultiplier > 0 ? ` (x${formatViNumber(row.otMultiplier)})` : ""} = +{formatCurrency(row.dailyOtAmount)}
                             </div>
                           )}
-                          {hasPen && (
-                            <div className="text-rose-700 dark:text-rose-300 font-semibold">
+                          {(row.lateMinutes > 0 || row.latePenaltyAmount > 0) && (
+                            <div className="flex flex-wrap justify-between gap-2 text-rose-600 dark:text-rose-400 font-semibold">
+                              <span className="whitespace-normal break-words">
+                                Đi trễ {formatViNumber(row.lateMinutes, 0)} phút
+                              </span>
+                              <span className="font-mono whitespace-nowrap">
+                                {row.latePenaltyAmount > 0
+                                  ? `-${formatCurrency(row.latePenaltyAmount)}`
+                                  : "0 đ (miễn phạt)"}
+                              </span>
+                            </div>
+                          )}
+                          {(row.earlyMinutes > 0 || row.earlyPenaltyAmount > 0) && (
+                            <div className="flex flex-wrap justify-between gap-2 text-rose-600 dark:text-rose-400 font-semibold">
+                              <span className="whitespace-normal break-words">
+                                Về sớm {formatViNumber(row.earlyMinutes, 0)} phút
+                              </span>
+                              <span className="font-mono whitespace-nowrap">
+                                {row.earlyPenaltyAmount > 0
+                                  ? `-${formatCurrency(row.earlyPenaltyAmount)}`
+                                  : "0 đ"}
+                              </span>
+                            </div>
+                          )}
+                          {hasPen && row.latePenaltyAmount === 0 && row.earlyPenaltyAmount === 0 && (
+                            <div className="text-rose-600 dark:text-rose-400 font-semibold whitespace-normal break-words">
                               Phạt: -{formatCurrency(row.dailyPenaltyAmount)}
                               {row.dailyPenaltyReason ? ` (${row.dailyPenaltyReason})` : ""}
                             </div>
                           )}
+
+                          <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-slate-800 dark:text-slate-100">Thực nhận trong ngày</span>
+                            <span
+                              data-testid={`payslip-day-net-${row.iso}`}
+                              className={`font-mono font-extrabold whitespace-nowrap ${
+                                row.dailyEarnedAmount < 0
+                                  ? "text-rose-600 dark:text-rose-400"
+                                  : row.dailyEarnedAmount > 0
+                                    ? "text-emerald-700 dark:text-emerald-300"
+                                    : "text-slate-600 dark:text-slate-300"
+                              }`}
+                            >
+                              {formatCurrency(row.dailyEarnedAmount)}
+                            </span>
+                          </div>
+                          {row.dailyEarnedAmount < 0 && (
+                            <div className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200 text-[11px] font-bold whitespace-normal break-words">
+                              Phạt đi trễ vượt tiền công ngày
+                            </div>
+                          )}
+
+                          {row.linkedRequests.length > 0 && (
+                            <div className="pt-1 flex flex-wrap gap-1.5">
+                              {row.linkedRequests.map((req, rIdx) => {
+                                const rInfo = getRequestStatusInfo(req.status);
+                                return (
+                                  <span
+                                    key={req.id || rIdx}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-normal break-words ${rInfo.bgClass}`}
+                                  >
+                                    {getRequestTypeLabel(req.request_type)}
+                                    {req.shift_scope ? ` (${req.shift_scope})` : ""} • {rInfo.label}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+
                           {row.log?.holiday_name && (
-                            <div className="text-purple-700 dark:text-purple-300 font-semibold">
+                            <div className="text-purple-700 dark:text-purple-300 font-semibold whitespace-normal break-words">
                               🎉 {row.log.holiday_name}
                             </div>
                           )}
-                          {row.note && <div>Ghi chú: {row.note}</div>}
+                          {row.note && <div className="whitespace-normal break-words">Ghi chú: {row.note}</div>}
                           {row.log?.location_name && (
-                            <div className="text-slate-500 dark:text-slate-400">Địa điểm: {row.log.location_name}</div>
+                            <div className="text-slate-500 dark:text-slate-400 whitespace-normal break-words">
+                              Địa điểm: {row.log.location_name}
+                            </div>
                           )}
                         </div>
                       )}
@@ -1564,7 +1712,13 @@ export default function SalarySlipModal({
                 <span className="font-semibold text-slate-700 dark:text-slate-200">
                   Cộng dồn từ {displayedDailyRows.length} ngày
                 </span>
-                <span className="font-mono font-extrabold text-sm text-emerald-700 dark:text-emerald-300">
+                <span
+                  className={`font-mono font-extrabold text-sm ${
+                    dailyLedgerTotals.earned < 0
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
                   {formatCurrency(dailyLedgerTotals.earned)}
                 </span>
               </div>

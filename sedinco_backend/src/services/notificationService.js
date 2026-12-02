@@ -1,17 +1,106 @@
 const { query } = require('../config/db');
 const { getAccountantPermissions } = require('../middlewares/authMiddleware');
+const { getVietnamDateParts } = require('../utils/timeHelper');
 
 const REQUEST_TYPE_LABELS = {
     leave: 'Xin nghỉ phép',
     p: 'Xin nghỉ phép',
+    paid_leave: 'Xin nghỉ phép có lương',
+    nghi_phep: 'Xin nghỉ phép có lương',
+    leave_annual: 'Xin nghỉ phép năm',
     kp: 'Xin nghỉ không lương',
+    kl: 'Xin nghỉ không lương',
+    unpaid: 'Xin nghỉ không lương',
+    om: 'Xin nghỉ ốm',
+    sick: 'Xin nghỉ ốm',
+    sick_leave: 'Xin nghỉ ốm',
     late_early: 'Đi muộn / Về sớm',
+    xin_di_muon: 'Xin đi muộn',
+    ve_som: 'Xin về sớm',
+    attendance_compensation: 'Bổ sung công',
+    attendance_supplement: 'Bổ sung công',
     supplement: 'Bổ sung công',
     bs: 'Bổ sung công',
+    ct: 'Bổ sung công',
+    cong_tac: 'Đi công tác',
+    business_trip: 'Đi công tác',
     ot: 'Đăng ký tăng ca',
+    salary_advance: 'Đề nghị tạm ứng',
     advance: 'Đề nghị tạm ứng',
     tam_ung: 'Đề nghị tạm ứng'
 };
+
+function resolveRequestTypeLabel(requestType) {
+    const raw = String(requestType || '').trim();
+    if (!raw) return 'Đơn từ nhân sự';
+    const lower = raw.toLowerCase();
+    if (REQUEST_TYPE_LABELS[lower]) return REQUEST_TYPE_LABELS[lower];
+    if (lower.includes('đi muộn') || lower.includes('về sớm') || lower.includes('late_early') || lower.includes('di_muon') || lower.includes('ve_som')) {
+        return 'Đi muộn / Về sớm';
+    }
+    if (lower.includes('bổ sung') || lower.includes('quên chấm') || lower.includes('compensation') || lower.includes('supplement') || lower.includes('cập nhật công')) {
+        return 'Bổ sung công';
+    }
+    if (lower.includes('công tác') || lower.includes('business_trip')) return 'Đi công tác';
+    if (lower.includes('tăng ca') || lower.includes('làm thêm') || lower.includes('overtime')) return 'Đăng ký tăng ca';
+    if (lower.includes('ứng lương') || lower.includes('tạm ứng') || lower.includes('advance')) return 'Đề nghị tạm ứng';
+    if (lower.includes('không lương') || lower.includes('unpaid')) return 'Xin nghỉ không lương';
+    if (lower.includes('ốm') || lower.includes('sick')) return 'Xin nghỉ ốm';
+    if (lower.includes('phép') || lower.includes('nghỉ') || lower.includes('leave')) return 'Xin nghỉ phép';
+    return raw;
+}
+
+function parseVnDatetimeParts(val) {
+    if (!val) return null;
+    if (val instanceof Date) {
+        if (Number.isNaN(val.getTime())) return null;
+        const p = getVietnamDateParts(val);
+        return {
+            dateStr: p.dateStr,
+            dmy: `${String(p.day).padStart(2, '0')}/${String(p.month).padStart(2, '0')}/${p.year}`,
+            hhmm: `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`,
+            month: p.month,
+            year: p.year
+        };
+    }
+    const str = String(val).trim();
+    if (!str) return null;
+    const m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?/);
+    if (m) {
+        const year = Number(m[1]);
+        const month = Number(m[2]);
+        const day = Number(m[3]);
+        const hh = m[4] !== undefined ? String(Number(m[4])).padStart(2, '0') : null;
+        const mm = m[5] !== undefined ? String(Number(m[5])).padStart(2, '0') : null;
+        return {
+            dateStr: `${m[1]}-${m[2]}-${m[3]}`,
+            dmy: `${m[3]}/${m[2]}/${m[1]}`,
+            hhmm: hh !== null && mm !== null ? `${hh}:${mm}` : null,
+            month,
+            year
+        };
+    }
+    const d = new Date(str);
+    if (!Number.isNaN(d.getTime())) {
+        return parseVnDatetimeParts(d);
+    }
+    return null;
+}
+
+function formatRequestWindowVi(startDatetime, endDatetime) {
+    const s = parseVnDatetimeParts(startDatetime);
+    const e = parseVnDatetimeParts(endDatetime);
+    if (!s && !e) return '';
+    if (s && !e) return s.hhmm ? `${s.dmy} ${s.hhmm}` : s.dmy;
+    if (!s && e) return e.hhmm ? `${e.dmy} ${e.hhmm}` : e.dmy;
+    if (s.dateStr === e.dateStr) {
+        if (s.hhmm && e.hhmm) return `${s.dmy} ${s.hhmm} - ${e.hhmm}`;
+        return s.dmy;
+    }
+    const sLabel = s.hhmm ? `${s.dmy} ${s.hhmm}` : s.dmy;
+    const eLabel = e.hhmm ? `${e.dmy} ${e.hhmm}` : e.dmy;
+    return `${sLabel} → ${eLabel}`;
+}
 
 function parseJsonDetails(raw) {
     if (!raw) return {};
@@ -168,7 +257,10 @@ class NotificationService {
             allowRequest
                 ? query(`
                     SELECT r.id, r.employee_id as ma_nv, e.ho_ten, r.request_type,
-                           DATE_FORMAT(r.request_date, '%Y-%m-%d') as request_date, r.reason
+                           DATE_FORMAT(r.request_date, '%Y-%m-%d') as request_date,
+                           DATE_FORMAT(r.start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime,
+                           DATE_FORMAT(r.end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime,
+                           r.reason
                     FROM requests r
                     LEFT JOIN employees e ON r.employee_id = e.ma_nv
                     WHERE r.status = 'pending' AND (e.role IS NULL OR e.role != 'admin')
@@ -247,8 +339,9 @@ class NotificationService {
         }
 
         for (const r of reqRows || []) {
-            const rawType = String(r.request_type || '').trim();
-            const typeLabel = REQUEST_TYPE_LABELS[rawType.toLowerCase()] || rawType || 'Đơn từ nhân sự';
+            const typeLabel = resolveRequestTypeLabel(r.request_type);
+            const winText = formatRequestWindowVi(r.start_datetime, r.end_datetime);
+            const fallbackMsg = winText ? `Thời gian: ${winText}` : `Ngày đề nghị: ${r.request_date || ''}`.trim();
             upsertRows.push([
                 recipient,
                 `request:${r.id}`,
@@ -256,7 +349,7 @@ class NotificationService {
                 'pending_request',
                 'medium',
                 `${typeLabel}: ${r.ho_ten || r.ma_nv} (${r.ma_nv})`,
-                r.reason ? String(r.reason).slice(0, 200) : `Ngày đề nghị: ${r.request_date || ''}`.trim(),
+                r.reason ? `${String(r.reason).slice(0, 160)}${winText ? ` (${winText})` : ''}` : fallbackMsg,
                 null,
                 null,
                 r.ma_nv,
@@ -401,6 +494,137 @@ class NotificationService {
         };
     }
 
+    async notifyRequestCreated({ requestIds, employeeId, employeeName, requestType, startDatetime, endDatetime } = {}, dbQuery = query) {
+        const ids = Array.isArray(requestIds) ? requestIds.filter(Boolean) : (requestIds ? [requestIds] : []);
+        const firstId = ids[0];
+        if (!firstId || !employeeId) return { notified: 0 };
+
+        let displayName = employeeName ? String(employeeName).trim() : '';
+        if (!displayName) {
+            const empRows = await dbQuery('SELECT ho_ten FROM employees WHERE ma_nv = ? LIMIT 1', [employeeId]).catch(() => []);
+            displayName = empRows?.[0]?.ho_ten || employeeId;
+        }
+
+        const perms = await getAccountantPermissions().catch(() => ({}));
+        const recipients = new Set(['ADMIN']);
+        if (Boolean(perms.leave_view_all) || Boolean(perms.leave_approve)) {
+            const accRows = await dbQuery(
+                "SELECT ma_nv FROM employees WHERE role = 'accountant' AND (status IS NULL OR status != 'inactive') AND COALESCE(is_locked, 0) = 0"
+            ).catch(() => []);
+            for (const acc of accRows || []) {
+                if (acc?.ma_nv) recipients.add(String(acc.ma_nv));
+            }
+        }
+
+        const typeLabel = resolveRequestTypeLabel(requestType);
+        const winText = formatRequestWindowVi(startDatetime, endDatetime);
+        const startParts = parseVnDatetimeParts(startDatetime);
+        const title = `${typeLabel}: ${displayName} (${employeeId})`.slice(0, 255);
+        const message = `Nhân viên ${displayName} (${employeeId}) vừa gửi đơn ${typeLabel}${winText ? ` (${winText})` : ''}.`.slice(0, 500);
+        const alertKey = `request:${firstId}`;
+
+        const rows = [...recipients].map((recipient) => [
+            recipient,
+            alertKey,
+            'SYSTEM_ALERT_REQUEST',
+            'pending_request',
+            'medium',
+            title,
+            message,
+            startParts ? startParts.month : null,
+            startParts ? startParts.year : null,
+            employeeId,
+            'requests',
+            null,
+            String(firstId),
+            0
+        ]);
+
+        if (rows.length > 0) {
+            const placeholders = rows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+            await dbQuery(
+                `INSERT INTO user_notifications
+                 (recipient_ma_nv, alert_key, type, category, severity, title, message, ref_month, ref_year, target_ma_nv, target_tab, target_subtab, target_id, is_read)
+                 VALUES ${placeholders}
+                 ON DUPLICATE KEY UPDATE
+                    title = VALUES(title),
+                    message = VALUES(message),
+                    category = VALUES(category),
+                    severity = VALUES(severity),
+                    ref_month = VALUES(ref_month),
+                    ref_year = VALUES(ref_year),
+                    target_ma_nv = VALUES(target_ma_nv),
+                    target_tab = VALUES(target_tab),
+                    target_subtab = VALUES(target_subtab),
+                    target_id = VALUES(target_id)`,
+                rows.flat()
+            );
+        }
+
+        return { notified: rows.length };
+    }
+
+    async notifyRequestProcessed({ requestId, employeeId, requestType, status, actorId, rejectReason, startDatetime, endDatetime } = {}, dbQuery = query) {
+        if (!requestId || !employeeId) return { notified: false };
+
+        const normalizedStatus = String(status || '').trim().toLowerCase();
+        const isApproved = normalizedStatus === 'approved';
+        const typeLabel = resolveRequestTypeLabel(requestType);
+        const winText = formatRequestWindowVi(startDatetime, endDatetime);
+        const startParts = parseVnDatetimeParts(startDatetime);
+
+        await dbQuery(
+            `UPDATE user_notifications
+             SET is_read = 1, read_at = COALESCE(read_at, NOW())
+             WHERE alert_key = ? AND is_read = 0`,
+            [`request:${requestId}`]
+        ).catch(() => {});
+
+        const notifType = isApproved ? 'REQUEST_APPROVED' : 'REQUEST_REJECTED';
+        const severity = isApproved ? 'info' : 'high';
+        const actorLabel = actorId || 'Quản lý';
+        const title = isApproved
+            ? `✅ Đơn ${typeLabel} đã được duyệt`.slice(0, 255)
+            : `❌ Đơn ${typeLabel} đã bị từ chối`.slice(0, 255);
+        const cleanReject = rejectReason ? String(rejectReason).trim() : '';
+        const message = isApproved
+            ? `Đơn ${typeLabel}${winText ? ` (${winText})` : ''} của bạn đã được ${actorLabel} phê duyệt.`
+            : `Đơn ${typeLabel}${winText ? ` (${winText})` : ''} của bạn đã bị ${actorLabel} từ chối.${cleanReject ? ` Lý do: ${cleanReject}` : ''}`;
+
+        await dbQuery(
+            `INSERT INTO user_notifications
+             (recipient_ma_nv, alert_key, type, category, severity, title, message, ref_month, ref_year, target_ma_nv, target_tab, target_subtab, target_id, is_read, read_at, created_at)
+             VALUES (?, ?, ?, 'request', ?, ?, ?, ?, ?, ?, 'requests', NULL, ?, 0, NULL, NOW())
+             ON DUPLICATE KEY UPDATE
+                type = VALUES(type),
+                category = VALUES(category),
+                severity = VALUES(severity),
+                title = VALUES(title),
+                message = VALUES(message),
+                ref_month = VALUES(ref_month),
+                ref_year = VALUES(ref_year),
+                target_tab = VALUES(target_tab),
+                target_id = VALUES(target_id),
+                is_read = 0,
+                read_at = NULL,
+                created_at = NOW()`,
+            [
+                employeeId,
+                `request_processed:${requestId}`,
+                notifType,
+                severity,
+                title,
+                message.slice(0, 1000),
+                startParts ? startParts.month : null,
+                startParts ? startParts.year : null,
+                employeeId,
+                String(requestId)
+            ]
+        );
+
+        return { notified: true };
+    }
+
     async markAllAsRead(user) {
         const recipient = this.resolveRecipientKey(user);
         const role = String(user.role || '').toLowerCase();
@@ -418,4 +642,9 @@ class NotificationService {
     }
 }
 
-module.exports = new NotificationService();
+const notificationService = new NotificationService();
+module.exports = notificationService;
+module.exports.REQUEST_TYPE_LABELS = REQUEST_TYPE_LABELS;
+module.exports.resolveRequestTypeLabel = resolveRequestTypeLabel;
+module.exports.notifyRequestCreated = notificationService.notifyRequestCreated.bind(notificationService);
+module.exports.notifyRequestProcessed = notificationService.notifyRequestProcessed.bind(notificationService);

@@ -14,6 +14,7 @@ const DEFAULT_COMPANY_SETTINGS = {
     late_policy_type: 'PER_MINUTE',
     free_late_occurrences: 3,
     late_penalty_per_minute: 2000,
+    early_penalty_per_minute: 0,
     late_penalty_amount: 50000,
     max_late_minutes_for_half_day: 60,
     standard_work_days: 26,
@@ -207,6 +208,9 @@ class CompanyService {
         const penaltyPerMin = row.penalty_per_minute !== undefined && row.penalty_per_minute !== null
             ? Number(row.penalty_per_minute)
             : DEFAULT_COMPANY_SETTINGS.penalty_per_minute;
+        const earlyPenaltyPerMin = row.early_penalty_per_minute !== undefined && row.early_penalty_per_minute !== null
+            ? toFiniteNumber(row.early_penalty_per_minute, DEFAULT_COMPANY_SETTINGS.early_penalty_per_minute)
+            : DEFAULT_COMPANY_SETTINGS.early_penalty_per_minute;
         const penaltyFixedBlock = row.penalty_fixed_block !== undefined && row.penalty_fixed_block !== null
             ? Number(row.penalty_fixed_block)
             : DEFAULT_COMPANY_SETTINGS.penalty_fixed_block;
@@ -237,6 +241,7 @@ class CompanyService {
             late_penalty_per_minute: row.late_penalty_per_minute !== undefined && row.late_penalty_per_minute !== null
                 ? Number(row.late_penalty_per_minute)
                 : penaltyPerMin,
+            early_penalty_per_minute: Math.max(0, earlyPenaltyPerMin),
             late_penalty_amount: row.late_penalty_amount !== undefined && row.late_penalty_amount !== null
                 ? Number(row.late_penalty_amount)
                 : penaltyFixedBlock,
@@ -446,6 +451,13 @@ class CompanyService {
             columnUpdates.penalty_per_minute = val;
             columnUpdates.late_penalty_per_minute = val;
         }
+        if (payload.early_penalty_per_minute !== undefined) {
+            columnUpdates.early_penalty_per_minute = validateNumberRange(payload.early_penalty_per_minute, {
+                label: 'Mức phạt về sớm mỗi phút',
+                min: 0,
+                max: 10000000
+            });
+        }
         if (payload.late_penalty_amount !== undefined || payload.penalty_fixed_block !== undefined) {
             const rawFixed = payload.late_penalty_amount !== undefined
                 ? payload.late_penalty_amount
@@ -584,14 +596,14 @@ class CompanyService {
                     company_name, phone, address, tax_code, logo_url,
                     work_start, work_end, lunch_start, lunch_end,
                     grace_period_minutes, penalty_per_minute, penalty_fixed_block, penalty_salary_percent,
-                    late_policy_type, free_late_occurrences, late_penalty_per_minute, late_penalty_amount, max_late_minutes_for_half_day,
+                    late_policy_type, free_late_occurrences, late_penalty_per_minute, early_penalty_per_minute, late_penalty_amount, max_late_minutes_for_half_day,
                     standard_work_days, probation_salary_percent, probation_allowance_full,
                     ot_rate_weekday, ot_rate_weekend, ot_rate_holiday, custom_ot_hourly_rate,
                     ot_calculation_mode, free_late_exempts_halfday, negative_salary_policy,
                     insurance_rate, monthly_paid_leave_limit, log_retention_days,
                     latitude, longitude, radius_meters,
                     allowed_locations, office_ip_whitelist, announcement_text, announcement_updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     merged.company_name || 'CÔNG TY CỔ PHẦN VẬT LIỆU XÂY DỰNG SEDINCO',
                     merged.phone ?? null,
@@ -609,6 +621,7 @@ class CompanyService {
                     merged.late_policy_type || 'PER_MINUTE',
                     merged.free_late_occurrences ?? 3,
                     merged.late_penalty_per_minute ?? 2000,
+                    merged.early_penalty_per_minute ?? 0,
                     merged.late_penalty_amount ?? 50000,
                     merged.max_late_minutes_for_half_day ?? 60,
                     stdDays,
@@ -718,6 +731,7 @@ class CompanyService {
             late_policy_type: conf.late_policy_type || 'PER_MINUTE',
             free_late_occurrences: conf.free_late_occurrences !== undefined ? Number(conf.free_late_occurrences) : 3,
             late_penalty_per_minute: conf.late_penalty_per_minute !== undefined ? Number(conf.late_penalty_per_minute) : 2000,
+            early_penalty_per_minute: conf.early_penalty_per_minute !== undefined ? Number(conf.early_penalty_per_minute) : 0,
             late_penalty_amount: conf.late_penalty_amount !== undefined ? Number(conf.late_penalty_amount) : 50000,
             max_late_minutes_for_half_day: conf.max_late_minutes_for_half_day !== undefined ? Number(conf.max_late_minutes_for_half_day) : 60,
             standard_work_days: getMonthlyStandardWorkdays(getVietnamDateParts().month, getVietnamDateParts().year),

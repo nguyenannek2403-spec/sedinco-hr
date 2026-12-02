@@ -293,6 +293,7 @@ class PermissionService {
 
     async getAlertsSummary(currentUser = null) {
         const { getVietnamDateString, getVietnamDateParts } = require('../utils/timeHelper');
+        const { getAccountantPermissions } = require('../middlewares/authMiddleware');
         const notificationService = require('./notificationService');
         const todayStr = getVietnamDateString(new Date());
         const nowParts = getVietnamDateParts(new Date());
@@ -301,6 +302,12 @@ class PermissionService {
             await notificationService.syncSystemAlertsForUser(currentUser).catch(() => {});
         }
         const recipientKey = currentUser ? notificationService.resolveRecipientKey(currentUser) : 'ADMIN';
+        const role = currentUser ? String(currentUser.role || '').toLowerCase() : 'admin';
+        let perms = {};
+        if (role === 'accountant') {
+            perms = await getAccountantPermissions().catch(() => ({}));
+        }
+        const allowPendingRequests = !currentUser || role === 'admin' || perms.leave_view_all !== false;
 
         const parseJsonDetails = (raw) => {
             if (!raw) return {};
@@ -341,22 +348,28 @@ class PermissionService {
                 ORDER BY COALESCE(multi_device_alert, 0) DESC, ma_nv ASC
                 LIMIT 50
             `).catch(() => []),
-            query(`
-                SELECT COUNT(*) as cnt
-                FROM requests r
-                LEFT JOIN employees e ON r.employee_id = e.ma_nv
-                WHERE r.status = 'pending' AND (e.role IS NULL OR e.role != 'admin')
-            `).catch(() => [{ cnt: 0 }]),
-            query(`
-                SELECT r.id, r.employee_id as ma_nv, e.ho_ten, r.request_type,
-                       DATE_FORMAT(r.request_date, '%Y-%m-%d') as request_date,
-                       r.reason, r.created_at
-                FROM requests r
-                LEFT JOIN employees e ON r.employee_id = e.ma_nv
-                WHERE r.status = 'pending' AND (e.role IS NULL OR e.role != 'admin')
-                ORDER BY r.created_at DESC
-                LIMIT 15
-            `).catch(() => []),
+            allowPendingRequests
+                ? query(`
+                    SELECT COUNT(*) as cnt
+                    FROM requests r
+                    LEFT JOIN employees e ON r.employee_id = e.ma_nv
+                    WHERE r.status = 'pending' AND (e.role IS NULL OR e.role != 'admin')
+                `).catch(() => [{ cnt: 0 }])
+                : Promise.resolve([{ cnt: 0 }]),
+            allowPendingRequests
+                ? query(`
+                    SELECT r.id, r.employee_id as ma_nv, e.ho_ten, r.request_type,
+                           DATE_FORMAT(r.request_date, '%Y-%m-%d') as request_date,
+                           DATE_FORMAT(r.start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime,
+                           DATE_FORMAT(r.end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime,
+                           r.reason, r.created_at
+                    FROM requests r
+                    LEFT JOIN employees e ON r.employee_id = e.ma_nv
+                    WHERE r.status = 'pending' AND (e.role IS NULL OR e.role != 'admin')
+                    ORDER BY r.created_at DESC
+                    LIMIT 15
+                `).catch(() => [])
+                : Promise.resolve([]),
             query('SELECT log_retention_days FROM company_settings LIMIT 1').catch(() => [{ log_retention_days: 30 }]),
             query("SELECT ma_nv, ho_ten, chuc_danh, COALESCE(NULLIF(department, ''), 'Khối Công trình') as department, COALESCE(shift_type, 'FULL_DAY') as shift_type FROM employees WHERE status != 'inactive' AND (role IS NULL OR role != 'admin') ORDER BY ma_nv ASC").catch(() => []),
             query("SELECT a.employee_id, a.status, a.late_minutes, a.check_in_time, a.check_out_time, a.work_location_type, a.location_name, a.field_note, COALESCE(a.shift_type, 'FULL_DAY') as shift_type, CASE WHEN a.check_in_image IS NOT NULL AND LENGTH(a.check_in_image) > 100 THEN 1 ELSE 0 END as has_photo FROM attendance_logs a INNER JOIN employees e ON a.employee_id = e.ma_nv WHERE a.record_date = ? AND (e.role IS NULL OR e.role != 'admin')", [todayStr]).catch(() => []),
@@ -374,7 +387,9 @@ class PermissionService {
                 ORDER BY id DESC
                 LIMIT 120
             `, [recipientKey]).catch(() => []),
-            query("SELECT COUNT(*) as cnt FROM ot_registrations WHERE status = 'pending'").catch(() => [{ cnt: 0 }]),
+            allowPendingRequests
+                ? query("SELECT COUNT(*) as cnt FROM ot_registrations WHERE status = 'pending'").catch(() => [{ cnt: 0 }])
+                : Promise.resolve([{ cnt: 0 }]),
             query('SELECT month, year, status, payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1', [nowParts.month, nowParts.year]).catch(() => []),
             query('SELECT is_locked FROM period_locks WHERE month = ? AND year = ? LIMIT 1', [nowParts.month, nowParts.year]).catch(() => [])
         ]);
@@ -460,16 +475,9 @@ class PermissionService {
         const salaryDisputes = disputedRows || [];
         const deviceAlerts = Array.isArray(deviceRows) ? deviceRows : [];
         const pendingDevicesCount = deviceAlerts.length;
-        const pendingRequestsCount = reqCountRows && reqCountRows[0] ? Number(reqCountRows[0].cnt) : 0;
-        const pendingRequests = Array.isArray(reqItemRows) ? reqItemRows : [];
+        const pendingRequestsCount = allowPendingRequests && reqCountRows && reqCountRows[0] ? Number(reqCountRows[0].cnt) : 0;
+        const pendingRequests = allowPendingRequests && Array.isArray(reqItemRows) ? reqItemRows : [];
         const retentionDays = csRows && csRows[0] ? (Number(csRows[0].log_retention_days) || 30) : 30;
-
-        const REQUEST_TYPE_LABELS = {
-            leave: 'Xin nghỉ phép',
-            late_early: 'Đi muộn / Về sớm',
-            supplement: 'Bổ sung công',
-            ot: 'Đăng ký tăng ca'
-        };
 
         const actionableAlerts = [];
         fraudAlerts.forEach((f) => {
@@ -545,8 +553,7 @@ class PermissionService {
         });
 
         pendingRequests.forEach((r) => {
-            const rawType = String(r.request_type || '').trim();
-            const typeLabel = REQUEST_TYPE_LABELS[rawType.toLowerCase()] || rawType || 'Đơn từ nhân sự';
+            const typeLabel = notificationService.resolveRequestTypeLabel(r.request_type);
             const synced = notifByKey[`request:${r.id}`];
             actionableAlerts.push({
                 id: `request_${r.id}`,

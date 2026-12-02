@@ -17,7 +17,15 @@ import {
 } from "lucide-react";
 import { safeGet, safePut, generateIdempotencyKey } from "../../utils/api";
 import useDepartments from "../../hooks/useDepartments";
-import { getRequestTypeLabel, getCorrectionModeLabel } from "../../utils/viLabels";
+import {
+  getRequestTypeLabel,
+  getCorrectionModeLabel,
+  getShiftScopeLabel,
+  formatVnDateTimeRange,
+  formatVnDateDisplay,
+  formatEstimatedUnitsLabel,
+  normalizeImpactedDates
+} from "../../utils/viLabels";
 import { formatViCurrency } from "../../utils/viNumberFormat";
 import {
   AppButton,
@@ -50,6 +58,21 @@ function formatTimestampVi(isoOrRaw, preformattedVn = null) {
   for (const p of parts) map[p.type] = p.value;
   const hh = map.hour === "24" ? "00" : map.hour;
   return `${map.day}/${map.month}/${map.year} ${hh}:${map.minute}`;
+}
+
+function buildAdminRequestTimeRange(req) {
+  if (!req) return "";
+  const fallback = req.request_date_iso || req.request_date || req.start_date || req.date || "";
+  if (req.start_datetime || req.end_datetime) {
+    return formatVnDateTimeRange(req.start_datetime, req.end_datetime, fallback);
+  }
+  const baseDate = formatVnDateDisplay(fallback);
+  if (baseDate && (req.check_in_time || req.check_out_time)) {
+    const startPseudo = req.check_in_time ? `${baseDate} ${String(req.check_in_time).slice(0, 5)}` : null;
+    const endPseudo = req.check_out_time ? `${baseDate} ${String(req.check_out_time).slice(0, 5)}` : null;
+    return formatVnDateTimeRange(startPseudo, endPseudo, fallback);
+  }
+  return baseDate || req.date || "";
 }
 
 function getRequestStatusLabel(status) {
@@ -106,12 +129,20 @@ export default function RequestsManagementTab({
   showToast,
   activeRole,
   dynamicPerms = {},
-  focusTarget = null
+  focusTarget = null,
+  onRequestsChanged = null,
+  refreshSignal = 0
 }) {
   const effectiveRole = activeRole || currentUser?.role || "admin";
   const canApproveRequest = useCallback(() => {
-    if (effectiveRole !== "accountant") return effectiveRole === "admin";
-    return Boolean(dynamicPerms?.leave_approve || dynamicPerms?.attendance_request_approve);
+    if (effectiveRole === "admin") return true;
+    if (effectiveRole === "accountant") {
+      if (dynamicPerms?.leave_approve !== undefined) {
+        return Boolean(dynamicPerms.leave_approve);
+      }
+      return Boolean(dynamicPerms?.attendance_request_approve);
+    }
+    return false;
   }, [effectiveRole, dynamicPerms]);
 
   const { defaultDepartmentName } = useDepartments();
@@ -138,9 +169,13 @@ export default function RequestsManagementTab({
 
   useEffect(() => {
     if (!focusTarget?.ts || focusTarget.ts === lastFocusTsRef.current) return;
-    if (focusTarget.tab !== "requests" && focusTarget.category !== "pending_request") return;
+    const isReqTarget =
+      focusTarget.tab === "requests" ||
+      focusTarget.category === "pending_request" ||
+      focusTarget.category === "request";
+    if (!isReqTarget) return;
     lastFocusTsRef.current = focusTarget.ts;
-    setStatusFilter("pending");
+    setStatusFilter(focusTarget.category === "request" ? "all" : "pending");
     if (focusTarget.ma_nv) {
       setEmployeeFilter(focusTarget.ma_nv);
     }
@@ -194,6 +229,22 @@ export default function RequestsManagementTab({
     fetchEmployeeRequests();
   }, [fetchEmployeeRequests]);
 
+  useEffect(() => {
+    if (refreshSignal > 0) {
+      fetchEmployeeRequests();
+    }
+  }, [refreshSignal, fetchEmployeeRequests]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleSync = (e) => {
+      if (e?.detail?.source === "requests-management-tab") return;
+      fetchEmployeeRequests();
+    };
+    window.addEventListener("sedinco:requests-updated", handleSync);
+    return () => window.removeEventListener("sedinco:requests-updated", handleSync);
+  }, [fetchEmployeeRequests]);
+
   const executeAction = async (id, newStatus, rejectReason = "") => {
     if (!id || actionInFlightRef.current) return;
     actionInFlightRef.current = true;
@@ -218,6 +269,16 @@ export default function RequestsManagementTab({
         setRejectDialogReq(null);
         setRejectReasonInput("");
         await fetchEmployeeRequests();
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("sedinco:requests-updated", {
+              detail: { source: "requests-management-tab", action: newStatus, id, status: newStatus }
+            })
+          );
+        }
+        if (typeof onRequestsChanged === "function") {
+          onRequestsChanged({ action: newStatus, id, status: newStatus, data: res?.data });
+        }
       } else {
         notify(res?.message || "Thao tác không thành công", "error");
       }
@@ -681,7 +742,9 @@ export default function RequestsManagementTab({
             const latest = matchingRequest;
             const latestSt = latest ? String(latest.status || "pending").toLowerCase() : "pending";
             const latestPending = Boolean(latest && latestSt === "pending");
-            const isSelf = myMaNv && myMaNv === emp.ma_nv;
+            const isSelf = Boolean(
+              myMaNv && String(myMaNv).trim().toUpperCase() === String(emp.ma_nv || "").trim().toUpperCase()
+            );
             const canQuickAct = managerCanAct && latestPending && !isSelf;
 
             const latestCreatedLabel = latest
@@ -690,6 +753,13 @@ export default function RequestsManagementTab({
             const latestProcessedLabel = latest
               ? formatTimestampVi(latest.processed_at, latest.processed_at_vn)
               : null;
+            const latestTimeRange = latest ? buildAdminRequestTimeRange(latest) : "";
+            const latestUnitsBadge = latest
+              ? formatEstimatedUnitsLabel(latest.estimated_units, latest.estimated_hours || latest.ot_hours)
+              : "";
+            const latestShiftLabel = latest ? getShiftScopeLabel(latest.shift_scope) : "";
+            const latestImpactedChips = latest ? normalizeImpactedDates(latest.impacted_dates) : [];
+            const latestApprover = latest ? latest.approved_by || latest.processed_by || "" : "";
             const deptLabel = emp.department || defaultDepartmentName;
 
             return (
@@ -708,7 +778,7 @@ export default function RequestsManagementTab({
 
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+                      <span className="text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                         {emp.ho_ten || "Nhân viên"}
                       </span>
                       <span className="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold">
@@ -722,22 +792,64 @@ export default function RequestsManagementTab({
                           {emp.pending_count} chờ duyệt
                         </span>
                       )}
+                      {isSelf && latestPending && managerCanAct && (
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+                          Đơn của bạn (Không tự duyệt)
+                        </span>
+                      )}
                     </div>
 
                     {latest ? (
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700 dark:text-slate-200">
-                          <span className="font-bold text-[#111C2D] dark:text-slate-100">
+                          <span className="font-bold text-[#111C2D] dark:text-slate-100 whitespace-normal break-words">
                             {getRequestTypeLabel(latest.request_type || latest.type)}
                           </span>
-                          <span aria-hidden="true">•</span>
-                          <span>Ngày nghỉ/áp dụng: {latest.date}</span>
                           <StatusBadge
                             type="request"
                             status={latestSt}
                             labelOverride={getRequestStatusLabel(latestSt)}
                           />
+                          {latestUnitsBadge && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#F0F3FF] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-extrabold text-[#0051CA] dark:text-blue-300">
+                              {latestUnitsBadge}
+                            </span>
+                          )}
+                          {latestShiftLabel && latest.shift_scope !== "CUSTOM" && (
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
+                              {latestShiftLabel}
+                            </span>
+                          )}
+                          {Number(latest.advance_amount) > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-extrabold">
+                              {formatViCurrency(latest.advance_amount)}
+                            </span>
+                          )}
                         </div>
+
+                        {latestTimeRange && (
+                          <div className="flex items-start gap-1.5 text-xs font-bold text-[#111C2D] dark:text-slate-100 whitespace-normal break-words">
+                            <Calendar className="w-3.5 h-3.5 text-[#E11D48] dark:text-rose-400 shrink-0 mt-0.5" />
+                            <span>{latestTimeRange}</span>
+                          </div>
+                        )}
+
+                        {latestImpactedChips.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                            <span className="font-semibold text-slate-500 dark:text-slate-400">
+                              Ngày ảnh hưởng:
+                            </span>
+                            {latestImpactedChips.map((dLabel) => (
+                              <span
+                                key={dLabel}
+                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold text-slate-700 dark:text-slate-200"
+                              >
+                                {dLabel}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
                           {latestCreatedLabel && (
                             <span>
@@ -765,7 +877,23 @@ export default function RequestsManagementTab({
                                 : latestProcessedLabel || getRequestStatusLabel(latestSt)}
                             </span>
                           </span>
+                          {!latestPending && latestApprover && (
+                            <span className="whitespace-normal break-words">
+                              <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                Người xử lý:{" "}
+                              </span>
+                              <span className="font-bold text-[#111C2D] dark:text-slate-100">
+                                {latestApprover}
+                              </span>
+                            </span>
+                          )}
                         </div>
+
+                        {latestSt === "rejected" && latest.reject_reason && (
+                          <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-800 dark:text-rose-200 font-semibold whitespace-normal break-words">
+                            Lý do từ chối: {latest.reject_reason}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="text-xs text-slate-500 dark:text-slate-400 italic">
@@ -863,12 +991,25 @@ export default function RequestsManagementTab({
               selectedEmployee.requests.map((req) => {
                 const st = String(req.status || "pending").toLowerCase();
                 const isPending = st === "pending";
-                const isSelf = myMaNv && myMaNv === selectedEmployee.ma_nv;
+                const isSelf = Boolean(
+                  myMaNv &&
+                    String(myMaNv).trim().toUpperCase() ===
+                      String(selectedEmployee.ma_nv || "").trim().toUpperCase()
+                );
                 const canActOnItem = managerCanAct && isPending && !isSelf;
 
                 const createdLabel =
                   formatTimestampVi(req.created_at, req.created_at_vn) || "Không rõ thời gian";
                 const processedLabel = formatTimestampVi(req.processed_at, req.processed_at_vn);
+                const timeRangeText = buildAdminRequestTimeRange(req);
+                const unitsBadge = formatEstimatedUnitsLabel(
+                  req.estimated_units,
+                  req.estimated_hours || req.ot_hours
+                );
+                const shiftLabel = getShiftScopeLabel(req.shift_scope);
+                const corrLabel = getCorrectionModeLabel(req.correction_mode);
+                const impactedChips = normalizeImpactedDates(req.impacted_dates);
+                const approverName = req.approved_by || req.processed_by || "";
 
                 return (
                   <div
@@ -877,9 +1018,9 @@ export default function RequestsManagementTab({
                     className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/75 p-4 space-y-2.5 shadow-xs"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="space-y-1 min-w-0">
+                      <div className="space-y-1.5 min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-extrabold text-[#111C2D] dark:text-white">
+                          <span className="text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                             {getRequestTypeLabel(req.request_type || req.type)}
                           </span>
                           <StatusBadge
@@ -887,13 +1028,25 @@ export default function RequestsManagementTab({
                             status={st}
                             labelOverride={getRequestStatusLabel(st)}
                           />
-                        </div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 font-semibold">
-                          <Calendar className="w-3.5 h-3.5 text-[#E11D48] dark:text-rose-400 shrink-0" />
-                          <span>Ngày áp dụng: {req.date}</span>
-                          {req.correction_mode && getCorrectionModeLabel(req.correction_mode) && (
-                            <span>• {getCorrectionModeLabel(req.correction_mode)}</span>
+                          {unitsBadge && (
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#F0F3FF] dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-extrabold text-[#0051CA] dark:text-blue-300">
+                              {unitsBadge}
+                            </span>
                           )}
+                          {shiftLabel && req.shift_scope !== "CUSTOM" && (
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[11px] font-bold">
+                              {shiftLabel}
+                            </span>
+                          )}
+                          {corrLabel && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                              {corrLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-start gap-1.5 text-xs text-[#111C2D] dark:text-slate-200 font-bold whitespace-normal break-words">
+                          <Calendar className="w-3.5 h-3.5 text-[#E11D48] dark:text-rose-400 shrink-0 mt-0.5" />
+                          <span>{timeRangeText}</span>
                         </div>
                       </div>
 
@@ -904,13 +1057,23 @@ export default function RequestsManagementTab({
                       )}
                     </div>
 
-                    {(req.check_in_time || req.check_out_time) && (
-                      <div className="text-xs text-slate-600 dark:text-slate-300 font-mono">
-                        Giờ đề nghị: {req.check_in_time || "--:--"} → {req.check_out_time || "--:--"}
+                    {impactedChips.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-semibold text-slate-500 dark:text-slate-400">
+                          Ngày ảnh hưởng:
+                        </span>
+                        {impactedChips.map((dLabel) => (
+                          <span
+                            key={dLabel}
+                            className="px-2 py-0.5 rounded-md bg-[#F4F6F9] dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold text-slate-700 dark:text-slate-200"
+                          >
+                            {dLabel}
+                          </span>
+                        ))}
                       </div>
                     )}
 
-                    <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 bg-[#F4F6F9] dark:bg-slate-900/70 rounded-xl px-3 py-2 border border-slate-200/80 dark:border-slate-700/80">
+                    <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 bg-[#F4F6F9] dark:bg-slate-900/70 rounded-xl px-3 py-2 border border-slate-200/80 dark:border-slate-700/80 whitespace-normal break-words">
                       <span className="font-bold text-slate-500 dark:text-slate-400">Lý do: </span>
                       <span>{req.reason || "Không có ghi chú"}</span>
                     </div>
@@ -946,20 +1109,31 @@ export default function RequestsManagementTab({
                           </div>
                           <div
                             data-testid={`req-processed-at-${req.id}`}
-                            className="font-mono font-bold text-[#111C2D] dark:text-slate-100 break-words"
+                            className="font-mono font-bold text-[#111C2D] dark:text-slate-100 whitespace-normal break-words"
                           >
                             {isPending
                               ? "Đang chờ duyệt"
                               : processedLabel || getRequestStatusLabel(st)}
                           </div>
+                          {!isPending && approverName && (
+                            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-normal break-words">
+                              Người xử lý: <span className="font-bold">{approverName}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
 
+                    {isSelf && isPending && managerCanAct && (
+                      <div className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        Đơn cá nhân của bạn — Theo quy tắc kiểm soát nội bộ, không thể tự duyệt hoặc tự từ chối.
+                      </div>
+                    )}
+
                     {st === "rejected" && req.reject_reason && (
                       <div
                         data-testid={`req-reject-reason-${req.id}`}
-                        className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-800 dark:text-rose-200 font-semibold"
+                        className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-800 dark:text-rose-200 font-semibold whitespace-normal break-words"
                       >
                         Lý do từ chối: {req.reject_reason}
                       </div>
@@ -1022,7 +1196,7 @@ export default function RequestsManagementTab({
         title="Từ chối đơn từ"
         subtitle={
           rejectDialogReq
-            ? `${getRequestTypeLabel(rejectDialogReq.request_type || rejectDialogReq.type)} • Ngày ${rejectDialogReq.date}`
+            ? `${getRequestTypeLabel(rejectDialogReq.request_type || rejectDialogReq.type)} • ${buildAdminRequestTimeRange(rejectDialogReq)}`
             : ""
         }
         footer={

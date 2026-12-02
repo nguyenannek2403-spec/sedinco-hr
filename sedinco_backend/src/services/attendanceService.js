@@ -8,13 +8,23 @@ const {
     evaluateMisaDailyAttendance,
     calculateDailyEarnedAmount,
     buildDailyAttendanceNote,
-    formatViDateWithWeekday
+    formatViDateWithWeekday,
+    computeLateAndEarlyMinutes,
+    settleForgotCheckOut,
+    buildApprovedRequestEffectsByDate,
+    formatTimeHHMMSS
 } = require('../utils/misaWorkdayEngine');
+const {
+    calculateEmployeeSalary,
+    parseEmployeeCustomAllowances,
+    getMonthDateBounds
+} = require('../utils/payrollCalculator');
 const {
     getVietnamDateString,
     getDaysInMonth,
     getMonthlyStandardWorkdays,
-    isSundayIsoDate
+    isSundayIsoDate,
+    normalizePureIsoDate
 } = require('../utils/timeHelper');
 const { findHolidayForDate, buildHolidayDateMap } = require('../utils/vnHolidaysCatalog');
 const { generateAttendanceQrToken, verifyAttendanceQrToken } = require('../utils/qrTokenHelper');
@@ -100,6 +110,7 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
             return {
                 date: todayStr,
                 effective_code: 'L',
+                label: 'Nghỉ lễ hưởng lương',
                 is_admin_adjusted: false,
                 is_holiday: true,
                 holiday_name: holidayMatch.holiday_name,
@@ -114,6 +125,7 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
         return {
             date: todayStr,
             effective_code: 'NONE',
+            label: 'Chưa chấm công hôm nay',
             is_admin_adjusted: false,
             is_holiday: false,
             holiday_name: null,
@@ -139,6 +151,7 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
         return {
             date: todayStr,
             effective_code: 'NONE',
+            label: 'Chưa chấm công hôm nay',
             is_admin_adjusted: false,
             is_holiday: Boolean(holidayMatch),
             holiday_name: holidayMatch ? holidayMatch.holiday_name : null,
@@ -151,7 +164,34 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
         };
     }
 
+    // V71: Đã chấm vào ca hôm nay nhưng chưa tan ca -> WORKING (0 công thực tế cho đến khi checkout)
+    if (
+        !isAdminFlag &&
+        (
+            rawStatus === 'WORKING' ||
+            durStatus === 'WORKING_IN_PROGRESS' ||
+            (todayLog.check_in_time && !todayLog.check_out_time && !['P', 'L', 'KL', 'KP', 'V', 'OT', '1/OT'].includes(rawStatus))
+        )
+    ) {
+        return {
+            date: todayStr,
+            effective_code: 'WORKING',
+            label: 'Đang làm việc',
+            is_admin_adjusted: false,
+            is_auto_accountant: false,
+            is_holiday: Boolean(holidayMatch),
+            holiday_name: holidayMatch ? holidayMatch.holiday_name : null,
+            work_credit: 0,
+            ot_hours: otHours,
+            check_in_time: todayLog.check_in_time || null,
+            check_out_time: null,
+            duration_status: todayLog.duration_status || 'WORKING_IN_PROGRESS',
+            note: 'Đang trong ca làm việc'
+        };
+    }
+
     let effective_code = 'NONE';
+    let label = 'Chưa chấm công hôm nay';
     let is_admin_adjusted = isAdminFlag;
     let is_holiday = Boolean(holidayMatch);
     let holiday_name = holidayMatch ? holidayMatch.holiday_name : null;
@@ -160,16 +200,19 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
 
     if (rawStatus === '1/OT' || rawStatus === '1+OT') {
         effective_code = '1+OT';
+        label = 'Đủ công + Tăng ca';
         is_admin_adjusted = isAdminFlag || !todayLog.check_in_time;
         work_credit = credit !== null ? credit : 1;
         note = `Đủ công + Tăng ca (${otHours || 0}h OT)`;
     } else if (rawStatus === 'OT') {
         effective_code = 'OT';
+        label = 'Tăng ca OT';
         is_admin_adjusted = isAdminFlag || !todayLog.check_in_time;
         work_credit = credit !== null ? credit : 0;
         note = `Tăng ca (${otHours || 0}h OT)`;
     } else if (rawStatus === 'L') {
         effective_code = 'L';
+        label = 'Nghỉ lễ hưởng lương';
         is_holiday = true;
         holiday_name = holiday_name || 'Ngày nghỉ lễ';
         is_admin_adjusted = isAdminFlag || !todayLog.check_in_time;
@@ -177,17 +220,20 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
         note = `Nghỉ lễ hưởng nguyên lương (${holiday_name})`;
     } else if (rawStatus === 'P') {
         effective_code = 'P';
+        label = 'Nghỉ phép có lương';
         is_admin_adjusted = isAdminFlag || !todayLog.check_in_time;
         work_credit = credit !== null ? credit : 1;
-        note = 'Nghỉ phép có lương (1 công)';
+        note = work_credit === 0.5 ? 'Nghỉ phép có lương (0,5 công)' : 'Nghỉ phép có lương (1 công)';
     } else if (['KL', 'KP', '0', 'V', 'ABSENT'].includes(rawStatus)) {
         if (isAdminFlag || ['KL', 'KP', 'V', 'ABSENT'].includes(rawStatus)) {
             effective_code = 'KL';
+            label = 'Nghỉ không lương';
             is_admin_adjusted = true;
             work_credit = 0;
             note = 'Nghỉ không lương (0 công)';
         } else {
             effective_code = todayLog.check_out_time ? 'COMPLETED' : 'NONE';
+            label = todayLog.check_out_time ? 'Chưa đủ công' : 'Chưa chấm công hôm nay';
             is_admin_adjusted = false;
             work_credit = 0;
             note = durStatus === 'INVALID_SHORT_DURATION'
@@ -196,17 +242,20 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
         }
     } else if (rawStatus === '0.5') {
         effective_code = '0.5';
+        label = 'Nửa công (0,5)';
         is_admin_adjusted = isAdminFlag || (!todayLog.check_in_time && !todayLog.check_out_time);
         work_credit = credit !== null ? credit : 0.5;
         note = 'Ghi nhận nửa công (0,5 công)';
     } else if (rawStatus === '1') {
         if (durStatus === 'AUTO_ACCOUNTANT') {
             effective_code = 'AUTO_ACCOUNTANT';
+            label = 'Tự động tính công Kế toán';
             is_admin_adjusted = false;
             work_credit = credit !== null ? credit : 1;
             note = 'Tự động tính công Kế toán (1 công)';
         } else {
             effective_code = '1';
+            label = 'Đủ 1 công';
             is_admin_adjusted = isAdminFlag || (!todayLog.check_in_time && !todayLog.check_out_time);
             work_credit = credit !== null ? credit : 1;
             note = is_admin_adjusted ? 'Đã được Quản trị viên xác nhận đủ 1 công' : 'Đủ 1 công';
@@ -216,6 +265,7 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
     return {
         date: todayStr,
         effective_code,
+        label,
         is_admin_adjusted: Boolean(is_admin_adjusted),
         is_auto_accountant: durStatus === 'AUTO_ACCOUNTANT',
         is_holiday,
@@ -249,146 +299,940 @@ function resolveEmployeeWorkSchedule({
     cs = {},
     activeShiftCode = 'FULL_DAY',
     hasMorningHalfLeave = false,
+    hasAfternoonHalfLeave = false,
     hasRequestedShift = false
 } = {}) {
     const def = SHIFT_DEFINITIONS[activeShiftCode] || SHIFT_DEFINITIONS.FULL_DAY;
+    const morningStartStr = normalizeTimeHHMM(cs.work_start, '08:00');
     const lunchStartStr = normalizeTimeHHMM(cs.lunch_start, '12:00');
     const lunchEndStr = normalizeTimeHHMM(cs.lunch_end, '13:30');
-    const baseStart = (hasMorningHalfLeave && !hasRequestedShift)
-        ? lunchEndStr
-        : (activeShiftCode === 'FULL_DAY' ? normalizeTimeHHMM(cs.work_start, def.start) : def.start);
-    const baseEnd = activeShiftCode === 'FULL_DAY' || hasMorningHalfLeave
-        ? normalizeTimeHHMM(cs.work_end, def.end)
-        : def.end;
+    const afternoonEndStr = normalizeTimeHHMM(cs.work_end, '17:30');
+
+    let baseStart = morningStartStr;
+    let baseEnd = afternoonEndStr;
+    if (activeShiftCode === 'NIGHT_SHIFT') {
+        baseStart = def.start;
+        baseEnd = def.end;
+    } else if (activeShiftCode === 'MORNING_SHIFT') {
+        baseStart = morningStartStr;
+        baseEnd = lunchStartStr;
+    } else if (activeShiftCode === 'AFTERNOON_SHIFT') {
+        baseStart = lunchEndStr;
+        baseEnd = afternoonEndStr;
+    } else {
+        baseStart = (hasMorningHalfLeave && !hasRequestedShift) ? lunchEndStr : morningStartStr;
+        baseEnd = (hasAfternoonHalfLeave && !hasRequestedShift) ? lunchStartStr : afternoonEndStr;
+    }
+
     const hasCustomStart = Boolean(emp.custom_start_time && String(emp.custom_start_time).trim());
     const hasCustomEnd = Boolean(emp.custom_end_time && String(emp.custom_end_time).trim());
 
     const workStartStr = (!hasMorningHalfLeave && !hasRequestedShift && hasCustomStart)
         ? normalizeTimeHHMM(emp.custom_start_time, baseStart)
         : baseStart;
-    const workEndStr = (!hasRequestedShift && hasCustomEnd)
+    const workEndStr = (!hasAfternoonHalfLeave && !hasRequestedShift && hasCustomEnd)
         ? normalizeTimeHHMM(emp.custom_end_time, baseEnd)
         : baseEnd;
 
     return {
+        morningStartStr,
+        afternoonEndStr,
         workStartStr,
         workEndStr,
         lunchStartStr,
         lunchEndStr,
-        hasCustomSchedule: Boolean((!hasMorningHalfLeave && !hasRequestedShift && hasCustomStart) || (!hasRequestedShift && hasCustomEnd))
+        hasCustomSchedule: Boolean((!hasMorningHalfLeave && !hasRequestedShift && hasCustomStart) || (!hasAfternoonHalfLeave && !hasRequestedShift && hasCustomEnd))
     };
 }
 
+function createEmptyDateRequestEffect() {
+    return {
+        hasMorningPaidHalfLeave: false,
+        hasAfternoonPaidHalfLeave: false,
+        hasFullPaidLeave: false,
+        hasApprovedUnpaidHalfMorning: false,
+        hasApprovedUnpaidHalfAfternoon: false,
+        hasFullUnpaidLeave: false,
+        hasBusinessTrip: false,
+        hasMorningBusinessTrip: false,
+        hasAfternoonBusinessTrip: false,
+        otHours: 0,
+        waiverWindows: [],
+        compensationRequests: [],
+        linkedRequests: []
+    };
+}
+
+async function fetchCompanyShiftSettings(dbQuery = query) {
+    const csRows = await dbQuery(
+        'SELECT work_start, lunch_start, lunch_end, work_end, grace_period_minutes, late_policy_type, free_late_occurrences, max_late_minutes_for_half_day, free_late_exempts_halfday FROM company_settings LIMIT 1'
+    ).catch(() => []);
+    return (csRows && csRows[0]) ? csRows[0] : {};
+}
+
+async function getApprovedRequestEffectsForEmployeeMonth(employeeId, month, year, dbQuery = query, companySettings = null) {
+    const m = parseInt(month, 10);
+    const y = parseInt(year, 10);
+    if (!employeeId || !Number.isInteger(m) || !Number.isInteger(y)) {
+        const emptyMap = new Map();
+        emptyMap.rawRequests = [];
+        return emptyMap;
+    }
+    const { startDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
+    const cs = companySettings || await fetchCompanyShiftSettings(dbQuery);
+    const rows = await dbQuery(
+        `SELECT id, employee_id, request_type, reason, status,
+                correction_mode, check_in_time, check_out_time,
+                shift_scope, estimated_units, estimated_hours, approved_by,
+                DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
+         FROM requests
+         WHERE employee_id = ?
+           AND status = 'approved'
+           AND (
+               (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+               OR (request_date >= ? AND request_date <= ?)
+           )
+         ORDER BY request_date ASC, id ASC`,
+        [employeeId, `${monthEndInclusive} 23:59:59`, `${startDateStr} 00:00:00`, startDateStr, monthEndInclusive]
+    ).catch(() => []);
+
+    const effectsMap = buildApprovedRequestEffectsByDate({
+        requests: rows || [],
+        rangeStartIso: startDateStr,
+        rangeEndIso: monthEndInclusive,
+        workStartStr: normalizeTimeHHMM(cs.work_start, '08:00'),
+        lunchStartStr: normalizeTimeHHMM(cs.lunch_start, '12:00'),
+        lunchEndStr: normalizeTimeHHMM(cs.lunch_end, '13:30'),
+        workEndStr: normalizeTimeHHMM(cs.work_end, '17:30')
+    });
+    effectsMap.rawRequests = rows || [];
+    return effectsMap;
+}
+
+async function getApprovedRequestEffectsForDate(employeeId, dateIso, dbQuery = query, companySettings = null) {
+    const cleanIso = normalizePureIsoDate(dateIso);
+    if (!employeeId || !cleanIso) return createEmptyDateRequestEffect();
+    const cs = companySettings || await fetchCompanyShiftSettings(dbQuery);
+    const rows = await dbQuery(
+        `SELECT id, employee_id, request_type, reason, status,
+                correction_mode, check_in_time, check_out_time,
+                shift_scope, estimated_units, estimated_hours, approved_by,
+                DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
+         FROM requests
+         WHERE employee_id = ?
+           AND status = 'approved'
+           AND (
+               (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+               OR request_date = ?
+           )
+         ORDER BY request_date ASC, id ASC`,
+        [employeeId, `${cleanIso} 23:59:59`, `${cleanIso} 00:00:00`, cleanIso]
+    ).catch(() => []);
+
+    const effectsMap = buildApprovedRequestEffectsByDate({
+        requests: rows || [],
+        rangeStartIso: cleanIso,
+        rangeEndIso: cleanIso,
+        workStartStr: normalizeTimeHHMM(cs.work_start, '08:00'),
+        lunchStartStr: normalizeTimeHHMM(cs.lunch_start, '12:00'),
+        lunchEndStr: normalizeTimeHHMM(cs.lunch_end, '13:30'),
+        workEndStr: normalizeTimeHHMM(cs.work_end, '17:30')
+    });
+    return effectsMap.get(cleanIso) || createEmptyDateRequestEffect();
+}
+
 class AttendanceService {
+    async getApprovedRequestEffectsForEmployeeMonth(employeeId, month, year, dbQuery = query, companySettings = null) {
+        return getApprovedRequestEffectsForEmployeeMonth(employeeId, month, year, dbQuery, companySettings);
+    }
+
+    async getApprovedRequestEffectsForDate(employeeId, dateIso, dbQuery = query, companySettings = null) {
+        return getApprovedRequestEffectsForDate(employeeId, dateIso, dbQuery, companySettings);
+    }
+
+    async ensurePastUnclosedCheckinsSettled(month = null, year = null, { todayOverride = null, employeeId = null } = {}) {
+        const todayVN = todayOverride || getVietnamDateString(new Date());
+        const params = [todayVN];
+        let sql = `
+            SELECT id, employee_id, DATE_FORMAT(record_date, '%Y-%m-%d') as record_date_iso,
+                   status, check_in_time, check_out_time, late_minutes, work_credit, duration_status,
+                   COALESCE(shift_type, 'FULL_DAY') as shift_type, proxy_by
+            FROM attendance_logs
+            WHERE record_date < ?
+              AND check_in_time IS NOT NULL AND TRIM(check_in_time) != ''
+              AND (check_out_time IS NULL OR TRIM(check_out_time) = '')
+              AND (duration_status IS NULL OR (
+                  duration_status NOT LIKE 'ADMIN_ADJUSTED%'
+                  AND duration_status NOT IN ('FORGOT_CHECKOUT_MORNING', 'FORGOT_CHECKOUT_AFTERNOON')
+              ))
+              AND status NOT IN ('P', 'L', 'KP', 'V')
+              AND (proxy_by IS NULL OR proxy_by = '')
+        `;
+        if (month && year) {
+            const m = parseInt(month, 10);
+            const y = parseInt(year, 10);
+            if (Number.isInteger(m) && Number.isInteger(y)) {
+                const { startDateStr, endDateStr } = getMonthDateBounds(m, y);
+                sql += ' AND record_date >= ? AND record_date < ?';
+                params.push(startDateStr, endDateStr);
+            }
+        }
+        if (employeeId) {
+            sql += ' AND employee_id = ?';
+            params.push(employeeId);
+        }
+        const unclosedRows = await query(sql, params).catch(() => []);
+        if (!unclosedRows || unclosedRows.length === 0) {
+            return { settled_count: 0 };
+        }
+
+        const cs = await fetchCompanyShiftSettings(query);
+        const workStartStr = normalizeTimeHHMM(cs.work_start, '08:00');
+        const lunchStartStr = normalizeTimeHHMM(cs.lunch_start, '12:00');
+        const lunchEndStr = normalizeTimeHHMM(cs.lunch_end, '13:30');
+        const workEndStr = normalizeTimeHHMM(cs.work_end, '17:30');
+        const graceMinutes = (cs.grace_period_minutes !== undefined && cs.grace_period_minutes !== null)
+            ? Math.max(0, Number(cs.grace_period_minutes) || 0)
+            : 15;
+
+        const empIds = [...new Set(unclosedRows.map((r) => r.employee_id).filter(Boolean))];
+        const minDate = unclosedRows.reduce((acc, r) => (r.record_date_iso < acc ? r.record_date_iso : acc), unclosedRows[0].record_date_iso);
+        const maxDate = unclosedRows.reduce((acc, r) => (r.record_date_iso > acc ? r.record_date_iso : acc), unclosedRows[0].record_date_iso);
+        const empPh = empIds.map(() => '?').join(',');
+
+        const [empRows, reqRows] = await Promise.all([
+            query(
+                `SELECT ma_nv, COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time
+                 FROM employees WHERE ma_nv IN (${empPh})`,
+                empIds
+            ).catch(() => []),
+            query(
+                `SELECT id, employee_id, request_type, reason, status,
+                        correction_mode, check_in_time, check_out_time,
+                        shift_scope, estimated_units, estimated_hours, approved_by,
+                        DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                        DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                        DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
+                 FROM requests
+                 WHERE employee_id IN (${empPh})
+                   AND status = 'approved'
+                   AND (
+                       (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+                       OR (request_date >= ? AND request_date <= ?)
+                   )`,
+                [...empIds, `${maxDate} 23:59:59`, `${minDate} 00:00:00`, minDate, maxDate]
+            ).catch(() => [])
+        ]);
+
+        const empById = new Map((empRows || []).map((e) => [e.ma_nv, e]));
+        const reqsByEmp = new Map();
+        for (const r of reqRows || []) {
+            if (!reqsByEmp.has(r.employee_id)) reqsByEmp.set(r.employee_id, []);
+            reqsByEmp.get(r.employee_id).push(r);
+        }
+
+        const effectsByEmp = new Map();
+        for (const id of empIds) {
+            effectsByEmp.set(
+                id,
+                buildApprovedRequestEffectsByDate({
+                    requests: reqsByEmp.get(id) || [],
+                    rangeStartIso: minDate,
+                    rangeEndIso: maxDate,
+                    workStartStr,
+                    lunchStartStr,
+                    lunchEndStr,
+                    workEndStr
+                })
+            );
+        }
+
+        let settledCount = 0;
+        for (const row of unclosedRows) {
+            const emp = empById.get(row.employee_id) || {};
+            const empEffects = effectsByEmp.get(row.employee_id);
+            const eff = (empEffects && empEffects.get(row.record_date_iso)) || createEmptyDateRequestEffect();
+            const settled = settleForgotCheckOut({
+                checkInTime: row.check_in_time,
+                workStartStr,
+                lunchStartStr,
+                lunchEndStr,
+                workEndStr,
+                shiftCode: row.shift_type || emp.shift_type || 'FULL_DAY',
+                customStartStr: emp.custom_start_time ? normalizeTimeHHMM(emp.custom_start_time, null) : null,
+                customEndStr: emp.custom_end_time ? normalizeTimeHHMM(emp.custom_end_time, null) : null,
+                graceMinutes,
+                approvedWaiverWindows: eff.waiverWindows,
+                existingLateMinutes: row.late_minutes,
+                hasMorningPaidLeave: eff.hasMorningPaidHalfLeave,
+                hasAfternoonPaidLeave: eff.hasAfternoonPaidHalfLeave,
+                hasMorningUnpaidLeave: eff.hasApprovedUnpaidHalfMorning,
+                hasAfternoonUnpaidLeave: eff.hasApprovedUnpaidHalfAfternoon
+            });
+            const linkedIdsStr = eff.linkedRequests.length > 0
+                ? eff.linkedRequests.map((x) => x.id).filter(Boolean).join(',').slice(0, 255)
+                : '';
+
+            const upd = await query(
+                `UPDATE attendance_logs
+                 SET status = ?,
+                     work_credit = ?,
+                     duration_status = ?,
+                     morning_worked_minutes = ?,
+                     afternoon_worked_minutes = ?,
+                     work_hours = ?,
+                     late_minutes = ?,
+                     early_leave_minutes = 0,
+                     linked_request_ids = COALESCE(NULLIF(?, ''), linked_request_ids)
+                 WHERE id = ?
+                   AND (check_out_time IS NULL OR TRIM(check_out_time) = '')
+                   AND (duration_status IS NULL OR duration_status NOT LIKE 'ADMIN_ADJUSTED%')`,
+                [
+                    settled.status,
+                    settled.work_credit,
+                    settled.duration_status,
+                    settled.morning_worked_minutes,
+                    settled.afternoon_worked_minutes,
+                    settled.work_hours,
+                    settled.late_minutes,
+                    linkedIdsStr,
+                    row.id
+                ]
+            ).catch(() => ({ affectedRows: 0 }));
+            if (Number(upd?.affectedRows) > 0) settledCount += 1;
+        }
+        return { settled_count: settledCount };
+    }
+
+    async recalculateAttendanceRowWithApprovedRequests(employeeId, dateIso, { txQuery = query, currentUser = null } = {}) {
+        const cleanIso = normalizePureIsoDate(dateIso);
+        if (!employeeId || !cleanIso) return null;
+
+        const todayVN = getVietnamDateString(new Date());
+        const empRows = await txQuery(
+            "SELECT ma_nv, role, COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time FROM employees WHERE ma_nv = ? LIMIT 1",
+            [employeeId]
+        );
+        const emp = (empRows && empRows[0]) ? empRows[0] : {};
+        const cs = await fetchCompanyShiftSettings(txQuery);
+        const attRows = await txQuery(
+            'SELECT * FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE',
+            [employeeId, cleanIso]
+        );
+        const att = (attRows && attRows[0]) ? attRows[0] : null;
+        const otRegRows = await txQuery(
+            "SELECT expected_hours FROM ot_registrations WHERE employee_id = ? AND work_date = ? AND status = 'approved' LIMIT 1",
+            [employeeId, cleanIso]
+        ).catch(() => []);
+
+        const effects = await getApprovedRequestEffectsForDate(employeeId, cleanIso, txQuery, cs);
+        const linkedIdsStr = effects.linkedRequests.length > 0
+            ? effects.linkedRequests.map((x) => x.id).filter(Boolean).join(',').slice(0, 255)
+            : null;
+
+        const workStartStr = normalizeTimeHHMM(cs.work_start, '08:00');
+        const lunchStartStr = normalizeTimeHHMM(cs.lunch_start, '12:00');
+        const lunchEndStr = normalizeTimeHHMM(cs.lunch_end, '13:30');
+        const workEndStr = normalizeTimeHHMM(cs.work_end, '17:30');
+        const graceMinutes = (cs.grace_period_minutes !== undefined && cs.grace_period_minutes !== null)
+            ? Math.max(0, Number(cs.grace_period_minutes) || 0)
+            : 15;
+        const shiftCode = att?.shift_type || emp.shift_type || 'FULL_DAY';
+        const customStartStr = emp.custom_start_time ? normalizeTimeHHMM(emp.custom_start_time, null) : null;
+        const customEndStr = emp.custom_end_time ? normalizeTimeHHMM(emp.custom_end_time, null) : null;
+
+        const regOtHours = (otRegRows && otRegRows[0]) ? (Number(otRegRows[0].expected_hours) || 0) : 0;
+        const hasApprovedOt = Boolean((otRegRows && otRegRows.length > 0) || effects.otHours > 0);
+        const approvedOtHours = Math.max(regOtHours, effects.otHours || 0);
+
+        // Nếu có đơn Công tác cả ngày đã duyệt -> đảm bảo đủ 1 công hiện trường
+        if (effects.hasBusinessTrip) {
+            const nextStatus = hasApprovedOt || (Number(att?.ot_hours) || 0) > 0 ? '1/OT' : '1';
+            const nextOt = Math.max(Number(att?.ot_hours) || 0, approvedOtHours);
+            await txQuery(
+                `INSERT INTO attendance_logs (
+                    employee_id, record_date, status, ot_hours, work_credit, duration_status,
+                    work_location_type, location_name, late_minutes, early_leave_minutes,
+                    linked_request_ids, is_suspicious, is_low_trust
+                 ) VALUES (?, ?, ?, ?, 1.00, 'APPROVED_BUSINESS_TRIP', 'FIELD_WORK', 'Đi công tác (Đơn đã duyệt)', 0, 0, ?, 0, 0)
+                 ON DUPLICATE KEY UPDATE
+                    status = VALUES(status),
+                    ot_hours = GREATEST(COALESCE(ot_hours, 0), VALUES(ot_hours)),
+                    work_credit = GREATEST(COALESCE(work_credit, 0), 1.00),
+                    duration_status = COALESCE(NULLIF(duration_status, ''), 'APPROVED_BUSINESS_TRIP'),
+                    work_location_type = 'FIELD_WORK',
+                    late_minutes = 0,
+                    early_leave_minutes = 0,
+                    linked_request_ids = VALUES(linked_request_ids),
+                    is_suspicious = 0,
+                    is_low_trust = 0`,
+                [employeeId, cleanIso, nextStatus, nextOt, linkedIdsStr]
+            );
+            return { employee_id: employeeId, record_date: cleanIso, status: nextStatus, work_credit: 1, linked_request_ids: linkedIdsStr };
+        }
+
+        // Xác định giờ vào / giờ ra hiệu lực (kết hợp log thực tế + đơn bổ sung công đã duyệt)
+        let effectiveIn = att?.check_in_time || null;
+        let effectiveOut = att?.check_out_time || null;
+        if (effects.compensationRequests.length > 0) {
+            const latestComp = effects.compensationRequests[effects.compensationRequests.length - 1];
+            const mode = String(latestComp.correction_mode || '').toUpperCase();
+            const reqIn = latestComp.check_in_time || null;
+            const reqOut = latestComp.check_out_time || null;
+            if (mode === 'BOTH' || mode === 'SHIFT_CHANGE') {
+                effectiveIn = reqIn || effectiveIn || `${workStartStr}:00`;
+                effectiveOut = reqOut || effectiveOut || `${workEndStr}:00`;
+            } else if (mode === 'CHECK_IN') {
+                effectiveIn = reqIn || effectiveIn || `${workStartStr}:00`;
+            } else if (mode === 'CHECK_OUT') {
+                effectiveOut = reqOut || effectiveOut || `${workEndStr}:00`;
+            } else {
+                if (reqIn) effectiveIn = reqIn;
+                if (reqOut) effectiveOut = reqOut;
+            }
+        }
+
+        // Trường hợp có cả Giờ Vào & Giờ Ra
+        if (effectiveIn && effectiveOut) {
+            const lateAndEarly = computeLateAndEarlyMinutes({
+                checkInTime: effectiveIn,
+                checkOutTime: effectiveOut,
+                morningStartStr: shiftCode === 'NIGHT_SHIFT' ? SHIFT_DEFINITIONS.NIGHT_SHIFT.start : workStartStr,
+                morningEndStr: lunchStartStr,
+                afternoonStartStr: lunchEndStr,
+                afternoonEndStr: shiftCode === 'NIGHT_SHIFT' ? SHIFT_DEFINITIONS.NIGHT_SHIFT.end : workEndStr,
+                shiftCode,
+                customStartStr,
+                customEndStr,
+                graceMinutes,
+                approvedWaiverWindows: effects.waiverWindows,
+                hasMorningPaidLeave: effects.hasMorningPaidHalfLeave,
+                hasAfternoonPaidLeave: effects.hasAfternoonPaidHalfLeave,
+                hasMorningLeave: effects.hasApprovedUnpaidHalfMorning,
+                hasAfternoonLeave: effects.hasApprovedUnpaidHalfAfternoon
+            });
+
+            const policyType = String(cs.late_policy_type || 'PER_MINUTE').toUpperCase();
+            const maxLateHalfDay = Math.max(1, Number(cs.max_late_minutes_for_half_day ?? 60) || 60);
+            let wasDeductedHalfDayLate = false;
+            if (policyType === 'DEDUCT_WORKDAY' && lateAndEarly.late_minutes > maxLateHalfDay) {
+                const freeLateCount = cs.free_late_occurrences !== undefined && cs.free_late_occurrences !== null
+                    ? Math.max(0, Number(cs.free_late_occurrences))
+                    : 3;
+                const freeExemptsHalfday = Boolean(
+                    cs.free_late_exempts_halfday === true ||
+                    cs.free_late_exempts_halfday === 1 ||
+                    String(cs.free_late_exempts_halfday) === '1'
+                );
+                if (!freeExemptsHalfday) {
+                    wasDeductedHalfDayLate = true;
+                } else {
+                    const [cY, cM] = cleanIso.split('-').map(Number);
+                    const priorRows = await txQuery(
+                        'SELECT COUNT(*) as cnt FROM attendance_logs WHERE employee_id = ? AND MONTH(record_date) = ? AND YEAR(record_date) = ? AND record_date != ? AND late_minutes > 0',
+                        [employeeId, cM, cY, cleanIso]
+                    ).catch(() => []);
+                    if (Number(priorRows?.[0]?.cnt || 0) >= freeLateCount) {
+                        wasDeductedHalfDayLate = true;
+                    }
+                }
+            }
+
+            const misaEval = evaluateMisaDailyAttendance({
+                checkInTime: effectiveIn,
+                checkOutTime: effectiveOut,
+                workStartStr: shiftCode === 'NIGHT_SHIFT' ? (customStartStr || SHIFT_DEFINITIONS.NIGHT_SHIFT.start) : workStartStr,
+                lunchStartStr,
+                lunchEndStr,
+                workEndStr: shiftCode === 'NIGHT_SHIFT' ? (customEndStr || SHIFT_DEFINITIONS.NIGHT_SHIFT.end) : workEndStr,
+                shiftCode,
+                hasMorningPaidHalfLeave: effects.hasMorningPaidHalfLeave,
+                hasAfternoonPaidHalfLeave: effects.hasAfternoonPaidHalfLeave,
+                wasDeductedHalfDayLate,
+                hasApprovedOt,
+                approvedOtHours,
+                existingOtHours: Number(att?.ot_hours) || 0,
+                earlyLeaveMinutesOverride: lateAndEarly.early_leave_minutes,
+                approvedWaiverWindows: effects.waiverWindows
+            });
+
+            const finalStatus = effects.hasFullPaidLeave ? 'P' : misaEval.status;
+            const finalCredit = effects.hasFullPaidLeave ? 1 : misaEval.work_credit;
+            const finalDurStatus = effects.hasFullPaidLeave ? 'APPROVED_PAID_LEAVE' : misaEval.duration_status;
+
+            await txQuery(
+                `INSERT INTO attendance_logs (
+                    employee_id, record_date, status, check_in_time, check_out_time,
+                    late_minutes, early_leave_minutes, work_hours,
+                    morning_worked_minutes, afternoon_worked_minutes, work_credit, duration_status,
+                    ot_hours, linked_request_ids, is_suspicious, is_low_trust
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+                 ON DUPLICATE KEY UPDATE
+                    status = VALUES(status),
+                    check_in_time = VALUES(check_in_time),
+                    check_out_time = VALUES(check_out_time),
+                    late_minutes = VALUES(late_minutes),
+                    early_leave_minutes = VALUES(early_leave_minutes),
+                    work_hours = VALUES(work_hours),
+                    morning_worked_minutes = VALUES(morning_worked_minutes),
+                    afternoon_worked_minutes = VALUES(afternoon_worked_minutes),
+                    work_credit = VALUES(work_credit),
+                    duration_status = VALUES(duration_status),
+                    ot_hours = VALUES(ot_hours),
+                    linked_request_ids = VALUES(linked_request_ids),
+                    is_suspicious = 0,
+                    is_low_trust = 0`,
+                [
+                    employeeId,
+                    cleanIso,
+                    finalStatus,
+                    effectiveIn,
+                    effectiveOut,
+                    effects.hasFullPaidLeave ? 0 : lateAndEarly.late_minutes,
+                    effects.hasFullPaidLeave ? 0 : misaEval.early_leave_minutes,
+                    misaEval.work_hours,
+                    misaEval.morning_worked_minutes,
+                    misaEval.afternoon_worked_minutes,
+                    finalCredit,
+                    finalDurStatus,
+                    misaEval.ot_hours,
+                    linkedIdsStr
+                ]
+            );
+            return {
+                employee_id: employeeId,
+                record_date: cleanIso,
+                status: finalStatus,
+                work_credit: finalCredit,
+                duration_status: finalDurStatus,
+                late_minutes: effects.hasFullPaidLeave ? 0 : lateAndEarly.late_minutes,
+                early_leave_minutes: effects.hasFullPaidLeave ? 0 : misaEval.early_leave_minutes,
+                linked_request_ids: linkedIdsStr
+            };
+        }
+
+        // Trường hợp chỉ có Giờ Vào (chưa có Giờ Ra)
+        if (effectiveIn && !effectiveOut) {
+            if (cleanIso < todayVN && !effects.hasFullPaidLeave) {
+                const settled = settleForgotCheckOut({
+                    checkInTime: effectiveIn,
+                    workStartStr,
+                    lunchStartStr,
+                    lunchEndStr,
+                    workEndStr,
+                    shiftCode,
+                    customStartStr,
+                    customEndStr,
+                    graceMinutes,
+                    approvedWaiverWindows: effects.waiverWindows,
+                    existingLateMinutes: att?.late_minutes,
+                    hasMorningPaidLeave: effects.hasMorningPaidHalfLeave,
+                    hasAfternoonPaidLeave: effects.hasAfternoonPaidHalfLeave,
+                    hasMorningUnpaidLeave: effects.hasApprovedUnpaidHalfMorning,
+                    hasAfternoonUnpaidLeave: effects.hasApprovedUnpaidHalfAfternoon
+                });
+                await txQuery(
+                    `INSERT INTO attendance_logs (
+                        employee_id, record_date, status, check_in_time,
+                        late_minutes, early_leave_minutes, work_hours,
+                        morning_worked_minutes, afternoon_worked_minutes, work_credit, duration_status,
+                        linked_request_ids, is_suspicious, is_low_trust
+                     ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, 0)
+                     ON DUPLICATE KEY UPDATE
+                        status = VALUES(status),
+                        check_in_time = VALUES(check_in_time),
+                        late_minutes = VALUES(late_minutes),
+                        early_leave_minutes = 0,
+                        work_hours = VALUES(work_hours),
+                        morning_worked_minutes = VALUES(morning_worked_minutes),
+                        afternoon_worked_minutes = VALUES(afternoon_worked_minutes),
+                        work_credit = VALUES(work_credit),
+                        duration_status = VALUES(duration_status),
+                        linked_request_ids = VALUES(linked_request_ids),
+                        is_suspicious = 0,
+                        is_low_trust = 0`,
+                    [
+                        employeeId,
+                        cleanIso,
+                        settled.status,
+                        effectiveIn,
+                        settled.late_minutes,
+                        settled.work_hours,
+                        settled.morning_worked_minutes,
+                        settled.afternoon_worked_minutes,
+                        settled.work_credit,
+                        settled.duration_status,
+                        linkedIdsStr
+                    ]
+                );
+                return { ...settled, employee_id: employeeId, record_date: cleanIso, linked_request_ids: linkedIdsStr };
+            }
+
+            if (effects.hasFullPaidLeave) {
+                await txQuery(
+                    `INSERT INTO attendance_logs (employee_id, record_date, status, work_credit, duration_status, late_minutes, early_leave_minutes, linked_request_ids)
+                     VALUES (?, ?, 'P', 1.00, 'APPROVED_PAID_LEAVE', 0, 0, ?)
+                     ON DUPLICATE KEY UPDATE status = 'P', work_credit = 1.00, duration_status = 'APPROVED_PAID_LEAVE', late_minutes = 0, early_leave_minutes = 0, linked_request_ids = VALUES(linked_request_ids)`,
+                    [employeeId, cleanIso, linkedIdsStr]
+                );
+                return { employee_id: employeeId, record_date: cleanIso, status: 'P', work_credit: 1, linked_request_ids: linkedIdsStr };
+            }
+
+            const lateOnly = computeLateAndEarlyMinutes({
+                checkInTime: effectiveIn,
+                checkOutTime: null,
+                morningStartStr: workStartStr,
+                morningEndStr: lunchStartStr,
+                afternoonStartStr: lunchEndStr,
+                afternoonEndStr: workEndStr,
+                shiftCode,
+                customStartStr,
+                customEndStr,
+                graceMinutes,
+                approvedWaiverWindows: effects.waiverWindows,
+                hasMorningPaidLeave: effects.hasMorningPaidHalfLeave,
+                hasAfternoonPaidLeave: effects.hasAfternoonPaidHalfLeave,
+                hasMorningLeave: effects.hasApprovedUnpaidHalfMorning,
+                hasAfternoonLeave: effects.hasApprovedUnpaidHalfAfternoon
+            });
+            await txQuery(
+                `INSERT INTO attendance_logs (
+                    employee_id, record_date, status, check_in_time,
+                    late_minutes, work_credit, duration_status, linked_request_ids, is_suspicious, is_low_trust
+                 ) VALUES (?, ?, 'WORKING', ?, ?, 0.00, 'WORKING_IN_PROGRESS', ?, 0, 0)
+                 ON DUPLICATE KEY UPDATE
+                    status = 'WORKING',
+                    check_in_time = VALUES(check_in_time),
+                    late_minutes = VALUES(late_minutes),
+                    work_credit = 0.00,
+                    duration_status = 'WORKING_IN_PROGRESS',
+                    linked_request_ids = VALUES(linked_request_ids),
+                    is_suspicious = 0,
+                    is_low_trust = 0`,
+                [employeeId, cleanIso, effectiveIn, lateOnly.late_minutes, linkedIdsStr]
+            );
+            return {
+                employee_id: employeeId,
+                record_date: cleanIso,
+                status: 'WORKING',
+                work_credit: 0,
+                duration_status: 'WORKING_IN_PROGRESS',
+                late_minutes: lateOnly.late_minutes,
+                linked_request_ids: linkedIdsStr
+            };
+        }
+
+        // Trường hợp không có giờ vào/ra (chỉ có đơn phép / không lương / OT / chỉ có check-out bổ sung)
+        if (effectiveOut && !effectiveIn) {
+            await txQuery(
+                `INSERT INTO attendance_logs (employee_id, record_date, status, work_credit, check_out_time, linked_request_ids, is_suspicious, is_low_trust)
+                 VALUES (?, ?, '1', 1.00, ?, ?, 0, 0)
+                 ON DUPLICATE KEY UPDATE status = '1', work_credit = 1.00, check_out_time = VALUES(check_out_time), linked_request_ids = VALUES(linked_request_ids), is_suspicious = 0, is_low_trust = 0`,
+                [employeeId, cleanIso, effectiveOut, linkedIdsStr]
+            );
+            return { employee_id: employeeId, record_date: cleanIso, status: '1', work_credit: 1, linked_request_ids: linkedIdsStr };
+        }
+
+        if (effects.hasFullPaidLeave) {
+            await txQuery(
+                `INSERT INTO attendance_logs (employee_id, record_date, status, work_credit, duration_status, late_minutes, early_leave_minutes, linked_request_ids)
+                 VALUES (?, ?, 'P', 1.00, 'APPROVED_PAID_LEAVE', 0, 0, ?)
+                 ON DUPLICATE KEY UPDATE status = 'P', work_credit = 1.00, duration_status = 'APPROVED_PAID_LEAVE', late_minutes = 0, early_leave_minutes = 0, linked_request_ids = VALUES(linked_request_ids)`,
+                [employeeId, cleanIso, linkedIdsStr]
+            );
+            return { employee_id: employeeId, record_date: cleanIso, status: 'P', work_credit: 1, linked_request_ids: linkedIdsStr };
+        }
+        if (effects.hasMorningPaidHalfLeave || effects.hasAfternoonPaidHalfLeave) {
+            const halfDur = effects.hasMorningPaidHalfLeave ? 'MORNING_PAID_LEAVE' : 'AFTERNOON_PAID_LEAVE';
+            await txQuery(
+                `INSERT INTO attendance_logs (employee_id, record_date, status, work_credit, duration_status, late_minutes, early_leave_minutes, linked_request_ids)
+                 VALUES (?, ?, '0.5', 0.50, ?, 0, 0, ?)
+                 ON DUPLICATE KEY UPDATE status = '0.5', work_credit = 0.50, duration_status = VALUES(duration_status), late_minutes = 0, early_leave_minutes = 0, linked_request_ids = VALUES(linked_request_ids)`,
+                [employeeId, cleanIso, halfDur, linkedIdsStr]
+            );
+            return { employee_id: employeeId, record_date: cleanIso, status: '0.5', work_credit: 0.5, duration_status: halfDur, linked_request_ids: linkedIdsStr };
+        }
+        if (effects.hasFullUnpaidLeave) {
+            await txQuery(
+                `INSERT INTO attendance_logs (employee_id, record_date, status, work_credit, duration_status, late_minutes, early_leave_minutes, linked_request_ids)
+                 VALUES (?, ?, 'KP', 0.00, 'APPROVED_UNPAID_LEAVE', 0, 0, ?)
+                 ON DUPLICATE KEY UPDATE status = 'KP', work_credit = 0.00, duration_status = 'APPROVED_UNPAID_LEAVE', late_minutes = 0, early_leave_minutes = 0, linked_request_ids = VALUES(linked_request_ids)`,
+                [employeeId, cleanIso, linkedIdsStr]
+            );
+            return { employee_id: employeeId, record_date: cleanIso, status: 'KP', work_credit: 0, linked_request_ids: linkedIdsStr };
+        }
+        if (effects.hasApprovedUnpaidHalfMorning || effects.hasApprovedUnpaidHalfAfternoon) {
+            if (cleanIso < todayVN) {
+                await txQuery(
+                    `INSERT INTO attendance_logs (employee_id, record_date, status, work_credit, duration_status, linked_request_ids)
+                     VALUES (?, ?, 'KP', 0.00, 'APPROVED_UNPAID_HALF', ?)
+                     ON DUPLICATE KEY UPDATE status = 'KP', work_credit = 0.00, duration_status = 'APPROVED_UNPAID_HALF', linked_request_ids = VALUES(linked_request_ids)`,
+                    [employeeId, cleanIso, linkedIdsStr]
+                );
+                return { employee_id: employeeId, record_date: cleanIso, status: 'KP', work_credit: 0, linked_request_ids: linkedIdsStr };
+            }
+            if (att) {
+                await txQuery('UPDATE attendance_logs SET linked_request_ids = ? WHERE employee_id = ? AND record_date = ?', [linkedIdsStr, employeeId, cleanIso]);
+            }
+            return { employee_id: employeeId, record_date: cleanIso, linked_request_ids: linkedIdsStr };
+        }
+        if (hasApprovedOt) {
+            const nextStatus = att && ['1', '1/OT'].includes(String(att.status || '').toUpperCase()) ? '1/OT' : 'OT';
+            const nextOt = Math.max(Number(att?.ot_hours) || 0, approvedOtHours);
+            await txQuery(
+                `INSERT INTO attendance_logs (employee_id, record_date, status, ot_hours, linked_request_ids)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE status = VALUES(status), ot_hours = GREATEST(COALESCE(ot_hours, 0), VALUES(ot_hours)), linked_request_ids = VALUES(linked_request_ids)`,
+                [employeeId, cleanIso, nextStatus, nextOt, linkedIdsStr]
+            );
+            return { employee_id: employeeId, record_date: cleanIso, status: nextStatus, ot_hours: nextOt, linked_request_ids: linkedIdsStr };
+        }
+        if (att && linkedIdsStr) {
+            await txQuery(
+                'UPDATE attendance_logs SET linked_request_ids = ? WHERE employee_id = ? AND record_date = ?',
+                [linkedIdsStr, employeeId, cleanIso]
+            );
+        }
+        return att ? { ...att, linked_request_ids: linkedIdsStr } : null;
+    }
+
     async getAttendanceMatrix(month, year, pagination = {}) {
         const limit = Math.min(200, Math.max(1, parseInt(pagination.limit, 10) || 200));
         const page = Math.max(1, parseInt(pagination.page, 10) || 1);
         const offset = (page - 1) * limit;
         const todayStr = pagination?.todayOverride || getVietnamDateString(new Date());
+        const m = parseInt(month, 10) || Number(todayStr.split('-')[1]);
+        const y = parseInt(year, 10) || Number(todayStr.split('-')[0]);
 
-        await this.ensureAccountantAutoAttendanceForPeriod(month, year, {
+        await this.ensureAccountantAutoAttendanceForPeriod(m, y, {
+            todayOverride: todayStr
+        }).catch(() => null);
+        await this.ensurePastUnclosedCheckinsSettled(m, y, {
             todayOverride: todayStr
         }).catch(() => null);
 
         const emps = await query(
-            "SELECT ma_nv, ho_ten, avatar_url, COALESCE(NULLIF(department, ''), 'Khối Công trình') as department FROM employees WHERE (role IS NULL OR role != 'admin') ORDER BY ma_nv ASC LIMIT ? OFFSET ?",
+            `SELECT ma_nv, ho_ten, avatar_url, luong_cb, ngay_chinh_thuc, chuc_danh, status, has_insurance,
+                    COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time,
+                    phu_cap_an_trua, phu_cap_xang_xe, phu_cap_nha_o, thuong_htcv, phu_cap_trach_nhiem, phu_cap_tiep_khach, custom_allowances,
+                    COALESCE(NULLIF(department, ''), 'Khối Công trình') as department
+             FROM employees
+             WHERE (role IS NULL OR role != 'admin')
+             ORDER BY ma_nv ASC LIMIT ? OFFSET ?`,
             [limit, offset]
         );
         if (!emps || emps.length === 0) return [];
 
-        const [logs, holidays] = await Promise.all([
+        const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
+        const empIds = emps.map((e) => e.ma_nv);
+        const empPh = empIds.map(() => '?').join(',');
+
+        const [csRows, logs, holidays, otRegs, approvedReqs] = await Promise.all([
+            query('SELECT * FROM company_settings LIMIT 1').catch(() => []),
             query(
                 `SELECT employee_id, DAY(record_date) as day,
                         DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
+                        DATE_FORMAT(record_date, '%Y-%m-%d') as record_date_iso,
                         status, ot_hours, check_in_time, check_out_time,
-                        late_minutes, early_leave_minutes, work_credit, duration_status,
+                        late_minutes, early_leave_minutes, work_hours, work_credit, duration_status,
                         COALESCE(morning_worked_minutes, 0) as morning_worked_minutes,
                         COALESCE(afternoon_worked_minutes, 0) as afternoon_worked_minutes,
+                        COALESCE(shift_type, 'FULL_DAY') as shift_type, linked_request_ids,
                         work_location_type, field_note, location_name, check_in_method,
                         check_in_device_id, check_in_device_name, check_in_device_warning,
                         check_out_device_id, check_out_device_name, check_out_device_warning,
-                        device_warning_note, proxy_by
+                        device_warning_note, proxy_by, DAYOFWEEK(record_date) as dow
                  FROM attendance_logs
-                 WHERE MONTH(record_date)=? AND YEAR(record_date)=?`,
-                [month, year]
+                 WHERE employee_id IN (${empPh}) AND record_date >= ? AND record_date < ?
+                 ORDER BY record_date ASC`,
+                [...empIds, startDateStr, endDateStr]
             ),
             query(
                 "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays ORDER BY start_date ASC"
+            ).catch(() => []),
+            query(
+                `SELECT employee_id, work_date, expected_hours, status
+                 FROM ot_registrations
+                 WHERE employee_id IN (${empPh}) AND work_date >= ? AND work_date < ? AND status = 'approved'`,
+                [...empIds, startDateStr, endDateStr]
+            ).catch(() => []),
+            query(
+                `SELECT id, employee_id, request_type, reason, status,
+                        correction_mode, check_in_time, check_out_time,
+                        shift_scope, estimated_units, estimated_hours, approved_by,
+                        DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                        DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                        DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
+                 FROM requests
+                 WHERE employee_id IN (${empPh})
+                   AND status = 'approved'
+                   AND (
+                       (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+                       OR (request_date >= ? AND request_date <= ?)
+                   )
+                 ORDER BY request_date ASC, id ASC`,
+                [...empIds, `${monthEndInclusive} 23:59:59`, `${startDateStr} 00:00:00`, startDateStr, monthEndInclusive]
             ).catch(() => [])
         ]);
+
+        const companySettings = { ...((csRows && csRows[0]) ? csRows[0] : {}), today_vn_override: todayStr };
         const safeLogs = logs || [];
-        const holidayMap = buildHolidayDateMap(holidays || [], month, year);
-        const daysInMonth = getDaysInMonth(month, year);
+        const safeHolidays = holidays || [];
+        const safeOtRegs = otRegs || [];
+        const safeApprovedReqs = approvedReqs || [];
+        const holidayMap = buildHolidayDateMap(safeHolidays, m, y);
+        const daysInMonth = getDaysInMonth(m, y);
 
         return emps.map(emp => {
+            const empLogs = safeLogs.filter(l => l.employee_id === emp.ma_nv);
+            const empOtRegs = safeOtRegs.filter(r => r.employee_id === emp.ma_nv);
+            const empReqs = safeApprovedReqs.filter(r => r.employee_id === emp.ma_nv);
+            const calc = calculateEmployeeSalary({
+                luong_cb: emp.luong_cb,
+                month: m,
+                year: y,
+                ngay_chinh_thuc: emp.ngay_chinh_thuc,
+                status: emp.status,
+                chuc_danh: emp.chuc_danh,
+                shift_type: emp.shift_type,
+                custom_start_time: emp.custom_start_time,
+                custom_end_time: emp.custom_end_time,
+                logs: empLogs,
+                holidays: safeHolidays,
+                allowances: {
+                    an_trua: emp.phu_cap_an_trua,
+                    xang_xe: emp.phu_cap_xang_xe,
+                    nha_o: emp.phu_cap_nha_o,
+                    thuong_htcv: emp.thuong_htcv,
+                    trach_nhiem: emp.phu_cap_trach_nhiem,
+                    tiep_khach: emp.phu_cap_tiep_khach
+                },
+                custom_allowances: parseEmployeeCustomAllowances(emp),
+                has_insurance: emp.has_insurance,
+                otRegistrations: empOtRegs,
+                approvedRequests: empReqs,
+                companySettings
+            });
+            const calcByIso = new Map((calc.daily_breakdown || []).map((d) => [d.record_date_iso, d]));
+
             const days = Array(daysInMonth).fill('');
             const dayDetails = Array(daysInMonth).fill(null);
-            safeLogs
-                .filter(l => l.employee_id === emp.ma_nv)
-                .forEach(log => {
-                    if (log.day > 0 && log.day <= daysInMonth) {
-                        const rawSt = String(log.status || '').trim().toUpperCase();
-                        const rawDur = String(log.duration_status || '').trim().toUpperCase();
-                        const isAdminAdj = rawDur.startsWith('ADMIN_ADJUSTED') || Boolean(log.proxy_by);
-                        // V65: Không hiển thị Nghỉ không lương cho ngày hôm nay (>= todayStr) nếu chưa kết thúc ngày và không phải Admin chỉnh tay
-                        if (
-                            log.record_date >= todayStr &&
-                            ['0', 'KL', 'KP', 'V', 'ABSENT'].includes(rawSt) &&
-                            !isAdminAdj &&
-                            !log.check_in_time
-                        ) {
-                            return;
-                        }
-                        const modes = parseAttendanceModes(log);
-                        days[log.day - 1] = log.status;
-                        dayDetails[log.day - 1] = {
-                            status: log.status,
-                            check_in_time: log.check_in_time || null,
-                            check_out_time: log.check_out_time || null,
-                            late_minutes: Number(log.late_minutes) || 0,
-                            early_leave_minutes: Number(log.early_leave_minutes) || 0,
-                            ot_hours: Number(log.ot_hours) || 0,
-                            duration_status: log.duration_status || null,
-                            work_credit: log.work_credit !== undefined && log.work_credit !== null ? Number(log.work_credit) : null,
-                            work_location_type: modes.is_field_work ? 'FIELD_WORK' : (log.work_location_type || 'OFFICE'),
-                            check_in_mode: modes.check_in_mode,
-                            check_out_mode: modes.check_out_mode,
-                            work_mode: modes.work_mode,
-                            is_field_work: modes.is_field_work,
-                            is_auto_accountant: rawDur === 'AUTO_ACCOUNTANT',
-                            field_note: log.field_note || null,
-                            location_name: log.location_name || null,
-                            check_in_device_id: log.check_in_device_id || null,
-                            check_in_device_name: log.check_in_device_name || null,
-                            check_in_device_warning: log.check_in_device_warning || null,
-                            check_out_device_id: log.check_out_device_id || null,
-                            check_out_device_name: log.check_out_device_name || null,
-                            check_out_device_warning: log.check_out_device_warning || null,
-                            device_warning_note: log.device_warning_note || null,
-                            has_device_warning: Boolean(
-                                (log.check_in_device_warning && log.check_in_device_warning !== 'NONE') ||
-                                (log.check_out_device_warning && log.check_out_device_warning !== 'NONE')
-                            ),
-                            attendance_note: buildDailyAttendanceNote(log)
-                        };
+            empLogs.forEach(log => {
+                if (log.day > 0 && log.day <= daysInMonth) {
+                    const rawSt = String(log.status || '').trim().toUpperCase();
+                    const rawDur = String(log.duration_status || '').trim().toUpperCase();
+                    const isAdminAdj = rawDur.startsWith('ADMIN_ADJUSTED') || Boolean(log.proxy_by);
+                    // V65: Không hiển thị Nghỉ không lương cho ngày hôm nay (>= todayStr) nếu chưa kết thúc ngày và không phải Admin chỉnh tay
+                    if (
+                        log.record_date >= todayStr &&
+                        ['0', 'KL', 'KP', 'V', 'ABSENT'].includes(rawSt) &&
+                        !isAdminAdj &&
+                        !log.check_in_time
+                    ) {
+                        return;
                     }
-                });
-            // Tự động áp dụng mã 'L' cho các ngày nghỉ lễ chuẩn nếu nhân viên chưa có log (hoặc giữ OT nếu có)
+                    const modes = parseAttendanceModes(log);
+                    const c = calcByIso.get(log.record_date);
+                    const finalStatus = c ? c.status : log.status;
+                    days[log.day - 1] = finalStatus;
+                    dayDetails[log.day - 1] = {
+                        status: finalStatus,
+                        check_in_time: log.check_in_time || null,
+                        check_out_time: log.check_out_time || null,
+                        late_minutes: c ? c.late_minutes : (Number(log.late_minutes) || 0),
+                        early_minutes: c ? c.early_minutes : (Number(log.early_leave_minutes) || 0),
+                        early_leave_minutes: c ? c.early_leave_minutes : (Number(log.early_leave_minutes) || 0),
+                        ot_hours: Number(log.ot_hours) || 0,
+                        duration_status: c ? c.duration_status : (log.duration_status || null),
+                        shift_label: c ? c.shift_label : null,
+                        standard_day_wage: c ? c.standard_day_wage : calc.unitDailyWage,
+                        attendance_units: c ? c.attendance_units : 0,
+                        paid_leave_units: c ? c.paid_leave_units : 0,
+                        earned_units: c ? c.earned_units : (log.work_credit !== null ? Number(log.work_credit) : 0),
+                        work_credit: c ? c.work_credit : (log.work_credit !== undefined && log.work_credit !== null ? Number(log.work_credit) : null),
+                        gross_day_wage: c ? c.gross_day_wage : 0,
+                        half_day_deduction: c ? c.half_day_deduction : 0,
+                        late_penalty_amount: c ? c.late_penalty_amount : 0,
+                        early_penalty_amount: c ? c.early_penalty_amount : 0,
+                        net_day_income: c ? c.net_day_income : 0,
+                        daily_earned_amount: c ? c.daily_earned_amount : 0,
+                        linked_requests: c ? c.linked_requests : [],
+                        work_location_type: modes.is_field_work ? 'FIELD_WORK' : (log.work_location_type || 'OFFICE'),
+                        check_in_mode: modes.check_in_mode,
+                        check_out_mode: modes.check_out_mode,
+                        work_mode: modes.work_mode,
+                        is_field_work: modes.is_field_work,
+                        is_auto_accountant: rawDur === 'AUTO_ACCOUNTANT',
+                        field_note: log.field_note || null,
+                        location_name: log.location_name || null,
+                        check_in_device_id: log.check_in_device_id || null,
+                        check_in_device_name: log.check_in_device_name || null,
+                        check_in_device_warning: log.check_in_device_warning || null,
+                        check_out_device_id: log.check_out_device_id || null,
+                        check_out_device_name: log.check_out_device_name || null,
+                        check_out_device_warning: log.check_out_device_warning || null,
+                        device_warning_note: log.device_warning_note || null,
+                        has_device_warning: Boolean(
+                            (log.check_in_device_warning && log.check_in_device_warning !== 'NONE') ||
+                            (log.check_out_device_warning && log.check_out_device_warning !== 'NONE')
+                        ),
+                        attendance_note: c ? c.attendance_note : buildDailyAttendanceNote(log, companySettings)
+                    };
+                }
+            });
+
+            // Áp dụng các ngày lễ / đơn đã duyệt chưa có log trong attendance_logs
             for (let d = 1; d <= daysInMonth; d++) {
                 if (days[d - 1]) continue;
-                const iso = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                const c = calcByIso.get(iso);
                 const hol = holidayMap[iso];
-                if (hol) {
+                if (c && (c.is_auto_holiday || (c.linked_requests && c.linked_requests.length > 0))) {
+                    days[d - 1] = c.status;
+                    dayDetails[d - 1] = {
+                        status: c.status,
+                        check_in_time: null,
+                        check_out_time: null,
+                        late_minutes: 0,
+                        early_minutes: 0,
+                        early_leave_minutes: 0,
+                        ot_hours: Number(c.ot_hours) || 0,
+                        duration_status: c.duration_status || (hol ? 'AUTO_HOLIDAY' : null),
+                        shift_label: c.shift_label,
+                        standard_day_wage: c.standard_day_wage,
+                        attendance_units: c.attendance_units,
+                        paid_leave_units: c.paid_leave_units,
+                        earned_units: c.earned_units,
+                        work_credit: c.work_credit,
+                        gross_day_wage: c.gross_day_wage,
+                        half_day_deduction: c.half_day_deduction,
+                        late_penalty_amount: c.late_penalty_amount,
+                        early_penalty_amount: c.early_penalty_amount,
+                        net_day_income: c.net_day_income,
+                        daily_earned_amount: c.daily_earned_amount,
+                        linked_requests: c.linked_requests || [],
+                        is_holiday: Boolean(hol),
+                        holiday_name: hol ? hol.holiday_name : null,
+                        attendance_note: c.attendance_note
+                    };
+                } else if (hol) {
                     days[d - 1] = 'L';
                     dayDetails[d - 1] = {
                         status: 'L',
                         check_in_time: null,
                         check_out_time: null,
                         late_minutes: 0,
+                        early_minutes: 0,
                         early_leave_minutes: 0,
                         ot_hours: 0,
                         duration_status: 'AUTO_HOLIDAY',
+                        shift_label: 'Nghỉ lễ',
                         work_credit: 1,
+                        earned_units: 1,
                         is_holiday: true,
                         holiday_name: hol.holiday_name,
                         attendance_note: `Nghỉ lễ hưởng nguyên lương (${hol.holiday_name})`
@@ -400,6 +1244,9 @@ class AttendanceService {
                 ho_ten: emp.ho_ten,
                 avatar_url: emp.avatar_url || null,
                 department: emp.department || 'Khối Công trình',
+                total_work_days: calc.totalWorkDays,
+                late_penalty_amount: calc.latePenaltyAmount,
+                early_penalty_amount: calc.earlyPenaltyAmount,
                 days: days,
                 dayDetails
             };
@@ -408,45 +1255,19 @@ class AttendanceService {
 
     async getMyAttendance(ma_nv, month, year, nowOverride = null) {
         const refDate = nowOverride instanceof Date ? nowOverride : new Date();
-        const { getVietnamDateString } = require('../utils/timeHelper');
         const todayStr = getVietnamDateString(refDate);
         const [todayY, todayM] = todayStr.split('-').map(Number);
         const m = parseInt(month, 10) || todayM;
         const y = parseInt(year, 10) || todayY;
 
         const empShiftRows = await query(
-            "SELECT role, COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time FROM employees WHERE ma_nv = ? LIMIT 1",
+            `SELECT role, luong_cb, ngay_chinh_thuc, chuc_danh, status, has_insurance,
+                    COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time,
+                    phu_cap_an_trua, phu_cap_xang_xe, phu_cap_nha_o, thuong_htcv, phu_cap_trach_nhiem, phu_cap_tiep_khach, custom_allowances
+             FROM employees WHERE ma_nv = ? LIMIT 1`,
             [ma_nv]
         ).catch(() => []);
         const empRow = (empShiftRows && empShiftRows[0]) ? empShiftRows[0] : {};
-        let accountantManualCheckin = null;
-        if (empRow.role === 'accountant') {
-            const perms = await getAccountantPermissions().catch(() => ({}));
-            accountantManualCheckin = Boolean(perms?.accountant_manual_checkin);
-            if (!accountantManualCheckin) {
-                await this.ensureAccountantAutoAttendanceForPeriod(m, y, {
-                    ma_nv,
-                    todayOverride: todayStr
-                }).catch(() => null);
-            }
-        }
-
-        const logs = await query(
-            `SELECT DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
-                    DATE_FORMAT(record_date, '%Y-%m-%d') as work_date,
-                    status, ot_hours, check_in_time, check_out_time, late_minutes, early_leave_minutes, work_hours,
-                    COALESCE(morning_worked_minutes, 0) as morning_worked_minutes,
-                    COALESCE(afternoon_worked_minutes, 0) as afternoon_worked_minutes,
-                    work_credit, duration_status,
-                    is_suspicious, suspicious_reason, location_name, field_note, work_location_type, check_in_method,
-                    check_in_device_id, check_in_device_name, check_in_device_warning,
-                    check_out_device_id, check_out_device_name, check_out_device_warning, device_warning_note,
-                    COALESCE(shift_type, 'FULL_DAY') as shift_type, proxy_by, proxy_note
-             FROM attendance_logs
-             WHERE employee_id = ? AND MONTH(record_date) = ? AND YEAR(record_date) = ?
-             ORDER BY record_date ASC`,
-            [ma_nv, m, y]
-        );
         if (empRow.role === 'admin') {
             return {
                 logs: [],
@@ -467,39 +1288,109 @@ class AttendanceService {
                 }
             };
         }
+
+        let accountantManualCheckin = null;
+        if (empRow.role === 'accountant') {
+            const perms = await getAccountantPermissions().catch(() => ({}));
+            accountantManualCheckin = Boolean(perms?.accountant_manual_checkin);
+            if (!accountantManualCheckin) {
+                await this.ensureAccountantAutoAttendanceForPeriod(m, y, {
+                    ma_nv,
+                    todayOverride: todayStr
+                }).catch(() => null);
+            }
+        }
+        await this.ensurePastUnclosedCheckinsSettled(m, y, {
+            todayOverride: todayStr,
+            employeeId: ma_nv
+        }).catch(() => null);
+
+        const { startDateStr, endDateStr } = getMonthDateBounds(m, y);
+        const [csRows, logs, holidays, otRegs, todayLogRows] = await Promise.all([
+            query('SELECT * FROM company_settings LIMIT 1').catch(() => []),
+            query(
+                `SELECT DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
+                        DATE_FORMAT(record_date, '%Y-%m-%d') as record_date_iso,
+                        DATE_FORMAT(record_date, '%Y-%m-%d') as work_date,
+                        status, ot_hours, check_in_time, check_out_time, late_minutes, early_leave_minutes, work_hours,
+                        COALESCE(morning_worked_minutes, 0) as morning_worked_minutes,
+                        COALESCE(afternoon_worked_minutes, 0) as afternoon_worked_minutes,
+                        work_credit, duration_status, linked_request_ids,
+                        is_suspicious, suspicious_reason, location_name, field_note, work_location_type, check_in_method,
+                        check_in_device_id, check_in_device_name, check_in_device_warning,
+                        check_out_device_id, check_out_device_name, check_out_device_warning, device_warning_note,
+                        COALESCE(shift_type, 'FULL_DAY') as shift_type, proxy_by, proxy_note,
+                        DAYOFWEEK(record_date) as dow
+                 FROM attendance_logs
+                 WHERE employee_id = ? AND record_date >= ? AND record_date < ?
+                 ORDER BY record_date ASC`,
+                [ma_nv, startDateStr, endDateStr]
+            ),
+            query(
+                "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays ORDER BY start_date ASC"
+            ).catch(() => []),
+            query(
+                'SELECT employee_id, work_date, expected_hours, status FROM ot_registrations WHERE employee_id = ? AND work_date >= ? AND work_date < ? AND status = ?',
+                [ma_nv, startDateStr, endDateStr, 'approved']
+            ).catch(() => []),
+            query(
+                `SELECT id, employee_id,
+                        DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
+                        DATE_FORMAT(record_date, '%Y-%m-%d') as work_date,
+                        check_in_time, check_out_time, status, ot_hours,
+                        late_minutes, early_leave_minutes, work_hours,
+                        COALESCE(morning_worked_minutes, 0) as morning_worked_minutes,
+                        COALESCE(afternoon_worked_minutes, 0) as afternoon_worked_minutes,
+                        work_credit, duration_status, linked_request_ids,
+                        is_suspicious, suspicious_reason, location_name, field_note, work_location_type, check_in_method,
+                        check_in_device_id, check_in_device_name, check_in_device_warning,
+                        check_out_device_id, check_out_device_name, check_out_device_warning, device_warning_note,
+                        COALESCE(shift_type, 'FULL_DAY') as shift_type, proxy_by, proxy_note
+                 FROM attendance_logs
+                 WHERE employee_id = ? AND record_date = ?
+                 LIMIT 1`,
+                [ma_nv, todayStr]
+            )
+        ]);
+
+        const cs = (csRows && csRows[0]) ? csRows[0] : {};
         const empShiftCode = (empRow.shift_type && SHIFT_DEFINITIONS[empRow.shift_type])
             ? empRow.shift_type
             : 'FULL_DAY';
         const shiftInfo = SHIFT_DEFINITIONS[empShiftCode];
-
-        const csRows = await query(
-            'SELECT work_start, work_end, lunch_start, lunch_end, standard_work_days, grace_period_minutes, late_policy_type, free_late_occurrences FROM company_settings LIMIT 1'
-        ).catch(() => []);
-        const cs = (csRows && csRows[0]) ? csRows[0] : {};
         const schedule = resolveEmployeeWorkSchedule({ emp: empRow, cs, activeShiftCode: empShiftCode });
 
-        // Truy vấn trực tiếp bản ghi chấm công hôm nay theo GMT+7 để đồng bộ 100% sau Đăng xuất / Đăng nhập lại
-        const todayLogRows = await query(
-            `SELECT id, employee_id,
-                    DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
-                    DATE_FORMAT(record_date, '%Y-%m-%d') as work_date,
-                    check_in_time, check_out_time, status, ot_hours,
-                    late_minutes, early_leave_minutes, work_hours,
-                    COALESCE(morning_worked_minutes, 0) as morning_worked_minutes,
-                    COALESCE(afternoon_worked_minutes, 0) as afternoon_worked_minutes,
-                    work_credit, duration_status,
-                    is_suspicious, suspicious_reason, location_name, field_note, work_location_type, check_in_method,
-                    check_in_device_id, check_in_device_name, check_in_device_warning,
-                    check_out_device_id, check_out_device_name, check_out_device_warning, device_warning_note,
-                    COALESCE(shift_type, 'FULL_DAY') as shift_type, proxy_by, proxy_note
-             FROM attendance_logs
-             WHERE employee_id = ? AND record_date = ?
-             LIMIT 1`,
-            [ma_nv, todayStr]
-        );
-        const holidays = await query(
-            "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays ORDER BY start_date ASC"
-        ).catch(() => []);
+        const effectsMap = await getApprovedRequestEffectsForEmployeeMonth(ma_nv, m, y, query, cs);
+        const approvedRequests = effectsMap.rawRequests || [];
+
+        const calc = calculateEmployeeSalary({
+            luong_cb: empRow.luong_cb,
+            month: m,
+            year: y,
+            ngay_chinh_thuc: empRow.ngay_chinh_thuc,
+            status: empRow.status,
+            chuc_danh: empRow.chuc_danh,
+            shift_type: empShiftCode,
+            custom_start_time: empRow.custom_start_time,
+            custom_end_time: empRow.custom_end_time,
+            logs: logs || [],
+            holidays: holidays || [],
+            allowances: {
+                an_trua: empRow.phu_cap_an_trua,
+                xang_xe: empRow.phu_cap_xang_xe,
+                nha_o: empRow.phu_cap_nha_o,
+                thuong_htcv: empRow.thuong_htcv,
+                trach_nhiem: empRow.phu_cap_trach_nhiem,
+                tiep_khach: empRow.phu_cap_tiep_khach
+            },
+            custom_allowances: parseEmployeeCustomAllowances(empRow),
+            has_insurance: empRow.has_insurance,
+            otRegistrations: otRegs || [],
+            approvedRequests,
+            companySettings: { ...cs, today_vn_override: todayStr }
+        });
+        const calcByIso = new Map((calc.daily_breakdown || []).map((d) => [d.record_date_iso, d]));
+
         const holidayMap = buildHolidayDateMap(holidays || [], m, y);
         const todayRaw = todayLogRows && todayLogRows.length > 0 ? todayLogRows[0] : null;
         const today_effective_status = computeTodayEffectiveStatus({
@@ -524,8 +1415,32 @@ class AttendanceService {
             const iso = String(l.record_date || '').slice(0, 10);
             const matchedHol = holidayMap[iso] || findHolidayForDate(holidays || [], iso);
             const modes = parseAttendanceModes(l);
+            const c = calcByIso.get(iso);
+            const noteText = c
+                ? c.attendance_note
+                : (matchedHol && String(l.status || '').toUpperCase() === 'L'
+                    ? `Nghỉ lễ hưởng nguyên lương (${matchedHol.holiday_name})`
+                    : buildDailyAttendanceNote(l, { ...cs, today_vn_override: todayStr }));
             return {
                 ...l,
+                status: c ? c.status : l.status,
+                duration_status: c ? c.duration_status : l.duration_status,
+                shift_label: c ? c.shift_label : null,
+                standard_day_wage: c ? c.standard_day_wage : calc.unitDailyWage,
+                attendance_units: c ? c.attendance_units : 0,
+                paid_leave_units: c ? c.paid_leave_units : 0,
+                earned_units: c ? c.earned_units : (l.work_credit !== null ? Number(l.work_credit) : 0),
+                work_credit: c ? c.work_credit : (l.work_credit !== undefined && l.work_credit !== null ? Number(l.work_credit) : 0),
+                gross_day_wage: c ? c.gross_day_wage : 0,
+                half_day_deduction: c ? c.half_day_deduction : 0,
+                late_minutes: c ? c.late_minutes : (Number(l.late_minutes) || 0),
+                early_minutes: c ? c.early_minutes : (Number(l.early_leave_minutes) || 0),
+                early_leave_minutes: c ? c.early_leave_minutes : (Number(l.early_leave_minutes) || 0),
+                late_penalty_amount: c ? c.late_penalty_amount : 0,
+                early_penalty_amount: c ? c.early_penalty_amount : 0,
+                net_day_income: c ? c.net_day_income : 0,
+                daily_earned_amount: c ? c.daily_earned_amount : 0,
+                linked_requests: c ? c.linked_requests : [],
                 work_location_type: modes.is_field_work ? 'FIELD_WORK' : (l.work_location_type || 'OFFICE'),
                 check_in_mode: modes.check_in_mode,
                 check_out_mode: modes.check_out_mode,
@@ -533,43 +1448,86 @@ class AttendanceService {
                 is_field_work: modes.is_field_work,
                 holiday_name: matchedHol ? matchedHol.holiday_name : null,
                 date_label: formatViDateWithWeekday(l.record_date),
-                attendance_note: matchedHol && String(l.status || '').toUpperCase() === 'L'
-                    ? `Nghỉ lễ hưởng nguyên lương (${matchedHol.holiday_name})`
-                    : buildDailyAttendanceNote(l, cs)
+                attendance_note: noteText,
+                note: noteText
             };
         });
+
         const totalDaysInM = getDaysInMonth(m, y);
-        const autoHolidayLogs = [];
         for (let d = 1; d <= totalDaysInM; d++) {
             const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
             if (existingDates.has(iso)) continue;
+            const c = calcByIso.get(iso);
             const hol = holidayMap[iso];
-            if (!hol) continue;
-            const autoHolEntry = {
-                record_date: iso,
-                work_date: iso,
-                status: 'L',
-                ot_hours: 0,
-                check_in_time: null,
-                check_out_time: null,
-                late_minutes: 0,
-                early_leave_minutes: 0,
-                work_credit: 1,
-                duration_status: 'AUTO_HOLIDAY',
-                is_auto_holiday: true,
-                holiday_name: hol.holiday_name,
-                date_label: formatViDateWithWeekday(iso),
-                attendance_note: `Nghỉ lễ hưởng nguyên lương (${hol.holiday_name})`
-            };
-            enrichedLogs.push(autoHolEntry);
-            autoHolidayLogs.push(autoHolEntry);
+            if (c && (c.is_auto_holiday || (c.linked_requests && c.linked_requests.length > 0))) {
+                enrichedLogs.push({
+                    record_date: iso,
+                    record_date_iso: iso,
+                    work_date: iso,
+                    status: c.status,
+                    ot_hours: Number(c.ot_hours) || 0,
+                    check_in_time: null,
+                    check_out_time: null,
+                    late_minutes: 0,
+                    early_minutes: 0,
+                    early_leave_minutes: 0,
+                    duration_status: c.duration_status || (hol ? 'AUTO_HOLIDAY' : null),
+                    shift_label: c.shift_label,
+                    standard_day_wage: c.standard_day_wage,
+                    attendance_units: c.attendance_units,
+                    paid_leave_units: c.paid_leave_units,
+                    earned_units: c.earned_units,
+                    work_credit: c.work_credit,
+                    gross_day_wage: c.gross_day_wage,
+                    half_day_deduction: c.half_day_deduction,
+                    late_penalty_amount: c.late_penalty_amount,
+                    early_penalty_amount: c.early_penalty_amount,
+                    net_day_income: c.net_day_income,
+                    daily_earned_amount: c.daily_earned_amount,
+                    linked_requests: c.linked_requests || [],
+                    is_auto_holiday: Boolean(c.is_auto_holiday),
+                    holiday_name: hol ? hol.holiday_name : null,
+                    date_label: formatViDateWithWeekday(iso),
+                    attendance_note: c.attendance_note,
+                    note: c.attendance_note
+                });
+            } else if (hol) {
+                const holNote = `Nghỉ lễ hưởng nguyên lương (${hol.holiday_name})`;
+                enrichedLogs.push({
+                    record_date: iso,
+                    record_date_iso: iso,
+                    work_date: iso,
+                    status: 'L',
+                    ot_hours: 0,
+                    check_in_time: null,
+                    check_out_time: null,
+                    late_minutes: 0,
+                    early_minutes: 0,
+                    early_leave_minutes: 0,
+                    work_credit: 1,
+                    earned_units: 1,
+                    shift_label: 'Nghỉ lễ',
+                    duration_status: 'AUTO_HOLIDAY',
+                    is_auto_holiday: true,
+                    holiday_name: hol.holiday_name,
+                    date_label: formatViDateWithWeekday(iso),
+                    attendance_note: holNote,
+                    note: holNote
+                });
+            }
         }
         enrichedLogs.sort((a, b) => String(a.record_date || '').localeCompare(String(b.record_date || '')));
 
         const todayRawModes = todayRaw ? parseAttendanceModes(todayRaw) : null;
+        const todayCalcRow = todayRaw ? calcByIso.get(todayStr) : null;
         const today_record = todayRaw && (todayRaw.check_in_time || String(todayRaw.duration_status || '').toUpperCase().startsWith('ADMIN_ADJUSTED') || !['0', 'KL', 'KP', 'V', 'ABSENT'].includes(String(todayRaw.status || '').toUpperCase()))
             ? {
                   ...todayRaw,
+                  status: todayCalcRow ? todayCalcRow.status : todayRaw.status,
+                  work_credit: todayCalcRow ? todayCalcRow.work_credit : (todayRaw.work_credit !== null ? Number(todayRaw.work_credit) : 0),
+                  duration_status: todayCalcRow ? todayCalcRow.duration_status : todayRaw.duration_status,
+                  shift_label: todayCalcRow ? todayCalcRow.shift_label : null,
+                  linked_requests: todayCalcRow ? todayCalcRow.linked_requests : [],
                   work_location_type: todayRawModes.is_field_work ? 'FIELD_WORK' : (todayRaw.work_location_type || 'OFFICE'),
                   check_in_mode: todayRawModes.check_in_mode,
                   check_out_mode: todayRawModes.check_out_mode,
@@ -577,7 +1535,7 @@ class AttendanceService {
                   is_field_work: todayRawModes.is_field_work,
                   matched_location_name: todayRaw.location_name || (todayRawModes.is_field_work ? 'Đi công trình (GPS)' : 'Văn phòng SEDINCO'),
                   date_label: formatViDateWithWeekday(todayRaw.record_date),
-                  attendance_note: buildDailyAttendanceNote(todayRaw, cs)
+                  attendance_note: buildDailyAttendanceNote(todayRaw, { ...cs, today_vn_override: todayStr })
               }
             : null;
 
@@ -588,7 +1546,7 @@ class AttendanceService {
                     DATE_FORMAT(record_date, '%Y-%m-%d') as work_date,
                     DATE_FORMAT(record_date, '%Y-%m-%d') as iso_date,
                     DATE_FORMAT(record_date, '%d/%m') as short_date,
-                    check_in_time, status
+                    check_in_time, status, duration_status, work_credit
              FROM attendance_logs
              WHERE employee_id = ?
                AND record_date < ?
@@ -606,45 +1564,21 @@ class AttendanceService {
             ? {
                   iso_date: unclosedPreviousRecord.iso_date,
                   short_date: unclosedPreviousRecord.short_date,
-                  check_in_time: unclosedPreviousRecord.check_in_time
+                  check_in_time: unclosedPreviousRecord.check_in_time,
+                  duration_status: unclosedPreviousRecord.duration_status || null,
+                  work_credit: unclosedPreviousRecord.work_credit !== null && unclosedPreviousRecord.work_credit !== undefined
+                      ? Number(unclosedPreviousRecord.work_credit)
+                      : null
               }
             : null;
 
-        // Tổng hợp summary cho giao diện Heatmap tháng + bộ đếm đi trễ/đúng giờ
-        let total_work_days = 0;
-        let total_ot_hours = 0;
-        let total_leave_days = 0;
-        let late_count = 0;
-        let total_late_minutes = 0;
         let on_time_count = 0;
-
-        (logs || []).forEach((l) => {
-            const st = String(l.status || '');
-            if (l.work_credit !== undefined && l.work_credit !== null && ['1', '0.5', '0'].includes(st)) {
-                total_work_days += Number(l.work_credit) || 0;
-            } else if (st === '1' || st === '1/OT') total_work_days += 1;
-            else if (st === '0.5') total_work_days += 0.5;
-            else if (st === 'P') {
-                total_work_days += 1;
-                total_leave_days += 1;
-            } else if (st === 'L') {
-                total_work_days += 1;
-            }
-            total_ot_hours += Number(l.ot_hours) || 0;
-
-            const isAdminAdjustedFull = String(l.duration_status || '').trim().toUpperCase() === 'ADMIN_ADJUSTED_FULL';
-            const lateMins = isAdminAdjustedFull ? 0 : (Number(l.late_minutes) || 0);
-            if (lateMins > 0) {
-                late_count += 1;
-                total_late_minutes += lateMins;
-            } else if (st !== '0' && (l.check_in_time || ['1', '1/OT', '0.5', 'OT'].includes(st))) {
+        (calc.daily_breakdown || []).forEach((d) => {
+            const st = String(d.status || '').toUpperCase();
+            const dur = String(d.duration_status || '').toUpperCase();
+            if (st === 'WORKING' || dur === 'WORKING_IN_PROGRESS') return;
+            if ((Number(d.late_minutes) || 0) === 0 && !['0', 'KP', 'KL', 'V'].includes(st) && (d.check_in_time || Number(d.attendance_units) > 0 || ['1', '1/OT', '0.5', 'OT'].includes(st))) {
                 on_time_count += 1;
-            }
-        });
-
-        (autoHolidayLogs || []).forEach((h) => {
-            if (!isSundayIsoDate(h.record_date)) {
-                total_work_days += 1;
             }
         });
 
@@ -673,11 +1607,14 @@ class AttendanceService {
             effective_shift_start: schedule.workStartStr,
             effective_shift_end: schedule.workEndStr,
             summary: {
-                total_work_days: Number(total_work_days.toFixed(1)),
-                total_ot_hours: Number(total_ot_hours.toFixed(1)),
-                total_leave_days,
-                late_count,
-                total_late_minutes,
+                total_work_days: Number((calc.totalWorkDays || 0).toFixed(2)),
+                total_ot_hours: Number((calc.totalOtHours || 0).toFixed(2)),
+                total_leave_days: Number((calc.paidLeaveDays || 0).toFixed(2)),
+                late_count: calc.lateOccurrences || 0,
+                total_late_minutes: calc.totalLateMinutes || 0,
+                total_early_minutes: calc.totalEarlyMinutes || 0,
+                late_penalty_amount: calc.latePenaltyAmount || 0,
+                early_penalty_amount: calc.earlyPenaltyAmount || 0,
                 on_time_count,
                 free_late_occurrences: freeLateOccurrences,
                 late_policy_type: cs.late_policy_type || 'PER_MINUTE',
@@ -1439,11 +2376,21 @@ class AttendanceService {
             todayLog,
             holidays: todayHoliday ? [todayHoliday] : []
         });
+        const reqEffects = await getApprovedRequestEffectsForDate(ma_nv, dateStr, query, cs);
+        const isHalfDayLeaveToday = !reqEffects.hasFullPaidLeave && (
+            reqEffects.hasMorningPaidHalfLeave ||
+            reqEffects.hasAfternoonPaidHalfLeave ||
+            reqEffects.hasApprovedUnpaidHalfMorning ||
+            reqEffects.hasApprovedUnpaidHalfAfternoon ||
+            Number(effToday.work_credit) < 1
+        );
 
         const isAdmin = emp.role === 'admin' || current_user.role === 'admin';
         const isAccountLocked = emp.status === 'inactive' || emp.is_locked === 1 || emp.is_locked === true;
-        const lockedCodes = ['P', 'L', 'KL', 'OT', '1+OT'];
-        const isStatusLocked = lockedCodes.includes(effToday.effective_code) || (effToday.effective_code === '1' && effToday.is_admin_adjusted);
+        const lockedCodes = ['L', 'KL', 'OT', '1+OT'];
+        const isStatusLocked = lockedCodes.includes(effToday.effective_code) ||
+            (effToday.effective_code === 'P' && !isHalfDayLeaveToday) ||
+            (effToday.effective_code === '1' && effToday.is_admin_adjusted);
         const alreadyCheckedOut = Boolean(todayLog && todayLog.check_in_time && todayLog.check_out_time);
 
         let blockReason = null;
@@ -1894,35 +2841,18 @@ class AttendanceService {
         const empAssignedShift = emp.shift_type && SHIFT_DEFINITIONS[String(emp.shift_type).trim().toUpperCase()]
             ? String(emp.shift_type).trim().toUpperCase()
             : 'FULL_DAY';
-        let activeShiftCode = requestedShift || empAssignedShift;
-        let hasMorningHalfLeave = false;
-        let hasMorningPaidHalfLeave = false;
-        let hasAfternoonPaidHalfLeave = false;
-        const todayLeaves = await query(
-            `SELECT request_type, reason FROM requests WHERE employee_id = ? AND request_date = ? AND status = 'approved'`,
-            [ma_nv, dateStr]
-        ).catch(() => []);
-        for (const r of todayLeaves || []) {
-            const rType = String(r.request_type || '').toLowerCase();
-            const txt = `${rType} ${r.reason || ''}`.toLowerCase();
-            const isHalf = txt.includes('0.5') || txt.includes('nửa ngày') || txt.includes('buổi sáng') || txt.includes('buổi chiều');
-            const isUnpaid = rType === 'kp' || txt.includes('không lương') || txt.includes('unpaid');
-            if (isHalf && !txt.includes('chiều')) {
-                hasMorningHalfLeave = true;
-                if (!isUnpaid) hasMorningPaidHalfLeave = true;
-            } else if (isHalf && txt.includes('chiều') && !isUnpaid) {
-                hasAfternoonPaidHalfLeave = true;
-            }
-        }
-        if (activeShiftCode === 'FULL_DAY' && hasMorningHalfLeave) {
-            activeShiftCode = 'AFTERNOON_SHIFT';
-        }
+        const activeShiftCode = requestedShift || empAssignedShift;
+        const preReqEffects = await getApprovedRequestEffectsForDate(ma_nv, dateStr, query, cs);
+        const hasMorningHalfLeave = preReqEffects.hasMorningPaidHalfLeave || preReqEffects.hasApprovedUnpaidHalfMorning;
+        const hasAfternoonHalfLeave = preReqEffects.hasAfternoonPaidHalfLeave || preReqEffects.hasApprovedUnpaidHalfAfternoon;
+
         const activeShiftDef = SHIFT_DEFINITIONS[activeShiftCode] || SHIFT_DEFINITIONS.FULL_DAY;
         const resolvedSchedule = resolveEmployeeWorkSchedule({
             emp,
             cs,
             activeShiftCode,
             hasMorningHalfLeave,
+            hasAfternoonHalfLeave,
             hasRequestedShift: Boolean(requestedShift)
         });
 
@@ -1932,12 +2862,7 @@ class AttendanceService {
         const workEndStr = resolvedSchedule.workEndStr;
         const graceMinutes = cs.grace_period_minutes !== undefined && cs.grace_period_minutes !== null ? Number(cs.grace_period_minutes) : 15;
 
-        const workStartMins = this.parseTimeToMinutes(workStartStr, 480);   // 08:00 -> 480
-        const lunchStartMins = this.parseTimeToMinutes(lunchStartStr, 720); // 12:00 -> 720
-        const lunchEndMins = this.parseTimeToMinutes(lunchEndStr, 810);     // 13:30 -> 810
-        const workEndMins = this.parseTimeToMinutes(workEndStr, 1050);      // 17:30 -> 1050
         const currentMins = this.parseTimeToMinutes(timeStr, 480);
-        const currentSecs = this.parseTimeToSeconds(timeStr);
         const shortTime = timeStr.slice(0, 5);
         const prevDateStr = getVietnamDateString(new Date(today.getTime() - 24 * 3600 * 1000));
 
@@ -2016,6 +2941,17 @@ class AttendanceService {
                 }
             }
 
+            const targetReqEffects = await getApprovedRequestEffectsForDate(ma_nv, targetRecordDate, txQuery, cs);
+            const targetLinkedReqIdsStr = targetReqEffects.linkedRequests.length > 0
+                ? targetReqEffects.linkedRequests.map((r) => r.id).filter(Boolean).join(',').slice(0, 255)
+                : null;
+            const targetHalfLeave = !targetReqEffects.hasFullPaidLeave && (
+                targetReqEffects.hasMorningPaidHalfLeave ||
+                targetReqEffects.hasAfternoonPaidHalfLeave ||
+                targetReqEffects.hasApprovedUnpaidHalfMorning ||
+                targetReqEffects.hasApprovedUnpaidHalfAfternoon
+            );
+
             const holRows = await txQuery(
                 "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays WHERE start_date <= ? AND end_date >= ? LIMIT 1",
                 [targetRecordDate, targetRecordDate]
@@ -2026,9 +2962,10 @@ class AttendanceService {
                 todayLog: existingLog,
                 holidays: todayHoliday ? [todayHoliday] : []
             });
-            const lockedCodes = ['P', 'L', 'KL', 'OT', '1+OT'];
+            const lockedCodes = ['L', 'KL', 'OT', '1+OT'];
             if (
                 lockedCodes.includes(effToday.effective_code) ||
+                (effToday.effective_code === 'P' && !targetHalfLeave && Number(effToday.work_credit) >= 1) ||
                 (effToday.effective_code === '1' && effToday.is_admin_adjusted)
             ) {
                 const err = new Error(effToday.note || 'Hôm nay đã được ghi nhận công hoặc nghỉ theo quy định, không thể chấm công thêm!');
@@ -2078,63 +3015,44 @@ class AttendanceService {
                 : 0;
             let duration_status = existingLog ? (existingLog.duration_status || null) : null;
             let session_summary = '';
-            let newStatus = existingLog && existingLog.status && existingLog.status !== '0' ? existingLog.status : '1';
+            let newStatus = existingLog && existingLog.status && existingLog.status !== '0' ? existingLog.status : 'WORKING';
             let shiftEvaluation = '';
             let detailedMessage = '';
 
+            const empCustomStart = (!requestedShift && emp.custom_start_time) ? normalizeTimeHHMM(emp.custom_start_time, null) : null;
+            const empCustomEnd = (!requestedShift && emp.custom_end_time) ? normalizeTimeHHMM(emp.custom_end_time, null) : null;
+            const companyMorningStart = activeShiftCode === 'NIGHT_SHIFT'
+                ? SHIFT_DEFINITIONS.NIGHT_SHIFT.start
+                : resolvedSchedule.morningStartStr;
+            const companyAfternoonEnd = activeShiftCode === 'NIGHT_SHIFT'
+                ? SHIFT_DEFINITIONS.NIGHT_SHIFT.end
+                : resolvedSchedule.afternoonEndStr;
+
             if (!isCheckOut) {
-                // LẦN BẤM 1 TRONG NGÀY -> CHECK-IN (VÀO CA)
-                // Nếu nhân viên ca hành chính chỉ vào làm buổi chiều (>= giờ nghỉ trưa), đối chiếu mốc ca chiều (lunchEndStr = 13:30)
-                const isAfternoonOnlyCheckIn = activeShiftCode === 'FULL_DAY' && currentMins >= lunchStartMins;
-                const effectiveCheckInStartMins = isAfternoonOnlyCheckIn ? lunchEndMins : workStartMins;
-                const effectiveCheckInStartStr = isAfternoonOnlyCheckIn ? lunchEndStr : workStartStr;
-
-                if (isAfternoonOnlyCheckIn && !hasMorningPaidHalfLeave) {
-                    newStatus = '0.5';
-                    work_credit = 0.5;
-                }
-
-                if (currentMins <= effectiveCheckInStartMins) {
-                    late_minutes = 0;
-                    const earlyBy = effectiveCheckInStartMins - currentMins;
-                    shiftEvaluation = earlyBy > 0
-                        ? `Tuyệt vời! Bạn đến sớm ${earlyBy} phút (Giờ vào: ${shortTime})`
-                        : `Tuyệt vời! Bạn đến đúng giờ (${shortTime})`;
-                    detailedMessage = shiftEvaluation;
-                } else if (currentMins <= effectiveCheckInStartMins + graceMinutes) {
-                    late_minutes = 0;
-                    shiftEvaluation = `Đúng giờ (Trong ${graceMinutes}p ân hạn)`;
-                    detailedMessage = `Đã ghi nhận Giờ vào: ${shortTime} (${shiftEvaluation})`;
-                } else {
-                    late_minutes = currentMins - effectiveCheckInStartMins;
-                    let halfDayNote = '';
-                    const policyType = String(cs.late_policy_type || 'PER_MINUTE').toUpperCase();
-                    const maxLateHalfDay = Math.max(1, Number(cs.max_late_minutes_for_half_day ?? 60) || 60);
-                    const freeLateCount = cs.free_late_occurrences !== undefined && cs.free_late_occurrences !== null
-                        ? Math.max(0, Number(cs.free_late_occurrences))
-                        : 3;
-
-                    const freeExemptsHalfday = Boolean(
-                        cs.free_late_exempts_halfday === true ||
-                        cs.free_late_exempts_halfday === 1 ||
-                        String(cs.free_late_exempts_halfday) === '1'
-                    );
-
-                    if (policyType === 'DEDUCT_WORKDAY' && late_minutes > maxLateHalfDay) {
-                        const priorLateRows = await txQuery(
-                            'SELECT COUNT(*) as cnt FROM attendance_logs WHERE employee_id = ? AND MONTH(record_date) = ? AND YEAR(record_date) = ? AND record_date != ? AND late_minutes > 0',
-                            [ma_nv, targetMonth, targetYear, targetRecordDate]
-                        );
-                        const priorLateCnt = Number(priorLateRows?.[0]?.cnt || 0);
-                        if (!freeExemptsHalfday || priorLateCnt >= freeLateCount) {
-                            newStatus = '0.5';
-                            halfDayNote = ` • Trừ nửa công (trễ > ${maxLateHalfDay}p)`;
-                        }
-                    }
-
-                    shiftEvaluation = `Đi trễ ${late_minutes} phút (Giờ vào quy định ${effectiveCheckInStartStr}${halfDayNote})`;
-                    detailedMessage = `Đã ghi nhận Giờ vào: ${shortTime} (${shiftEvaluation})`;
-                }
+                // LẦN BẤM 1 TRONG NGÀY -> CHECK-IN (VÀO CA): ghi nhận status = 'WORKING', work_credit = 0, duration_status = 'WORKING_IN_PROGRESS'
+                const lateCalc = computeLateAndEarlyMinutes({
+                    checkInTime: timeStr,
+                    checkOutTime: null,
+                    morningStartStr: companyMorningStart,
+                    morningEndStr: lunchStartStr,
+                    afternoonStartStr: lunchEndStr,
+                    afternoonEndStr: companyAfternoonEnd,
+                    shiftCode: activeShiftCode,
+                    customStartStr: empCustomStart,
+                    customEndStr: empCustomEnd,
+                    graceMinutes,
+                    approvedWaiverWindows: targetReqEffects.waiverWindows,
+                    hasMorningPaidLeave: targetReqEffects.hasMorningPaidHalfLeave,
+                    hasAfternoonPaidLeave: targetReqEffects.hasAfternoonPaidHalfLeave,
+                    hasMorningLeave: targetReqEffects.hasApprovedUnpaidHalfMorning,
+                    hasAfternoonLeave: targetReqEffects.hasApprovedUnpaidHalfAfternoon
+                });
+                late_minutes = lateCalc.late_minutes;
+                newStatus = 'WORKING';
+                work_credit = 0;
+                duration_status = 'WORKING_IN_PROGRESS';
+                shiftEvaluation = 'Đang trong ca làm việc';
+                detailedMessage = `Đã ghi nhận giờ vào: ${shortTime}. Chúc bạn một ngày làm việc hiệu quả!`;
 
                 const encodedInMethod = encodeCheckModes(resolvedCheckInMode, null);
 
@@ -2146,8 +3064,8 @@ class AttendanceService {
                         check_in_device_id, check_in_device_name, check_in_device_warning, device_warning_note,
                         location_source, is_low_trust, late_minutes, early_leave_minutes, work_hours,
                         morning_worked_minutes, afternoon_worked_minutes, work_credit, duration_status,
-                        location_name, field_note, work_location_type, shift_type
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, NULL, NULL, ?, ?, ?, ?)
+                        location_name, field_note, work_location_type, shift_type, linked_request_ids
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?)
                     ON DUPLICATE KEY UPDATE
                         status = VALUES(status),
                         check_in_time = COALESCE(check_in_time, VALUES(check_in_time)),
@@ -2164,10 +3082,13 @@ class AttendanceService {
                         device_warning_note = COALESCE(VALUES(device_warning_note), device_warning_note),
                         location_source = COALESCE(VALUES(location_source), location_source),
                         late_minutes = VALUES(late_minutes),
+                        work_credit = VALUES(work_credit),
+                        duration_status = VALUES(duration_status),
                         location_name = VALUES(location_name),
                         field_note = COALESCE(VALUES(field_note), field_note),
                         work_location_type = VALUES(work_location_type),
-                        shift_type = VALUES(shift_type)
+                        shift_type = VALUES(shift_type),
+                        linked_request_ids = COALESCE(VALUES(linked_request_ids), linked_request_ids)
                 `;
                 await txQuery(insertSql, [
                     ma_nv,
@@ -2189,10 +3110,13 @@ class AttendanceService {
                     location_source,
                     is_low_trust,
                     late_minutes,
+                    work_credit,
+                    duration_status,
                     locationName,
                     resolvedFieldNote,
                     resolvedWorkLocationType,
-                    activeShiftCode
+                    activeShiftCode,
+                    targetLinkedReqIdsStr
                 ]);
                 if (resolvedCheckInImageRef) {
                     const mediaLifecycleService = require('./mediaLifecycleService');
@@ -2211,37 +3135,89 @@ class AttendanceService {
                     emp,
                     cs,
                     activeShiftCode: logShiftCode,
-                    hasMorningHalfLeave,
+                    hasMorningHalfLeave: targetReqEffects.hasMorningPaidHalfLeave || targetReqEffects.hasApprovedUnpaidHalfMorning,
+                    hasAfternoonHalfLeave: targetReqEffects.hasAfternoonPaidHalfLeave || targetReqEffects.hasApprovedUnpaidHalfAfternoon,
                     hasRequestedShift: Boolean(requestedShift)
                 });
+                const logMorningStart = logShiftCode === 'NIGHT_SHIFT'
+                    ? (empCustomStart || SHIFT_DEFINITIONS.NIGHT_SHIFT.start)
+                    : checkoutSchedule.morningStartStr;
+                const logAfternoonEnd = logShiftCode === 'NIGHT_SHIFT'
+                    ? (empCustomEnd || SHIFT_DEFINITIONS.NIGHT_SHIFT.end)
+                    : checkoutSchedule.afternoonEndStr;
+
+                const leOut = computeLateAndEarlyMinutes({
+                    checkInTime: existingLog.check_in_time,
+                    checkOutTime: timeStr,
+                    morningStartStr: logMorningStart,
+                    morningEndStr: checkoutSchedule.lunchStartStr,
+                    afternoonStartStr: checkoutSchedule.lunchEndStr,
+                    afternoonEndStr: logAfternoonEnd,
+                    shiftCode: logShiftCode,
+                    customStartStr: empCustomStart,
+                    customEndStr: empCustomEnd,
+                    graceMinutes,
+                    approvedWaiverWindows: targetReqEffects.waiverWindows,
+                    hasMorningPaidLeave: targetReqEffects.hasMorningPaidHalfLeave,
+                    hasAfternoonPaidLeave: targetReqEffects.hasAfternoonPaidHalfLeave,
+                    hasMorningLeave: targetReqEffects.hasApprovedUnpaidHalfMorning,
+                    hasAfternoonLeave: targetReqEffects.hasApprovedUnpaidHalfAfternoon
+                });
+                late_minutes = leOut.late_minutes;
 
                 const policyTypeOut = String(cs.late_policy_type || 'PER_MINUTE').toUpperCase();
                 const maxLateHalfDayOut = Math.max(1, Number(cs.max_late_minutes_for_half_day ?? 60) || 60);
-                const wasDeductedHalfDayCheckIn = policyTypeOut === 'DEDUCT_WORKDAY'
-                    && existingLog.status === '0.5'
-                    && (Number(existingLog.late_minutes) || 0) > maxLateHalfDayOut;
+                let wasDeductedHalfDayCheckIn = false;
+                if (policyTypeOut === 'DEDUCT_WORKDAY' && late_minutes > maxLateHalfDayOut) {
+                    const freeLateCount = cs.free_late_occurrences !== undefined && cs.free_late_occurrences !== null
+                        ? Math.max(0, Number(cs.free_late_occurrences))
+                        : 3;
+                    const freeExemptsHalfday = Boolean(
+                        cs.free_late_exempts_halfday === true ||
+                        cs.free_late_exempts_halfday === 1 ||
+                        String(cs.free_late_exempts_halfday) === '1'
+                    );
+                    if (!freeExemptsHalfday) {
+                        wasDeductedHalfDayCheckIn = true;
+                    } else {
+                        const priorLateRows = await txQuery(
+                            'SELECT COUNT(*) as cnt FROM attendance_logs WHERE employee_id = ? AND MONTH(record_date) = ? AND YEAR(record_date) = ? AND record_date != ? AND late_minutes > 0',
+                            [ma_nv, targetMonth, targetYear, targetRecordDate]
+                        );
+                        if (Number(priorLateRows?.[0]?.cnt || 0) >= freeLateCount) {
+                            wasDeductedHalfDayCheckIn = true;
+                        }
+                    }
+                }
 
                 const approvedOtRows = await txQuery(
                     "SELECT expected_hours FROM ot_registrations WHERE employee_id = ? AND work_date = ? AND status = 'approved' LIMIT 1",
                     [ma_nv, targetRecordDate]
                 );
-                const hasApprovedOt = Boolean(approvedOtRows && approvedOtRows.length > 0);
-                const approvedOtHours = hasApprovedOt ? (Number(approvedOtRows[0].expected_hours) || 0) : 0;
+                const regOtHours = (approvedOtRows && approvedOtRows[0]) ? (Number(approvedOtRows[0].expected_hours) || 0) : 0;
+                const hasApprovedOt = Boolean((approvedOtRows && approvedOtRows.length > 0) || targetReqEffects.otHours > 0);
+                const approvedOtHours = Math.max(regOtHours, targetReqEffects.otHours || 0);
 
                 const misaEval = evaluateMisaDailyAttendance({
                     checkInTime: existingLog.check_in_time,
                     checkOutTime: timeStr,
-                    workStartStr: checkoutSchedule.workStartStr,
+                    workStartStr: logShiftCode === 'NIGHT_SHIFT'
+                        ? logMorningStart
+                        : (empCustomStart || checkoutSchedule.morningStartStr),
                     lunchStartStr: checkoutSchedule.lunchStartStr,
                     lunchEndStr: checkoutSchedule.lunchEndStr,
-                    workEndStr: checkoutSchedule.workEndStr,
+                    workEndStr: logShiftCode === 'NIGHT_SHIFT'
+                        ? logAfternoonEnd
+                        : (empCustomEnd || checkoutSchedule.afternoonEndStr),
                     shiftCode: logShiftCode,
-                    hasMorningPaidHalfLeave,
-                    hasAfternoonPaidHalfLeave,
+                    hasMorningPaidHalfLeave: targetReqEffects.hasMorningPaidHalfLeave,
+                    hasAfternoonPaidHalfLeave: targetReqEffects.hasAfternoonPaidHalfLeave,
                     wasDeductedHalfDayLate: wasDeductedHalfDayCheckIn,
                     hasApprovedOt,
                     approvedOtHours,
-                    existingOtHours: Number(existingLog.ot_hours) || 0
+                    existingOtHours: Number(existingLog.ot_hours) || 0,
+                    earlyLeaveMinutesOverride: leOut.early_leave_minutes,
+                    approvedWaiverWindows: targetReqEffects.waiverWindows
                 });
 
                 morning_worked_minutes = misaEval.morning_worked_minutes;
@@ -2254,7 +3230,7 @@ class AttendanceService {
                 duration_status = misaEval.duration_status;
                 session_summary = misaEval.session_summary;
                 shiftEvaluation = misaEval.shift_evaluation;
-                detailedMessage = `Đã ghi nhận Giờ ra: ${shortTime} (${shiftEvaluation})`;
+                detailedMessage = `Đã ghi nhận giờ ra: ${shortTime} (${misaEval.session_summary})`;
 
                 const prevModes = parseAttendanceModes(existingLog);
                 resolvedCheckInMode = prevModes.check_in_mode || (existingLog.work_location_type === 'FIELD_WORK' ? 'FIELD_WORK' : 'OFFICE');
@@ -2274,6 +3250,7 @@ class AttendanceService {
                     SET check_out_time = ?,
                         status = ?,
                         ot_hours = ?,
+                        late_minutes = ?,
                         early_leave_minutes = ?,
                         work_hours = ?,
                         morning_worked_minutes = ?,
@@ -2281,6 +3258,7 @@ class AttendanceService {
                         work_credit = ?,
                         duration_status = ?,
                         check_in_method = ?,
+                        linked_request_ids = COALESCE(?, linked_request_ids),
                         location_name = COALESCE(?, location_name),
                         field_note = COALESCE(?, field_note),
                         work_location_type = ?,
@@ -2298,6 +3276,7 @@ class AttendanceService {
                     timeStr,
                     newStatus,
                     ot_hours,
+                    late_minutes,
                     early_leave_minutes,
                     work_hours,
                     morning_worked_minutes,
@@ -2305,6 +3284,7 @@ class AttendanceService {
                     work_credit,
                     duration_status,
                     encodedOutMethod,
+                    targetLinkedReqIdsStr,
                     locationName,
                     resolvedFieldNote,
                     resolvedWorkLocationType,
@@ -2553,9 +3533,10 @@ class AttendanceService {
         let fieldWork = 0;
 
         (logs || []).forEach(l => {
-            if (l.status === 'P') {
+            const stUpper = String(l.status || '').trim().toUpperCase();
+            if (stUpper === 'P') {
                 leave++;
-            } else if (l.status !== '0') {
+            } else if (!['0', 'KP', 'KL', 'V', 'ABSENT'].includes(stUpper)) {
                 present++;
                 if ((Number(l.late_minutes) || 0) > 0 || (l.shift_type === 'FULL_DAY' && l.late_minutes == null && l.check_in_time && l.check_in_time > '08:15:00')) {
                     late++;
@@ -2595,7 +3576,6 @@ class AttendanceService {
         persist = false,
         forceManualSettle = false
     } = {}) {
-        const { getVietnamDateString, isSundayIsoDate } = require('../utils/timeHelper');
         const todayVN = todayOverride || getVietnamDateString(new Date());
 
         let targetIso = targetDateStr ? String(targetDateStr).trim().slice(0, 10) : null;
@@ -2616,7 +3596,17 @@ class AttendanceService {
             };
         }
 
+        const settleForgotCheckinsForDate = async () => {
+            if (!persist) return [];
+            const res = await this.ensurePastUnclosedCheckinsSettled(null, null, {
+                todayOverride: todayVN,
+                employeeId: ma_nv || null
+            }).catch(() => ({ settled_count: 0 }));
+            return res;
+        };
+
         if (isSundayIsoDate(targetIso)) {
+            await settleForgotCheckinsForDate();
             return {
                 settled_count: 0,
                 auto_accountant_count: 0,
@@ -2632,6 +3622,7 @@ class AttendanceService {
             [targetIso, targetIso]
         ).catch(() => []);
         if (holidays && holidays.length > 0) {
+            await settleForgotCheckinsForDate();
             return {
                 settled_count: 0,
                 auto_accountant_count: 0,
@@ -2647,46 +3638,70 @@ class AttendanceService {
         const accountantManualEnabled = Boolean(perms?.accountant_manual_checkin);
 
         const empParams = [];
-        let empSql = "SELECT ma_nv, ho_ten, role, status, is_locked FROM employees WHERE status != 'inactive' AND (is_locked = 0 OR is_locked IS NULL) AND (role IS NULL OR role != 'admin')";
+        let empSql = "SELECT ma_nv, ho_ten, role, status, is_locked, COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time FROM employees WHERE status != 'inactive' AND (is_locked = 0 OR is_locked IS NULL) AND (role IS NULL OR role != 'admin')";
         if (ma_nv) {
             empSql += ' AND ma_nv = ?';
             empParams.push(ma_nv);
         }
-        const [activeEmps, existingLogs, approvedLeaves] = await Promise.all([
+        const [activeEmps, existingLogs, approvedLeaves, cs] = await Promise.all([
             query(empSql, empParams),
             query(
-                `SELECT employee_id, status, check_in_time, check_out_time, work_credit, duration_status, proxy_by
+                `SELECT employee_id, status, check_in_time, check_out_time, late_minutes,
+                        work_credit, duration_status, COALESCE(shift_type, 'FULL_DAY') as shift_type, proxy_by
                  FROM attendance_logs
                  WHERE record_date = ?${ma_nv ? ' AND employee_id = ?' : ''}`,
                 ma_nv ? [targetIso, ma_nv] : [targetIso]
             ),
             query(
-                `SELECT employee_id, request_type, reason
+                `SELECT id, employee_id, request_type, reason, status,
+                        correction_mode, check_in_time, check_out_time,
+                        shift_scope, estimated_units, estimated_hours, approved_by,
+                        DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                        DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                        DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
                  FROM requests
-                 WHERE request_date = ? AND status = 'approved'${ma_nv ? ' AND employee_id = ?' : ''}`,
-                ma_nv ? [targetIso, ma_nv] : [targetIso]
-            ).catch(() => [])
+                 WHERE status = 'approved'
+                   AND (
+                       (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+                       OR request_date = ?
+                   )${ma_nv ? ' AND employee_id = ?' : ''}`,
+                ma_nv ? [`${targetIso} 23:59:59`, `${targetIso} 00:00:00`, targetIso, ma_nv] : [`${targetIso} 23:59:59`, `${targetIso} 00:00:00`, targetIso]
+            ).catch(() => []),
+            fetchCompanyShiftSettings(query)
         ]);
+
+        const workStartStr = normalizeTimeHHMM(cs.work_start, '08:00');
+        const lunchStartStr = normalizeTimeHHMM(cs.lunch_start, '12:00');
+        const lunchEndStr = normalizeTimeHHMM(cs.lunch_end, '13:30');
+        const workEndStr = normalizeTimeHHMM(cs.work_end, '17:30');
+        const graceMinutes = (cs.grace_period_minutes !== undefined && cs.grace_period_minutes !== null)
+            ? Math.max(0, Number(cs.grace_period_minutes) || 0)
+            : 15;
 
         const logByEmp = new Map();
         for (const l of existingLogs || []) {
             logByEmp.set(l.employee_id, l);
         }
-        const paidLeaveEmps = new Set();
+        const reqsByEmp = new Map();
         for (const r of approvedLeaves || []) {
-            const rType = String(r.request_type || '').toLowerCase();
-            const txt = `${rType} ${r.reason || ''}`.toLowerCase();
-            const isUnpaid = rType === 'kp' || rType === 'kl' || txt.includes('không lương') || txt.includes('unpaid');
-            if (!isUnpaid) {
-                paidLeaveEmps.add(r.employee_id);
-            }
+            if (!reqsByEmp.has(r.employee_id)) reqsByEmp.set(r.employee_id, []);
+            reqsByEmp.get(r.employee_id).push(r);
         }
 
         const settledRecords = [];
         let autoAccountantCount = 0;
         for (const emp of activeEmps || []) {
             const log = logByEmp.get(emp.ma_nv);
-            if (paidLeaveEmps.has(emp.ma_nv)) continue;
+            const empEffectsMap = buildApprovedRequestEffectsByDate({
+                requests: reqsByEmp.get(emp.ma_nv) || [],
+                rangeStartIso: targetIso,
+                rangeEndIso: targetIso,
+                workStartStr,
+                lunchStartStr,
+                lunchEndStr,
+                workEndStr
+            });
+            const eff = empEffectsMap.get(targetIso) || createEmptyDateRequestEffect();
 
             if (log) {
                 const durStatus = String(log.duration_status || '').trim().toUpperCase();
@@ -2694,8 +3709,84 @@ class AttendanceService {
                 const isAdminAdjusted = durStatus.startsWith('ADMIN_ADJUSTED') || Boolean(log.proxy_by);
                 // Tôn trọng 100% kết quả Admin đã chỉnh công tay
                 if (isAdminAdjusted) continue;
+
+                // V71 CRITICAL FIX: Chốt các bản ghi đã check-in nhưng quên check-out (0.5 sáng / 0 chiều)
+                const hasOpenCheckIn = Boolean(
+                    log.check_in_time &&
+                    (!log.check_out_time || String(log.check_out_time).trim() === '') &&
+                    !['P', 'L', 'KP', 'V'].includes(rawSt)
+                );
+                if (hasOpenCheckIn) {
+                    const settled = settleForgotCheckOut({
+                        checkInTime: log.check_in_time,
+                        workStartStr,
+                        lunchStartStr,
+                        lunchEndStr,
+                        workEndStr,
+                        shiftCode: log.shift_type || emp.shift_type || 'FULL_DAY',
+                        customStartStr: emp.custom_start_time ? normalizeTimeHHMM(emp.custom_start_time, null) : null,
+                        customEndStr: emp.custom_end_time ? normalizeTimeHHMM(emp.custom_end_time, null) : null,
+                        graceMinutes,
+                        approvedWaiverWindows: eff.waiverWindows,
+                        existingLateMinutes: log.late_minutes,
+                        hasMorningPaidLeave: eff.hasMorningPaidHalfLeave,
+                        hasAfternoonPaidLeave: eff.hasAfternoonPaidHalfLeave,
+                        hasMorningUnpaidLeave: eff.hasApprovedUnpaidHalfMorning,
+                        hasAfternoonUnpaidLeave: eff.hasApprovedUnpaidHalfAfternoon
+                    });
+                    const linkedIdsStr = eff.linkedRequests.length > 0
+                        ? eff.linkedRequests.map((x) => x.id).filter(Boolean).join(',').slice(0, 255)
+                        : '';
+                    settledRecords.push({
+                        employee_id: emp.ma_nv,
+                        record_date: targetIso,
+                        status: settled.status,
+                        work_credit: settled.work_credit,
+                        duration_status: settled.duration_status,
+                        morning_worked_minutes: settled.morning_worked_minutes,
+                        afternoon_worked_minutes: settled.afternoon_worked_minutes,
+                        late_minutes: settled.late_minutes,
+                        early_leave_minutes: 0,
+                        attendance_note: settled.session_summary
+                    });
+                    if (persist) {
+                        await query(
+                            `UPDATE attendance_logs
+                             SET status = ?,
+                                 work_credit = ?,
+                                 duration_status = ?,
+                                 morning_worked_minutes = ?,
+                                 afternoon_worked_minutes = ?,
+                                 work_hours = ?,
+                                 late_minutes = ?,
+                                 early_leave_minutes = 0,
+                                 linked_request_ids = COALESCE(NULLIF(?, ''), linked_request_ids)
+                             WHERE employee_id = ? AND record_date = ?
+                               AND (check_out_time IS NULL OR TRIM(check_out_time) = '')
+                               AND (duration_status IS NULL OR duration_status NOT LIKE 'ADMIN_ADJUSTED%')`,
+                            [
+                                settled.status,
+                                settled.work_credit,
+                                settled.duration_status,
+                                settled.morning_worked_minutes,
+                                settled.afternoon_worked_minutes,
+                                settled.work_hours,
+                                settled.late_minutes,
+                                linkedIdsStr,
+                                emp.ma_nv,
+                                targetIso
+                            ]
+                        ).catch(() => {});
+                    }
+                    continue;
+                }
+
                 // Nếu đã có dữ liệu chấm công hợp lệ
                 if (log.check_in_time || ['1', '0.5', '1/OT', 'OT', 'P', 'L'].includes(rawSt)) continue;
+            }
+
+            if (eff.hasFullPaidLeave || eff.hasMorningPaidHalfLeave || eff.hasAfternoonPaidHalfLeave || eff.hasBusinessTrip) {
+                continue;
             }
 
             // V66: Khi Kế toán đang ở chế độ tự động tính công (công tắc TẮT), ngày công T2-T7 tạo 1.0 công thực thay vì chốt KL
@@ -2986,6 +4077,10 @@ class AttendanceService {
             persist: true
         }).catch(() => null);
 
+        const forgotHealRes = await this.ensurePastUnclosedCheckinsSettled(null, null, {
+            todayOverride: todayVN
+        }).catch(() => null);
+
         const currPeriodRes = await this.ensureAccountantAutoAttendanceForPeriod(todayM, todayY, {
             todayOverride: todayVN
         }).catch(() => null);
@@ -3001,6 +4096,7 @@ class AttendanceService {
             today_vn: todayVN,
             yesterday_vn: yesterdayVN,
             unpaid_settlement: unpaidRes,
+            forgot_checkout_heal: forgotHealRes,
             accountant_sync_current: currPeriodRes,
             accountant_sync_previous: prevPeriodRes
         };
@@ -3040,5 +4136,15 @@ class AttendanceService {
     }
 }
 
-module.exports = new AttendanceService();
+const attendanceService = new AttendanceService();
+const boundRecalculateAttendanceRowWithApprovedRequests =
+    attendanceService.recalculateAttendanceRowWithApprovedRequests.bind(attendanceService);
+const boundEnsurePastUnclosedCheckinsSettled =
+    attendanceService.ensurePastUnclosedCheckinsSettled.bind(attendanceService);
+
+module.exports = attendanceService;
+module.exports.getApprovedRequestEffectsForEmployeeMonth = getApprovedRequestEffectsForEmployeeMonth;
+module.exports.getApprovedRequestEffectsForDate = getApprovedRequestEffectsForDate;
+module.exports.recalculateAttendanceRowWithApprovedRequests = boundRecalculateAttendanceRowWithApprovedRequests;
+module.exports.ensurePastUnclosedCheckinsSettled = boundEnsurePastUnclosedCheckinsSettled;
 

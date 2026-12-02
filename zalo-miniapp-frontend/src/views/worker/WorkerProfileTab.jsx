@@ -12,7 +12,6 @@ import {
   Clock,
   Building2,
   Calendar,
-  CheckCircle2,
   AlertTriangle,
   CreditCard,
   Edit3,
@@ -29,6 +28,11 @@ import { BankBrandLogo } from "../../components/BankPickerDropdown";
 import { findBankByCodeOrBin } from "../../utils/vietnamBanks";
 import { getShiftLabel } from "../../utils/viLabels";
 import { formatViWorkday, formatViNumber } from "../../utils/viNumberFormat";
+import {
+  getVietnamTodayIso,
+  normalizePureIsoDate,
+  resolveHeatmapCellMeta
+} from "../../utils/workdayUtils";
 import {
   parseKnownDevices,
   sanitizeSingleDeviceModelName
@@ -101,14 +105,31 @@ export default function WorkerProfileTab({
     ]).then(([attRes, meRes, payRes, notifRes]) => {
       if (!active) return;
       const rawAtt = attRes?.data;
+      const attList = Array.isArray(rawAtt)
+        ? rawAtt
+        : Array.isArray(rawAtt?.logs)
+        ? rawAtt.logs
+        : Array.isArray(rawAtt?.days)
+        ? rawAtt.days
+        : [];
+      const todayIso = getVietnamTodayIso();
+      const computedWorkDays = attList.reduce((sum, r) => {
+        const iso = normalizePureIsoDate(r?.record_date_iso || r?.record_date || r?.date);
+        const isSun = iso ? new Date(`${iso}T00:00:00Z`).getUTCDay() === 0 : false;
+        const meta = resolveHeatmapCellMeta({ log: r, isoDate: iso, todayIso, isSunday: isSun });
+        return sum + (Number(meta.credit) || 0);
+      }, 0);
       if (rawAtt && !Array.isArray(rawAtt) && rawAtt.summary) {
         setAttendanceSummary((prev) => ({
           ...prev,
-          ...rawAtt.summary
+          ...rawAtt.summary,
+          total_work_days:
+            rawAtt.summary.total_work_days !== undefined && rawAtt.summary.total_work_days !== null
+              ? Number(rawAtt.summary.total_work_days) || 0
+              : computedWorkDays
         }));
-      } else if (Array.isArray(rawAtt)) {
-        const totalDays = rawAtt.filter((r) => r.status && r.status !== "0" && r.status !== "V").length;
-        setAttendanceSummary((prev) => ({ ...prev, total_work_days: totalDays }));
+      } else if (attList.length > 0) {
+        setAttendanceSummary((prev) => ({ ...prev, total_work_days: computedWorkDays }));
       }
       if (meRes?.success && meRes?.data) {
         setSyncedUser(meRes.data);

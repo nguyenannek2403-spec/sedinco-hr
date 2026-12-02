@@ -113,12 +113,15 @@ export function resolveHeatmapCellMeta({ log = null, isoDate = "", todayIso = ge
   const isFuture = Boolean(isoDate && todayIso && isoDate > todayIso);
   const isToday = Boolean(isoDate && todayIso && isoDate === todayIso);
   const status = String(log?.status || "").trim().toUpperCase();
-  const credit = Number(log?.work_credit ?? 0);
+  const durationStatus = String(log?.duration_status || "").trim().toUpperCase();
+  const credit = Number(log?.work_credit ?? log?.earned_units ?? 0);
   const otHours = Number(log?.ot_hours_applied ?? log?.ot_hours ?? 0);
-  const isAdminAdjustedFull = String(log?.duration_status || "").trim().toUpperCase() === "ADMIN_ADJUSTED_FULL";
-  const forgotOut = !isAdminAdjustedFull && Boolean(log?.check_in_time && !log?.check_out_time);
+  const isAdminAdjustedFull = durationStatus === "ADMIN_ADJUSTED_FULL";
+  const isAutoAccountant = durationStatus === "AUTO_ACCOUNTANT";
+  const isAdminAdjusted = durationStatus.startsWith("ADMIN_ADJUSTED") || Boolean(log?.proxy_by);
+  const forgotOut = !isAdminAdjustedFull && !isAutoAccountant && Boolean(log?.check_in_time && !log?.check_out_time);
   const lateMins = isAdminAdjustedFull ? 0 : (Number(log?.late_minutes) || 0);
-  const earlyMins = isAdminAdjustedFull ? 0 : (Number(log?.early_leave_minutes) || 0);
+  const earlyMins = isAdminAdjustedFull ? 0 : (Number(log?.early_minutes ?? log?.early_leave_minutes) || 0);
   const hasLateOrEarly = Boolean(
     log && !isAdminAdjustedFull && (lateMins > 0 || earlyMins > 0 || forgotOut)
   );
@@ -138,13 +141,94 @@ export function resolveHeatmapCellMeta({ log = null, isoDate = "", todayIso = ge
     };
   }
 
+  // 1b. Đang trong ca làm việc hôm nay hoặc trạng thái WORKING / WORKING_IN_PROGRESS
+  if (
+    (isToday && forgotOut && !["0", "KP", "KL", "V", "ABSENT", "L", "HOLIDAY"].includes(status)) ||
+    status === "WORKING" ||
+    durationStatus === "WORKING_IN_PROGRESS"
+  ) {
+    return {
+      category: "WORKING",
+      colorName: "amber",
+      cellClass: "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200",
+      dotClass: "bg-amber-500",
+      shortCode: "ĐL",
+      badgeText: "Đang làm việc (chưa tan ca)",
+      credit: 0,
+      hasLateOrEarly: false,
+      needsCorrection: false
+    };
+  }
+
+  // 1c. Quên chấm công ra ca sáng -> Nửa công sáng (0,5)
+  if (
+    durationStatus === "FORGOT_CHECKOUT_MORNING" ||
+    (!isToday && !isFuture && forgotOut && (status === "0.5" || credit === 0.5))
+  ) {
+    return {
+      category: "HALF",
+      colorName: "blue",
+      cellClass: "bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-700 text-sky-800 dark:text-sky-200",
+      dotClass: "bg-sky-500",
+      shortCode: "0,5",
+      badgeText: "Quên chấm công ra (tính nửa công sáng)",
+      credit: 0.5,
+      hasLateOrEarly: true,
+      needsCorrection: true
+    };
+  }
+
+  // 1d. Quên chấm công ra ca chiều -> 0 công
+  if (
+    durationStatus === "FORGOT_CHECKOUT_AFTERNOON" ||
+    (!isToday && !isFuture && forgotOut && (credit === 0 || status === "0"))
+  ) {
+    return {
+      category: "ABSENT",
+      colorName: "red",
+      cellClass: "bg-rose-50 dark:bg-rose-950/55 border-rose-200 dark:border-rose-700 text-rose-700 dark:text-rose-200",
+      dotClass: "bg-rose-500",
+      shortCode: "0",
+      badgeText: "Quên chấm công ra ca chiều (0 công)",
+      credit: 0,
+      hasLateOrEarly: true,
+      needsCorrection: true
+    };
+  }
+
+  // 1e. Guardrail: không bao giờ hiển thị credit: 1 cho dòng có check_in_time nhưng thiếu check_out_time
+  if (forgotOut && !["L", "HOLIDAY"].includes(status)) {
+    const checkInHHMM = String(log.check_in_time).slice(0, 5);
+    if (checkInHHMM && checkInHHMM < "12:00") {
+      return {
+        category: "HALF",
+        colorName: "blue",
+        cellClass: "bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-700 text-sky-800 dark:text-sky-200",
+        dotClass: "bg-sky-500",
+        shortCode: "0,5",
+        badgeText: "Quên chấm công ra (tính nửa công sáng)",
+        credit: 0.5,
+        hasLateOrEarly: true,
+        needsCorrection: true
+      };
+    }
+    return {
+      category: "ABSENT",
+      colorName: "red",
+      cellClass: "bg-rose-50 dark:bg-rose-950/55 border-rose-200 dark:border-rose-700 text-rose-700 dark:text-rose-200",
+      dotClass: "bg-rose-500",
+      shortCode: "0",
+      badgeText: "Quên chấm công ra ca chiều (0 công)",
+      credit: 0,
+      hasLateOrEarly: true,
+      needsCorrection: true
+    };
+  }
+
   // 2. Nghỉ không lương / Vắng không phép / 0 công rõ ràng -> Đỏ dịu
   // V65: Với ngày hôm nay (isToday) hoặc tương lai (isFuture), không bao giờ hiển thị Nghỉ không lương trừ khi Admin đã chỉnh tay
   if (["0", "KP", "KL", "V", "ABSENT"].includes(status)) {
-    const isAdminAdjustedAbsent =
-      String(log?.duration_status || "").trim().toUpperCase().startsWith("ADMIN_ADJUSTED") ||
-      Boolean(log?.proxy_by);
-    if ((isToday || isFuture) && !isAdminAdjustedAbsent && !log?.check_in_time) {
+    if ((isToday || isFuture) && !isAdminAdjusted && !log?.check_in_time) {
       return {
         category: "FUTURE",
         colorName: "gray",
@@ -157,13 +241,20 @@ export function resolveHeatmapCellMeta({ log = null, isoDate = "", todayIso = ge
         needsCorrection: false
       };
     }
+    const isShortOrCheckedInZero =
+      status === "0" && (durationStatus === "INVALID_SHORT_DURATION" || Boolean(log?.check_in_time));
     return {
       category: "ABSENT",
       colorName: "red",
       cellClass: "bg-rose-50 dark:bg-rose-950/55 border-rose-200 dark:border-rose-700 text-rose-700 dark:text-rose-200",
       dotClass: "bg-rose-500",
-      shortCode: status === "0" ? "KP" : status,
-      badgeText: status === "KL" ? "Nghỉ không lương (KL)" : "Vắng không phép / 0 công",
+      shortCode: isShortOrCheckedInZero ? "0" : status === "0" ? "KP" : status,
+      badgeText:
+        durationStatus === "INVALID_SHORT_DURATION"
+          ? "Chưa đủ công (0 công)"
+          : status === "KL"
+          ? "Nghỉ không lương (KL)"
+          : "Vắng không phép / 0 công",
       credit: 0,
       hasLateOrEarly: false,
       needsCorrection: true
@@ -187,8 +278,6 @@ export function resolveHeatmapCellMeta({ log = null, isoDate = "", todayIso = ge
         ? (log?.holiday_name ? `Nghỉ lễ: ${log.holiday_name}` : "Nghỉ lễ hưởng lương (L)")
         : shortCode === "OT"
         ? `Tăng ca (${otHours || 0}h OT)`
-        : forgotOut
-        ? "Đủ công / Thiếu giờ ra"
         : "Đủ công (1,0)";
 
     return {
@@ -200,7 +289,7 @@ export function resolveHeatmapCellMeta({ log = null, isoDate = "", todayIso = ge
       badgeText,
       credit: credit > 0 ? credit : shortCode === "OT" && status === "OT" ? 0 : 1,
       hasLateOrEarly,
-      needsCorrection: forgotOut
+      needsCorrection: false
     };
   }
 

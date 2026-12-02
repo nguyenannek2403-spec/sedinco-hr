@@ -48,18 +48,26 @@ export function getRequestTypeLabel(type) {
     return 'Đi công tác / Ngoài công trình';
   }
   if (
+    upper === 'LATE_EARLY' ||
+    upper === 'XIN_DI_MUON' ||
+    upper === 'VE_SOM' ||
+    lower.includes('đi muộn') ||
+    lower.includes('về sớm')
+  ) {
+    return 'Xin đi muộn / Về sớm';
+  }
+  if (
     upper === 'ATTENDANCE_COMPENSATION' ||
     upper === 'ATTENDANCE_SUPPLEMENT' ||
     upper === 'COMPENSATION' ||
     upper === 'CT' ||
     upper === 'FORGOT_CHECKIN' ||
-    upper === 'LATE_EARLY' ||
     lower.includes('bổ sung') ||
     lower.includes('cập nhật công') ||
     lower.includes('quên chấm') ||
     lower.includes('giờ ra')
   ) {
-    return 'Giải trình Bổ sung công';
+    return 'Bổ sung công / Quên chấm giờ ra';
   }
   if (upper === 'OT' || upper === 'OVERTIME' || lower.includes('tăng ca') || lower.includes('làm thêm')) {
     return 'Đăng ký Tăng ca';
@@ -87,6 +95,204 @@ export function getCorrectionModeLabel(mode) {
   const key = String(mode || '').trim().toUpperCase();
   const found = CORRECTION_MODES.find((item) => item.value === key);
   return found ? found.label : '';
+}
+
+const SHIFT_SCOPE_LABELS = {
+  MORNING: 'Ca sáng',
+  MORNING_SHIFT: 'Ca sáng',
+  AFTERNOON: 'Ca chiều',
+  AFTERNOON_SHIFT: 'Ca chiều',
+  FULL_DAY: 'Cả ngày',
+  CUSTOM: 'Tùy chỉnh giờ phút'
+};
+
+export function getShiftScopeLabel(shiftScope) {
+  const key = String(shiftScope || '').trim().toUpperCase();
+  return SHIFT_SCOPE_LABELS[key] || '';
+}
+
+function formatViDecimal(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 100) / 100;
+  return new Intl.NumberFormat('vi-VN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2
+  }).format(Object.is(rounded, -0) ? 0 : rounded);
+}
+
+/**
+ * Định dạng ngày chuẩn Việt Nam DD/MM/YYYY từ chuỗi YYYY-MM-DD / ISO / Date.
+ */
+export function formatVnDateDisplay(isoDate) {
+  if (!isoDate) return '';
+  if (isoDate instanceof Date) {
+    if (Number.isNaN(isoDate.getTime())) return '';
+    return new Intl.DateTimeFormat('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    }).format(isoDate);
+  }
+  const raw = String(isoDate).trim();
+  if (!raw) return '';
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(raw)) return raw;
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(raw)) {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return new Intl.DateTimeFormat('vi-VN', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric'
+      }).format(parsed);
+    }
+  }
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return new Intl.DateTimeFormat('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    }).format(parsed);
+  }
+  return raw;
+}
+
+function parseVnDateTimeParts(rawValue) {
+  if (!rawValue) return { dateDisplay: '', timeDisplay: '' };
+  if (rawValue instanceof Date) {
+    if (Number.isNaN(rawValue.getTime())) return { dateDisplay: '', timeDisplay: '' };
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(rawValue);
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    const hh = map.hour === '24' ? '00' : map.hour;
+    return {
+      dateDisplay: `${map.day}/${map.month}/${map.year}`,
+      timeDisplay: `${hh}:${map.minute}`
+    };
+  }
+
+  const raw = String(rawValue).trim();
+  if (!raw) return { dateDisplay: '', timeDisplay: '' };
+
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(raw)) {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parseVnDateTimeParts(parsed);
+    }
+  }
+
+  const isoDtMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::\d{2})?)?/);
+  if (isoDtMatch) {
+    const dateDisplay = `${isoDtMatch[3]}/${isoDtMatch[2]}/${isoDtMatch[1]}`;
+    const timeDisplay =
+      isoDtMatch[4] !== undefined && isoDtMatch[5] !== undefined
+        ? `${String(isoDtMatch[4]).padStart(2, '0')}:${isoDtMatch[5]}`
+        : '';
+    return { dateDisplay, timeDisplay };
+  }
+
+  const vnDtMatch = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?/);
+  if (vnDtMatch) {
+    const dateDisplay = `${vnDtMatch[1]}/${vnDtMatch[2]}/${vnDtMatch[3]}`;
+    const timeDisplay =
+      vnDtMatch[4] !== undefined && vnDtMatch[5] !== undefined
+        ? `${String(vnDtMatch[4]).padStart(2, '0')}:${vnDtMatch[5]}`
+        : '';
+    return { dateDisplay, timeDisplay };
+  }
+
+  return { dateDisplay: formatVnDateDisplay(raw), timeDisplay: '' };
+}
+
+/**
+ * Định dạng khoảng thời gian chuẩn Việt Nam:
+ * "Từ HH:mm DD/MM/YYYY → Đến HH:mm DD/MM/YYYY"
+ */
+export function formatVnDateTimeRange(startDatetime, endDatetime, fallbackDate = '') {
+  const s = parseVnDateTimeParts(startDatetime);
+  const e = parseVnDateTimeParts(endDatetime);
+
+  if (s.dateDisplay && s.timeDisplay && e.dateDisplay && e.timeDisplay) {
+    return `Từ ${s.timeDisplay} ${s.dateDisplay} → Đến ${e.timeDisplay} ${e.dateDisplay}`;
+  }
+  if (s.dateDisplay && s.timeDisplay && e.dateDisplay) {
+    return `Từ ${s.timeDisplay} ${s.dateDisplay} → Đến ${e.dateDisplay}`;
+  }
+  if (s.dateDisplay && s.timeDisplay) {
+    return `Từ ${s.timeDisplay} ${s.dateDisplay}`;
+  }
+  if (e.dateDisplay && e.timeDisplay) {
+    return `Đến ${e.timeDisplay} ${e.dateDisplay}`;
+  }
+  if (s.dateDisplay && e.dateDisplay) {
+    return s.dateDisplay === e.dateDisplay
+      ? s.dateDisplay
+      : `Từ ${s.dateDisplay} → Đến ${e.dateDisplay}`;
+  }
+  if (s.dateDisplay) return s.dateDisplay;
+  if (e.dateDisplay) return e.dateDisplay;
+  return formatVnDateDisplay(fallbackDate);
+}
+
+/**
+ * Định dạng ước tính giờ / số công: VD "4 giờ (0,5 công)"
+ */
+export function formatEstimatedUnitsLabel(units, hours) {
+  const u = Number(units);
+  const h = Number(hours);
+  const hasHours = Number.isFinite(h) && h > 0;
+  const hasUnits = Number.isFinite(u) && u > 0;
+
+  if (hasHours && hasUnits) {
+    return `${formatViDecimal(h)} giờ (${formatViDecimal(u)} công)`;
+  }
+  if (hasHours) {
+    return `${formatViDecimal(h)} giờ`;
+  }
+  if (hasUnits) {
+    return `${formatViDecimal(u)} công`;
+  }
+  return '';
+}
+
+export function normalizeImpactedDates(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = [];
+    }
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const formatted = formatVnDateDisplay(item);
+    if (formatted && !seen.has(formatted)) {
+      seen.add(formatted);
+      out.push(formatted);
+    }
+  }
+  return out;
 }
 
 export function getRequestStatusInfo(status) {

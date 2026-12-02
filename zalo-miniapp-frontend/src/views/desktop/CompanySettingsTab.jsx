@@ -50,6 +50,7 @@ const SECTION_FIELD_MAP = {
     "grace_period_minutes",
     "late_policy_type",
     "free_late_occurrences",
+    "early_penalty_per_minute",
     "penalty_per_minute",
     "late_penalty_per_minute",
     "penalty_fixed_block",
@@ -258,15 +259,16 @@ const INITIAL_CONFIG = {
   address: "",
   tax_code: "",
   logo_url: null,
-  work_start: "08:00",
-  lunch_start: "12:00",
-  lunch_end: "13:30",
-  work_end: "17:30",
+  work_start: "",
+  lunch_start: "",
+  lunch_end: "",
+  work_end: "",
   grace_period_minutes: 15,
   penalty_per_minute: 2000,
   penalty_fixed_block: 50000,
   late_policy_type: "PER_MINUTE",
   free_late_occurrences: 3,
+  early_penalty_per_minute: 0,
   late_penalty_per_minute: 2000,
   late_penalty_amount: 50000,
   max_late_minutes_for_half_day: 60,
@@ -371,9 +373,19 @@ export default function CompanySettingsTab({ showToast }) {
       setAnnouncementEnabled(Boolean(cleanText));
     }
     setConfig((prev) => {
+      const normalizeTimeVal = (val, fallback) => {
+        if (val === undefined) return fallback;
+        if (val === null) return "";
+        const s = String(val).trim();
+        return s ? s.slice(0, 5) : "";
+      };
       const merged = {
         ...prev,
         ...data,
+        work_start: normalizeTimeVal(data.work_start, prev.work_start),
+        lunch_start: normalizeTimeVal(data.lunch_start, prev.lunch_start),
+        lunch_end: normalizeTimeVal(data.lunch_end, prev.lunch_end),
+        work_end: normalizeTimeVal(data.work_end, prev.work_end),
         allowed_locations:
           Array.isArray(data.allowed_locations) && data.allowed_locations.length > 0
             ? data.allowed_locations
@@ -443,10 +455,10 @@ export default function CompanySettingsTab({ showToast }) {
   const isAnnouncementDirty = effectiveAnnouncementText !== savedAnnouncementText;
 
   const isScheduleDirty =
-    (config.work_start || "08:00") !== (savedConfig.work_start || "08:00") ||
-    (config.work_end || "17:30") !== (savedConfig.work_end || "17:30") ||
-    (config.lunch_start || "12:00") !== (savedConfig.lunch_start || "12:00") ||
-    (config.lunch_end || "13:30") !== (savedConfig.lunch_end || "13:30");
+    String(config.work_start || "") !== String(savedConfig.work_start || "") ||
+    String(config.work_end || "") !== String(savedConfig.work_end || "") ||
+    String(config.lunch_start || "") !== String(savedConfig.lunch_start || "") ||
+    String(config.lunch_end || "") !== String(savedConfig.lunch_end || "");
 
   const isCompanyInfoDirty =
     String(config.company_name || "").trim() !== String(savedConfig.company_name || "").trim() ||
@@ -465,6 +477,7 @@ export default function CompanySettingsTab({ showToast }) {
     String(config.late_policy_type || "PER_MINUTE") !==
       String(savedConfig.late_policy_type || "PER_MINUTE") ||
     toNum(config.free_late_occurrences, 3) !== toNum(savedConfig.free_late_occurrences, 3) ||
+    toNum(config.early_penalty_per_minute, 0) !== toNum(savedConfig.early_penalty_per_minute, 0) ||
     toNum(config.late_penalty_per_minute ?? config.penalty_per_minute, 2000) !==
       toNum(savedConfig.late_penalty_per_minute ?? savedConfig.penalty_per_minute, 2000) ||
     toNum(config.late_penalty_amount ?? config.penalty_fixed_block, 50000) !==
@@ -474,7 +487,9 @@ export default function CompanySettingsTab({ showToast }) {
     toNum(config.monthly_paid_leave_limit, 1) !== toNum(savedConfig.monthly_paid_leave_limit, 1) ||
     toNum(config.ot_rate_weekday, 1.5) !== toNum(savedConfig.ot_rate_weekday, 1.5) ||
     toNum(config.ot_rate_weekend, 2.0) !== toNum(savedConfig.ot_rate_weekend, 2.0) ||
-    toNum(config.insurance_rate, 10.5) !== toNum(savedConfig.insurance_rate, 10.5);
+    toNum(config.insurance_rate, 10.5) !== toNum(savedConfig.insurance_rate, 10.5) ||
+    String(config.negative_salary_policy || "CLAMP_ZERO") !==
+      String(savedConfig.negative_salary_policy || "CLAMP_ZERO");
 
   const applySectionSavedConfig = useCallback((sectionKey, serverData, partialPayload) => {
     const keys = SECTION_FIELD_MAP[sectionKey] || Object.keys(partialPayload || {});
@@ -550,10 +565,10 @@ export default function CompanySettingsTab({ showToast }) {
     );
 
   const handleSaveSchedule = () => {
-    const ws = config.work_start || "08:00";
-    const ls = config.lunch_start || "12:00";
-    const le = config.lunch_end || "13:30";
-    const we = config.work_end || "17:30";
+    const ws = String(config.work_start || "").trim();
+    const ls = String(config.lunch_start || "").trim();
+    const le = String(config.lunch_end || "").trim();
+    const we = String(config.work_end || "").trim();
     const wsMin = parseTimeStrToMinutes(ws);
     const lsMin = parseTimeStrToMinutes(ls);
     const leMin = parseTimeStrToMinutes(le);
@@ -647,6 +662,16 @@ export default function CompanySettingsTab({ showToast }) {
       notify("Ngưỡng đi muộn tối đa phải từ 0 đến 240 phút!", "error");
       return;
     }
+    const freeLateNum = parseStrictViDecimal(config.free_late_occurrences ?? 3);
+    if (!Number.isFinite(freeLateNum) || freeLateNum < 0 || freeLateNum > 31) {
+      notify("Số lần đi trễ miễn phạt / tháng phải từ 0 đến 31!", "error");
+      return;
+    }
+    const earlyPenaltyNum = parseStrictViDecimal(config.early_penalty_per_minute ?? 0);
+    if (!Number.isFinite(earlyPenaltyNum) || earlyPenaltyNum < 0) {
+      notify("Mức phạt về sớm theo phút phải lớn hơn hoặc bằng 0!", "error");
+      return;
+    }
     const leaveLimitNum = parseStrictViDecimal(config.monthly_paid_leave_limit);
     if (!Number.isFinite(leaveLimitNum) || leaveLimitNum < 0 || leaveLimitNum > 31) {
       notify("Định mức phép có lương / tháng phải từ 0 đến 31 lượt!", "error");
@@ -688,7 +713,8 @@ export default function CompanySettingsTab({ showToast }) {
       {
         grace_period_minutes: Math.round(graceNum),
         late_policy_type: config.late_policy_type || "PER_MINUTE",
-        free_late_occurrences: Math.max(0, Math.round(toNum(config.free_late_occurrences, 3))),
+        free_late_occurrences: Math.round(freeLateNum),
+        early_penalty_per_minute: Math.round(earlyPenaltyNum),
         penalty_per_minute: perMin,
         late_penalty_per_minute: perMin,
         penalty_fixed_block: perBlock,
@@ -976,9 +1002,12 @@ export default function CompanySettingsTab({ showToast }) {
     ? `Đang bật (${savedAnnouncementText.length} ký tự) • ${savedAnnouncementText}`
     : "Đang tắt";
 
-  const scheduleSummary = `Sáng ${savedConfig.work_start || "08:00"}–${
-    savedConfig.lunch_start || "12:00"
-  } • Chiều ${savedConfig.lunch_end || "13:30"}–${savedConfig.work_end || "17:30"}`;
+  const scheduleSummary =
+    savedConfig.work_start || savedConfig.lunch_start || savedConfig.lunch_end || savedConfig.work_end
+      ? `Sáng ${savedConfig.work_start || "--:--"}–${savedConfig.lunch_start || "--:--"} • Chiều ${
+          savedConfig.lunch_end || "--:--"
+        }–${savedConfig.work_end || "--:--"}`
+      : "Chưa cấu hình khung giờ làm việc";
 
   const savedLocations = Array.isArray(savedConfig.allowed_locations)
     ? savedConfig.allowed_locations
@@ -1260,7 +1289,7 @@ export default function CompanySettingsTab({ showToast }) {
             </span>
           </div>
           <p className={HELPER_TEXT_CLASS}>
-            Ví dụ: Thứ 7 tuần này công trình A nghỉ bảo trì điện, anh em ca chiều chuyển sang kho B lúc 13:00.
+            Ví dụ: Thứ 7 tuần này công trình A nghỉ bảo trì điện, anh em ca chiều chuyển sang kho B.
           </p>
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -1299,7 +1328,7 @@ export default function CompanySettingsTab({ showToast }) {
               <input
                 type="time"
                 aria-label="Giờ bắt đầu ca sáng"
-                value={config.work_start || "08:00"}
+                value={config.work_start || ""}
                 onChange={(e) => updateField("work_start", e.target.value)}
                 className="w-[106px] sm:w-[120px] h-[40px] min-h-[40px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[14px] font-semibold text-slate-800 dark:text-slate-100 text-center focus:border-[#E11D48] focus:outline-none"
               />
@@ -1307,7 +1336,7 @@ export default function CompanySettingsTab({ showToast }) {
               <input
                 type="time"
                 aria-label="Giờ kết thúc ca sáng"
-                value={config.lunch_start || "12:00"}
+                value={config.lunch_start || ""}
                 onChange={(e) => updateField("lunch_start", e.target.value)}
                 className="w-[106px] sm:w-[120px] h-[40px] min-h-[40px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[14px] font-semibold text-slate-800 dark:text-slate-100 text-center focus:border-[#E11D48] focus:outline-none"
               />
@@ -1323,7 +1352,7 @@ export default function CompanySettingsTab({ showToast }) {
               <input
                 type="time"
                 aria-label="Giờ bắt đầu ca chiều"
-                value={config.lunch_end || "13:30"}
+                value={config.lunch_end || ""}
                 onChange={(e) => updateField("lunch_end", e.target.value)}
                 className="w-[106px] sm:w-[120px] h-[40px] min-h-[40px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[14px] font-semibold text-slate-800 dark:text-slate-100 text-center focus:border-[#E11D48] focus:outline-none"
               />
@@ -1331,7 +1360,7 @@ export default function CompanySettingsTab({ showToast }) {
               <input
                 type="time"
                 aria-label="Giờ kết thúc ca chiều"
-                value={config.work_end || "17:30"}
+                value={config.work_end || ""}
                 onChange={(e) => updateField("work_end", e.target.value)}
                 className="w-[106px] sm:w-[120px] h-[40px] min-h-[40px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[14px] font-semibold text-slate-800 dark:text-slate-100 text-center focus:border-[#E11D48] focus:outline-none"
               />
@@ -1340,7 +1369,7 @@ export default function CompanySettingsTab({ showToast }) {
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <span className="flex-1 min-w-0 text-[12px] text-slate-500 dark:text-slate-400 whitespace-normal break-words overflow-visible leading-snug">
-              Khung giờ nghỉ trưa tự động: {config.lunch_start || "12:00"}–{config.lunch_end || "13:30"}
+              Khung giờ nghỉ trưa tự động: {config.lunch_start || "--:--"}–{config.lunch_end || "--:--"}
             </span>
             <SectionSaveButton
               testId="save-section-schedule-btn"
@@ -1842,6 +1871,53 @@ export default function CompanySettingsTab({ showToast }) {
                   />
                 )}
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+              <div>
+                <label className={LABEL_CLASS}>Số lần đi trễ miễn phạt / tháng</label>
+                <InputWithSuffix
+                  data-testid="company-free-late-input"
+                  type="number"
+                  min="0"
+                  max="31"
+                  step="1"
+                  value={config.free_late_occurrences ?? 3}
+                  onChange={(e) => updateField("free_late_occurrences", e.target.value)}
+                  suffix="lần"
+                  suffixWidthClass="pr-11"
+                />
+              </div>
+
+              <div>
+                <label className={LABEL_CLASS}>Phạt về sớm theo phút (đ/phút)</label>
+                <InputWithSuffix
+                  data-testid="company-early-penalty-input"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={config.early_penalty_per_minute ?? 0}
+                  onChange={(e) => updateField("early_penalty_per_minute", e.target.value)}
+                  suffix="đ/phút"
+                  suffixWidthClass="pr-16"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className={LABEL_CLASS}>Xử lý khi lương thực nhận âm</label>
+              <select
+                data-testid="company-negative-policy-select"
+                value={config.negative_salary_policy || "CLAMP_ZERO"}
+                onChange={(e) => updateField("negative_salary_policy", e.target.value)}
+                className={COMPACT_INPUT_CLASS}
+              >
+                <option value="CLAMP_ZERO">Chặn về 0đ (treo nợ sang kỳ sau)</option>
+                <option value="SHOW_NEGATIVE">Cho phép hiển thị số âm</option>
+              </select>
+              <p className={HELPER_TEXT_CLASS}>
+                Áp dụng khi tổng tiền phạt, BHXH hoặc tạm ứng vượt quá tiền công đạt được trong kỳ.
+              </p>
             </div>
 
             <p

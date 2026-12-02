@@ -12,8 +12,10 @@ import {
 import { safeGet, safePost, generateIdempotencyKey } from "../utils/api";
 import { useDebouncedValue } from "../hooks/useDebounce";
 import useDepartments from "../hooks/useDepartments";
-import { formatViWorkday } from "../utils/viNumberFormat";
+import { formatViWorkday, formatViCurrency, formatViNumber } from "../utils/viNumberFormat";
 import { getMonthlyStandardWorkdays, isSundayDay } from "../utils/workdayUtils";
+import { formatSignedCurrency, resolveDailyFinancials } from "../utils/payslipHelpers";
+import { getRequestTypeLabel, getRequestStatusInfo } from "../utils/viLabels";
 import { ROLES } from "../constants/roles";
 import {
   AppButton,
@@ -34,8 +36,18 @@ const OT_QUICK_CHIPS = [0, 1, 2, 3, 4];
  * - Đỏ nhạt: Vắng không phép / Nghỉ không lương (KL / KP)
  * - Xám: Chủ nhật (CN) / Ngày chưa tới
  */
-const getBadgeStyle = (status, isSunday = false) => {
+const getBadgeStyle = (status, isSunday = false, detail = null) => {
   const s = String(status || "").trim().toUpperCase();
+  const dur = String(detail?.duration_status || "").trim().toUpperCase();
+  if (s === "WORKING" || dur === "WORKING_IN_PROGRESS") {
+    return "bg-amber-100 dark:bg-amber-950/75 text-amber-900 dark:text-amber-200 border border-amber-400 dark:border-amber-600 font-black";
+  }
+  if (dur === "FORGOT_CHECKOUT_MORNING") {
+    return "bg-sky-100 dark:bg-sky-950/75 text-sky-900 dark:text-sky-200 border border-sky-500/80 dark:border-sky-500/70 font-black";
+  }
+  if (dur === "FORGOT_CHECKOUT_AFTERNOON") {
+    return "bg-rose-100 dark:bg-rose-950/75 text-rose-900 dark:text-rose-200 border border-rose-400 dark:border-rose-600 font-black";
+  }
   if (s === "1" || s === "1/OT" || s === "L") {
     return "bg-emerald-100 dark:bg-emerald-950/75 text-emerald-900 dark:text-emerald-200 border border-emerald-500/80 dark:border-emerald-500/70 font-black";
   }
@@ -68,7 +80,11 @@ function computeEmployeeMonthlyStats(emp, month, year, daysInMonth) {
   for (let d = 1; d <= daysInMonth; d++) {
     const raw = String(days[d - 1] || "").trim().toUpperCase();
     const detail = dayDetails[d - 1];
+    const durStatus = String(detail?.duration_status || "").trim().toUpperCase();
     const isSun = isSundayDay(d, month, year);
+    const isWorking = raw === "WORKING" || durStatus === "WORKING_IN_PROGRESS";
+    const isForgotMorning = durStatus === "FORGOT_CHECKOUT_MORNING";
+    const isForgotAfternoon = durStatus === "FORGOT_CHECKOUT_AFTERNOON";
 
     const detailOt = Number(detail?.ot_hours ?? detail?.hours ?? 0);
     if (detailOt > 0) {
@@ -87,15 +103,31 @@ function computeEmployeeMonthlyStats(emp, month, year, daysInMonth) {
       countFieldWork++;
     }
 
-    if (raw === "0.5") countHalf++;
+    if (isWorking) {
+      // Đang trong ca làm việc hôm nay -> không tính công 1.0 trước khi tan ca
+      continue;
+    }
+
+    if (isForgotMorning || raw === "0.5") countHalf++;
     if (raw === "P") countP++;
-    if (raw === "L" && !(isSun && detail?.duration_status === "AUTO_HOLIDAY")) countL++;
-    if (raw === "KP" || raw === "KL" || raw === "V" || raw === "0") countKL++;
+    if (raw === "L" && !(isSun && durStatus === "AUTO_HOLIDAY")) countL++;
+    if (isForgotAfternoon || raw === "KP" || raw === "KL" || raw === "V" || raw === "0") countKL++;
 
-    if (!raw) continue;
-    if (raw === "L" && isSun && detail?.duration_status === "AUTO_HOLIDAY") continue;
+    if (!raw && !isForgotMorning && !isForgotAfternoon) continue;
+    if (raw === "L" && isSun && durStatus === "AUTO_HOLIDAY") continue;
+    if (isForgotAfternoon) continue;
 
-    if (detail?.work_credit !== undefined && detail?.work_credit !== null) {
+    const unclosed =
+      Boolean(detail?.check_in_time && !detail?.check_out_time) &&
+      !["ADMIN_ADJUSTED_FULL", "AUTO_ACCOUNTANT"].includes(durStatus) &&
+      !["P", "L"].includes(raw);
+
+    if (isForgotMorning) {
+      totalWorkDays += 0.5;
+    } else if (unclosed) {
+      const explicitCredit = Number(detail?.work_credit ?? detail?.earned_units ?? 0);
+      totalWorkDays += explicitCredit === 0.5 || raw === "0.5" ? 0.5 : 0;
+    } else if (detail?.work_credit !== undefined && detail?.work_credit !== null) {
       totalWorkDays += Number(detail.work_credit) || 0;
     } else if (raw === "1" || raw === "1/OT" || raw === "P" || raw === "L") {
       totalWorkDays += 1;
@@ -333,13 +365,19 @@ export default function AttendanceMatrixTable({
     } else if (rawVal === "OT") {
       initialStatus = "";
       initialOt = existingOt > 0 ? existingOt : 2;
-    } else if (rawVal === "1" || rawVal === "L") {
+    } else if (rawVal === "1" || rawVal === "L" || rawVal === "WORKING") {
       initialStatus = "1";
-    } else if (rawVal === "0.5") {
+    } else if (rawVal === "0.5" || detail?.duration_status === "FORGOT_CHECKOUT_MORNING") {
       initialStatus = "0.5";
     } else if (rawVal === "P") {
       initialStatus = "P";
-    } else if (rawVal === "KL" || rawVal === "KP" || rawVal === "0" || rawVal === "V") {
+    } else if (
+      rawVal === "KL" ||
+      rawVal === "KP" ||
+      rawVal === "0" ||
+      rawVal === "V" ||
+      detail?.duration_status === "FORGOT_CHECKOUT_AFTERNOON"
+    ) {
       initialStatus = "KL";
       initialOt = 0;
     } else if (!rawVal) {
@@ -774,33 +812,50 @@ export default function AttendanceMatrixTable({
                     ))}
 
                     {dayNumbers.map((d, dIdx) => {
-                      const val = days[dIdx] || "";
+                      const val = String(days[dIdx] || "").trim().toUpperCase();
                       const detail = activeDetailEmp.dayDetails?.[dIdx];
+                      const durStatus = String(detail?.duration_status || "").trim().toUpperCase();
                       const dayOt = Number(detail?.ot_hours ?? detail?.hours ?? 0);
+                      const isForgotOut =
+                        durStatus === "FORGOT_CHECKOUT_MORNING" ||
+                        durStatus === "FORGOT_CHECKOUT_AFTERNOON" ||
+                        Boolean(
+                          detail?.check_in_time &&
+                            !detail?.check_out_time &&
+                            !["ADMIN_ADJUSTED_FULL", "AUTO_ACCOUNTANT", "WORKING_IN_PROGRESS"].includes(durStatus) &&
+                            !["P", "L", "WORKING"].includes(val)
+                        );
                       const hasLateEarly = Boolean(
                         detail &&
                           ((Number(detail.late_minutes) || 0) > 0 ||
-                            (Number(detail.early_leave_minutes) || 0) > 0 ||
-                            /vào muộn|ra sớm|quên check-out|quá ngắn/i.test(
+                            (Number(detail.early_minutes ?? detail.early_leave_minutes) || 0) > 0 ||
+                            isForgotOut ||
+                            /vào muộn|ra sớm|quên check-out|quên chấm|quá ngắn/i.test(
                               detail.attendance_note || ""
                             ))
                       );
                       const isSunday = isSundayDay(d, month, year);
-                      const badgeClass = getBadgeStyle(val, isSunday);
+                      const badgeClass = getBadgeStyle(val, isSunday, detail);
                       const displayCode =
-                        val === "0.5"
-                          ? "0,5"
-                          : val === "KP"
-                            ? "KL"
-                            : val === "1/OT"
-                              ? dayOt > 0
-                                ? `1+${formatViWorkday(dayOt)}h`
-                                : "1+OT"
-                              : val === "OT"
-                                ? dayOt > 0
-                                  ? `OT ${formatViWorkday(dayOt)}h`
-                                  : "OT"
-                                : val || (isSunday ? "CN" : "·");
+                        val === "WORKING" || durStatus === "WORKING_IN_PROGRESS"
+                          ? "ĐL"
+                          : durStatus === "FORGOT_CHECKOUT_MORNING" || val === "0.5"
+                            ? "0,5"
+                            : durStatus === "FORGOT_CHECKOUT_AFTERNOON" ||
+                                (val === "0" &&
+                                  (durStatus === "INVALID_SHORT_DURATION" || Boolean(detail?.check_in_time)))
+                              ? "0"
+                              : val === "KP"
+                                ? "KL"
+                                : val === "1/OT"
+                                  ? dayOt > 0
+                                    ? `1+${formatViWorkday(dayOt)}h`
+                                    : "1+OT"
+                                  : val === "OT"
+                                    ? dayOt > 0
+                                      ? `OT ${formatViWorkday(dayOt)}h`
+                                      : "OT"
+                                    : val || (isSunday ? "CN" : "·");
 
                       const checkInShort = detail?.check_in_time
                         ? String(detail.check_in_time).slice(0, 5)
@@ -931,6 +986,19 @@ export default function AttendanceMatrixTable({
             <div className="p-4 sm:p-5 space-y-4 text-sm text-slate-800 dark:text-slate-100">
               {(() => {
                 const cellDetail = editingCell.emp?.dayDetails?.[editingCell.dayNum - 1];
+                const durStatus = String(cellDetail?.duration_status || "").trim().toUpperCase();
+                const cellFin = cellDetail
+                  ? resolveDailyFinancials(cellDetail, 0, cellDetail.work_credit ?? 0)
+                  : null;
+                const hasFinancialOrShiftInfo = Boolean(
+                  cellDetail &&
+                    (cellDetail.shift_label ||
+                      cellDetail.work_credit !== undefined ||
+                      cellDetail.earned_units !== undefined ||
+                      cellDetail.net_day_income !== undefined ||
+                      cellDetail.daily_earned_amount !== undefined ||
+                      (cellFin && (cellFin.lateMinutes > 0 || cellFin.earlyMinutes > 0 || cellFin.linkedRequests.length > 0)))
+                );
                 const hasDeviceInfo =
                   effectiveRole === ROLES.ADMIN &&
                   Boolean(
@@ -943,13 +1011,26 @@ export default function AttendanceMatrixTable({
                   !cellDetail?.attendance_note &&
                   !cellDetail?.check_in_time &&
                   !cellDetail?.field_note &&
+                  !hasFinancialOrShiftInfo &&
                   !hasDeviceInfo
                 ) {
                   return null;
                 }
-                const isWarn = /vào muộn|ra sớm|quên check-out|quá ngắn/i.test(
-                  cellDetail?.attendance_note || ""
-                );
+                const isForgotOut =
+                  durStatus === "FORGOT_CHECKOUT_MORNING" ||
+                  durStatus === "FORGOT_CHECKOUT_AFTERNOON" ||
+                  Boolean(
+                    cellDetail?.check_in_time &&
+                      !cellDetail?.check_out_time &&
+                      !["ADMIN_ADJUSTED_FULL", "AUTO_ACCOUNTANT", "WORKING_IN_PROGRESS"].includes(durStatus) &&
+                      !["P", "L", "WORKING"].includes(String(cellDetail?.status || "").toUpperCase())
+                  );
+                const isWarn =
+                  isForgotOut ||
+                  (cellFin && cellFin.netDayIncome < 0) ||
+                  /vào muộn|ra sớm|quên check-out|quên chấm|quá ngắn/i.test(
+                    cellDetail?.attendance_note || ""
+                  );
                 const isFieldWorkCell = Boolean(
                   cellDetail &&
                     (cellDetail.is_field_work ||
@@ -969,13 +1050,17 @@ export default function AttendanceMatrixTable({
                     : cellDetail?.check_out_time
                       ? "Văn phòng"
                       : "";
+                const hasNetIncomeField =
+                  cellDetail?.net_day_income !== undefined ||
+                  cellDetail?.daily_earned_amount !== undefined;
 
                 return (
                   <div
-                    className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                    data-testid="att-detail-info-box"
+                    className={`p-3 rounded-xl border text-xs space-y-2 whitespace-normal break-words ${
                       isWarn
-                        ? "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70"
-                        : "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60"
+                        ? "bg-amber-50 text-amber-900 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800/70"
+                        : "bg-emerald-50 text-emerald-900 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800/60"
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -990,23 +1075,117 @@ export default function AttendanceMatrixTable({
                           : "--:--"}
                         {outModeLabel ? ` (${outModeLabel})` : ""}
                       </div>
-                      {isFieldWorkCell && (
-                        <span
-                          data-testid="att-detail-fieldwork-badge"
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[11px] font-extrabold"
-                        >
-                          👷 Công trình
-                        </span>
-                      )}
-                      {cellDetail?.duration_status === "AUTO_ACCOUNTANT" && (
-                        <span
-                          data-testid="att-detail-auto-accountant-badge"
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-extrabold"
-                        >
-                          ✓ Tự động tính công Kế toán
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1">
+                        {isFieldWorkCell && (
+                          <span
+                            data-testid="att-detail-fieldwork-badge"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[11px] font-extrabold"
+                          >
+                            👷 Công trình
+                          </span>
+                        )}
+                        {cellDetail?.duration_status === "AUTO_ACCOUNTANT" && (
+                          <span
+                            data-testid="att-detail-auto-accountant-badge"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-extrabold"
+                          >
+                            ✓ Tự động tính công Kế toán
+                          </span>
+                        )}
+                        {isForgotOut && (
+                          <span
+                            data-testid="att-detail-forgot-checkout-badge"
+                            className="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-extrabold"
+                          >
+                            Quên chấm công ra
+                          </span>
+                        )}
+                      </div>
                     </div>
+
+                    {/* Shift label, work_credit & daily net */}
+                    {cellFin && (
+                      <div className="p-2.5 rounded-lg bg-white/85 dark:bg-slate-900/80 border border-black/10 dark:border-white/10 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800 dark:text-slate-100">
+                            {cellDetail.shift_label ||
+                              (durStatus === "WORKING_IN_PROGRESS"
+                                ? "Đang làm việc"
+                                : durStatus === "FORGOT_CHECKOUT_MORNING"
+                                  ? "Quên chấm công ra"
+                                  : durStatus === "FORGOT_CHECKOUT_AFTERNOON"
+                                    ? "Quên chấm công ra ca chiều"
+                                    : "Trạng thái ca")}
+                          </span>
+                          <span className="font-mono font-extrabold text-sky-700 dark:text-sky-300">
+                            {formatViWorkday(cellFin.earnedUnits)} công
+                          </span>
+                        </div>
+
+                        {(cellFin.lateMinutes > 0 || cellFin.latePenaltyAmount > 0) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-rose-600 dark:text-rose-400 font-semibold">
+                            <span>Đi trễ {formatViNumber(cellFin.lateMinutes, 0)} phút</span>
+                            <span className="font-mono">
+                              {cellFin.latePenaltyAmount > 0
+                                ? `-${formatViCurrency(cellFin.latePenaltyAmount)}`
+                                : "0 đ (miễn phạt)"}
+                            </span>
+                          </div>
+                        )}
+
+                        {(cellFin.earlyMinutes > 0 || cellFin.earlyPenaltyAmount > 0) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-rose-600 dark:text-rose-400 font-semibold">
+                            <span>Về sớm {formatViNumber(cellFin.earlyMinutes, 0)} phút</span>
+                            <span className="font-mono">
+                              {cellFin.earlyPenaltyAmount > 0
+                                ? `-${formatViCurrency(cellFin.earlyPenaltyAmount)}`
+                                : "0 đ"}
+                            </span>
+                          </div>
+                        )}
+
+                        {hasNetIncomeField && (
+                          <div className="pt-1 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-slate-700 dark:text-slate-200">Thực nhận ngày</span>
+                            <span
+                              data-testid="att-detail-net-day-income"
+                              className={`font-mono font-extrabold ${
+                                cellFin.netDayIncome < 0
+                                  ? "text-rose-600 dark:text-rose-400"
+                                  : cellFin.netDayIncome > 0
+                                    ? "text-emerald-700 dark:text-emerald-300"
+                                    : "text-slate-600 dark:text-slate-300"
+                              }`}
+                            >
+                              {formatSignedCurrency(cellFin.netDayIncome)}
+                            </span>
+                          </div>
+                        )}
+
+                        {cellFin.linkedRequests.length > 0 && (
+                          <div className="pt-1 border-t border-slate-200 dark:border-slate-700 space-y-1">
+                            <span className="font-bold text-slate-700 dark:text-slate-200 block">
+                              Đơn liên quan:
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {cellFin.linkedRequests.map((req, idx) => {
+                                const rInfo = getRequestStatusInfo(req.status);
+                                return (
+                                  <span
+                                    key={req.id || idx}
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${rInfo.bgClass}`}
+                                  >
+                                    {getRequestTypeLabel(req.request_type)}
+                                    {req.shift_scope ? ` (${req.shift_scope})` : ""} • {rInfo.label}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {cellDetail.field_note && (
                       <div
                         data-testid="att-detail-fieldwork-note"

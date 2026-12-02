@@ -9,6 +9,7 @@ import CompanySettingsTab from "./CompanySettingsTab";
 import HolidaysTab from "./HolidaysTab";
 import WorkerProfileTab from "../worker/WorkerProfileTab";
 import WorkerHistoryTab from "../worker/WorkerHistoryTab";
+import WorkerRequestsTab from "../worker/WorkerRequestsTab";
 import OneTouchCheckIn from "../../components/OneTouchCheckIn";
 import SmartLeaveRequestModal from "../../components/SmartLeaveRequestModal";
 import SalarySlipModal from "../../components/SalarySlipModal";
@@ -30,7 +31,9 @@ import {
   Trash2,
   Loader2,
   ChevronDown,
-  Check
+  Check,
+  Clock,
+  FileText
 } from "lucide-react";
 
 const SETTINGS_OPTIONS = [
@@ -111,6 +114,7 @@ export default function DesktopDashboard({
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [myAttendanceSubTab, setMyAttendanceSubTab] = useState("attendance");
   const [fixCheckoutInfo, setFixCheckoutInfo] = useState(null);
   const adminAvatarInputRef = useRef(null);
   const [adminAvatarSaving, setAdminAvatarSaving] = useState(false);
@@ -207,6 +211,17 @@ export default function DesktopDashboard({
     fetchAlertsSummary();
   }, [fetchAlertsSummary, refreshTick, effectiveTab]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleRequestsUpdated = (e) => {
+      if (e?.detail?.source === "requests-management-tab") return;
+      setRefreshTick((t) => t + 1);
+      fetchAlertsSummary();
+    };
+    window.addEventListener("sedinco:requests-updated", handleRequestsUpdated);
+    return () => window.removeEventListener("sedinco:requests-updated", handleRequestsUpdated);
+  }, [fetchAlertsSummary]);
+
   const handleMonthChange = (m, y) => {
     if (m) setSelectedMonth(Number(m));
     if (y) setSelectedYear(Number(y));
@@ -264,6 +279,23 @@ export default function DesktopDashboard({
       setIsMobileMenuOpen(false);
       return;
     }
+    if (resolvedTab === "my_attendance" && resolvedRole === ROLES.ACCOUNTANT) {
+      navigateToTarget("my_attendance");
+      setMyAttendanceSubTab(
+        resolvedSub === "requests" || alert.category === "request" ? "requests" : "attendance"
+      );
+      return;
+    }
+    if (
+      resolvedTab === "requests" &&
+      resolvedRole === ROLES.ACCOUNTANT &&
+      !isTabAllowedForRole("requests", resolvedRole, effectiveDynamicPerms) &&
+      isTabAllowedForRole("my_attendance", resolvedRole, effectiveDynamicPerms)
+    ) {
+      navigateToTarget("my_attendance");
+      setMyAttendanceSubTab("requests");
+      return;
+    }
     navigateToTarget(resolvedTab, resolvedSub);
     setFocusTarget({
       tab: resolvedTab,
@@ -275,7 +307,7 @@ export default function DesktopDashboard({
       year: alert.year || null,
       ts: Date.now()
     });
-  }, [navigateToTarget]);
+  }, [navigateToTarget, fetchAlertsSummary, resolvedRole, selectedMonth, selectedYear, effectiveDynamicPerms]);
 
   const mgmtInitialFilter = focusTarget?.category === "device" ? "alerts" : "all";
   const RoleLayout = resolvedRole === ROLES.ACCOUNTANT ? AccountantLayout : AdminLayout;
@@ -390,11 +422,15 @@ export default function DesktopDashboard({
             {/* 3. Xét Duyệt Đơn Từ */}
             {effectiveTab === "requests" && (
               <RequestsManagementTab
-                key={`requests-${refreshTick}`}
                 currentUser={currentUser}
                 activeRole={resolvedRole}
                 dynamicPerms={effectiveDynamicPerms}
                 focusTarget={focusTarget}
+                refreshSignal={refreshTick}
+                onRequestsChanged={() => {
+                  setRefreshTick((t) => t + 1);
+                  fetchAlertsSummary();
+                }}
                 showToast={showToast}
               />
             )}
@@ -422,30 +458,77 @@ export default function DesktopDashboard({
               resolvedRole === ROLES.ACCOUNTANT &&
               Boolean(effectiveDynamicPerms?.accountant_manual_checkin) && (
               <div className="max-w-lg mx-auto space-y-4">
-                <OneTouchCheckIn
-                  currentUser={currentUser}
-                  showToast={showToast}
-                  onDeviceWarning={onDeviceWarning}
-                  onCheckInSuccess={(res) => {
-                    setRefreshTick((t) => t + 1);
-                    if (showToast && res?.autoShiftMsg) {
-                      showToast(res.autoShiftMsg, "success");
-                    }
-                  }}
-                  onOpenFixCheckoutRequest={(record) => setFixCheckoutInfo(record)}
-                />
-                <WorkerHistoryTab
-                  key={`acc-history-${refreshTick}`}
-                  currentUser={currentUser}
-                  showToast={showToast}
-                  onOpenPayslip={(m, y) =>
-                    setPersonalPayslipModal({
-                      open: true,
-                      month: Number(m) || selectedMonth,
-                      year: Number(y) || selectedYear
-                    })
-                  }
-                />
+                <div
+                  data-filter-group="accountant-my-attendance-subtabs"
+                  className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs"
+                >
+                  <button
+                    type="button"
+                    data-testid="accountant-my-attendance-pill"
+                    data-active={myAttendanceSubTab === "attendance" ? "true" : "false"}
+                    onClick={() => setMyAttendanceSubTab("attendance")}
+                    className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      myAttendanceSubTab === "attendance"
+                        ? "bg-[#E11D48] text-white dark:bg-rose-600 shadow-xs"
+                        : "text-slate-600 hover:text-[#111C2D] dark:text-slate-300 dark:hover:text-white"
+                    }`}
+                  >
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>Chấm công &amp; Lịch công</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="accountant-my-requests-pill"
+                    data-active={myAttendanceSubTab === "requests" ? "true" : "false"}
+                    onClick={() => setMyAttendanceSubTab("requests")}
+                    className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      myAttendanceSubTab === "requests"
+                        ? "bg-[#E11D48] text-white dark:bg-rose-600 shadow-xs"
+                        : "text-slate-600 hover:text-[#111C2D] dark:text-slate-300 dark:hover:text-white"
+                    }`}
+                  >
+                    <FileText className="w-4 h-4 shrink-0" />
+                    <span>Đơn từ cá nhân</span>
+                  </button>
+                </div>
+
+                {myAttendanceSubTab === "requests" ? (
+                  <WorkerRequestsTab
+                    currentUser={currentUser}
+                    showToast={showToast}
+                    onRequestsChanged={() => {
+                      setRefreshTick((t) => t + 1);
+                      fetchAlertsSummary();
+                    }}
+                  />
+                ) : (
+                  <>
+                    <OneTouchCheckIn
+                      currentUser={currentUser}
+                      showToast={showToast}
+                      onDeviceWarning={onDeviceWarning}
+                      onCheckInSuccess={(res) => {
+                        setRefreshTick((t) => t + 1);
+                        if (showToast && res?.autoShiftMsg) {
+                          showToast(res.autoShiftMsg, "success");
+                        }
+                      }}
+                      onOpenFixCheckoutRequest={(record) => setFixCheckoutInfo(record)}
+                    />
+                    <WorkerHistoryTab
+                      key={`acc-history-${refreshTick}`}
+                      currentUser={currentUser}
+                      showToast={showToast}
+                      onOpenPayslip={(m, y) =>
+                        setPersonalPayslipModal({
+                          open: true,
+                          month: Number(m) || selectedMonth,
+                          year: Number(y) || selectedYear
+                        })
+                      }
+                    />
+                  </>
+                )}
               </div>
             )}
 
@@ -862,14 +945,16 @@ export default function DesktopDashboard({
         <SmartLeaveRequestModal
           currentUser={currentUser}
           initialDate={fixCheckoutInfo.iso_date || fixCheckoutInfo.work_date || ""}
-          initialMode="Bổ sung công / Quên chấm giờ ra"
+          initialMode="ATTENDANCE_COMPENSATION"
           initialCorrectionMode="CHECK_OUT"
-          initialCheckInTime={fixCheckoutInfo.check_in_time ? String(fixCheckoutInfo.check_in_time).slice(0, 5) : "07:30"}
-          initialCheckOutTime="17:30"
+          initialCheckInTime={fixCheckoutInfo.check_in_time ? String(fixCheckoutInfo.check_in_time).slice(0, 5) : ""}
+          initialCheckOutTime=""
           initialReason={`Ngày ${fixCheckoutInfo.short_date} em đã chấm công Vào lúc ${String(fixCheckoutInfo.check_in_time || "").slice(0, 5)} nhưng quên bấm Giờ Ra. Kính mong Admin duyệt bổ sung giờ ra.`}
           onClose={() => setFixCheckoutInfo(null)}
           onRequestSubmitted={() => {
             setFixCheckoutInfo(null);
+            setRefreshTick((t) => t + 1);
+            fetchAlertsSummary();
             if (showToast) showToast("Đã gửi đơn bổ sung giờ ra thành công!", "success");
           }}
         />

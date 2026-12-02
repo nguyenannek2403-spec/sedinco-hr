@@ -19,9 +19,9 @@ import PeriodLockModal from "./PeriodLockModal";
 import ConfirmDialog from "./ConfirmDialog";
 import { AppButton, AppModal, FormRow, MonthYearPicker, SkeletonList, EmptyState, UserAvatar } from "./ui";
 import { safeGet, safePost, generateIdempotencyKey } from "../utils/api";
-import { ROLES, hasPermission } from "../constants/roles";
+import { hasPermission } from "../constants/roles";
 import useDepartments from "../hooks/useDepartments";
-import { buildHolidayWorkSummaryLabel } from "../utils/payslipHelpers";
+import { buildHolidayWorkSummaryLabel, formatSignedCurrency } from "../utils/payslipHelpers";
 import {
   formatViNumber,
   formatViCurrency,
@@ -499,7 +499,10 @@ export default function PayrollGridTable({
   }, [focusTarget, payrollData, internalPayroll, loadingPayroll]);
 
   // Tổng hợp số liệu cuối danh sách bảng lương
-  const totalNetSalary = filteredList.reduce((acc, cur) => acc + (Number(cur.netSalary) || 0), 0);
+  const totalNetSalary = filteredList.reduce((acc, cur) => {
+    const val = Number(cur?.netSalary);
+    return acc + (Number.isFinite(val) ? val : 0);
+  }, 0);
 
   return (
     <div className="space-y-4 pb-8">
@@ -748,8 +751,17 @@ export default function PayrollGridTable({
                 const bonusAmt = Number(item.bonusAmount) || 0;
                 const penaltyAmt = Number(item.penaltyAmount) || 0;
                 const latePenaltyAmt = Number(item.latePenaltyAmount) || 0;
+                const earlyPenaltyAmt = Number(item.earlyPenaltyAmount) || 0;
                 const advAmt = Number(item.advanceDeduction) || 0;
                 const insAmt = Number(item.insuranceDeduction || item.totalInsurance) || 0;
+                const rawNetVal = Number(item.netSalary);
+                const safeNetSalary = Number.isFinite(rawNetVal) ? rawNetVal : 0;
+                const rawPreClamp =
+                  item.rawNetSalary !== undefined && item.rawNetSalary !== null
+                    ? Number(item.rawNetSalary)
+                    : safeNetSalary;
+                const safeRawNet = Number.isFinite(rawPreClamp) ? rawPreClamp : safeNetSalary;
+                const carryOverDebt = Number(item.carryOverDebt ?? item.carry_over_debt ?? 0) || 0;
                 const effStatus = getEffectivePayoutStatus(item);
                 const empPaid = ["PAID", "RECEIVED"].includes(effStatus);
 
@@ -802,6 +814,7 @@ export default function PayrollGridTable({
                         totalAllowance > 0 ||
                         bonusAmt > 0 ||
                         latePenaltyAmt > 0 ||
+                        earlyPenaltyAmt > 0 ||
                         penaltyAmt > 0 ||
                         advAmt > 0 ||
                         insAmt > 0) && (
@@ -869,11 +882,27 @@ export default function PayrollGridTable({
                               data-testid={`payroll-card-late-penalty-${empId}`}
                               className="flex items-center justify-between gap-2"
                             >
-                              <span className="text-slate-600 dark:text-slate-300">
+                              <span className="text-slate-600 dark:text-slate-300 whitespace-normal break-words">
                                 Phạt đi muộn ({formatViNumber(item.totalLateMinutes || 0, 0)} phút)
                               </span>
                               <span className="font-mono font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
                                 -{formatViCurrency(latePenaltyAmt)}
+                              </span>
+                            </div>
+                          )}
+                          {earlyPenaltyAmt > 0 && (
+                            <div
+                              data-testid={`payroll-card-early-penalty-${empId}`}
+                              className="flex items-center justify-between gap-2"
+                            >
+                              <span className="text-slate-600 dark:text-slate-300 whitespace-normal break-words">
+                                Phạt về sớm
+                                {Number(item.totalEarlyMinutes || 0) > 0
+                                  ? ` (${formatViNumber(item.totalEarlyMinutes, 0)} phút)`
+                                  : ""}
+                              </span>
+                              <span className="font-mono font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                                -{formatViCurrency(earlyPenaltyAmt)}
                               </span>
                             </div>
                           )}
@@ -916,13 +945,34 @@ export default function PayrollGridTable({
                       )}
 
                       {/* Thực lĩnh (Net Pay Pod) */}
-                      <div className="bg-[#F0F3FF] dark:bg-slate-800/80 rounded-xl px-3 py-2.5 border border-slate-200/70 dark:border-slate-700 flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                          Thực lĩnh
-                        </span>
-                        <span className="font-extrabold text-base text-[#B80035] dark:text-rose-300 font-mono whitespace-nowrap">
-                          {formatViCurrency(item.netSalary || 0)}
-                        </span>
+                      <div
+                        className={`rounded-xl px-3 py-2.5 border space-y-1 ${
+                          safeNetSalary < 0
+                            ? "bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700"
+                            : "bg-[#F0F3FF] dark:bg-slate-800/80 border-slate-200/70 dark:border-slate-700"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                            Thực lĩnh
+                          </span>
+                          <span
+                            data-testid={`payroll-card-net-${empId}`}
+                            className={`font-extrabold text-base font-mono whitespace-nowrap ${
+                              safeNetSalary < 0
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-[#B80035] dark:text-rose-300"
+                            }`}
+                          >
+                            {formatSignedCurrency(safeNetSalary)}
+                          </span>
+                        </div>
+                        {(carryOverDebt > 0 || (safeRawNet < 0 && safeNetSalary >= 0)) && (
+                          <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-300 whitespace-normal break-words leading-snug">
+                            Thực lĩnh gốc: {formatSignedCurrency(safeRawNet)} • Treo nợ kỳ sau:{" "}
+                            {formatViCurrency(carryOverDebt || Math.abs(safeRawNet))}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -996,8 +1046,14 @@ export default function PayrollGridTable({
               <span className="font-bold text-slate-700 dark:text-slate-200">
                 Tổng quỹ lương Thực lĩnh kỳ Tháng {month}/{year}
               </span>
-              <span className="font-mono font-extrabold text-base text-emerald-700 dark:text-emerald-300">
-                {formatViCurrency(totalNetSalary)}
+              <span
+                className={`font-mono font-extrabold text-base ${
+                  totalNetSalary < 0
+                    ? "text-rose-600 dark:text-rose-400"
+                    : "text-emerald-700 dark:text-emerald-300"
+                }`}
+              >
+                {formatSignedCurrency(totalNetSalary)}
               </span>
             </div>
           )}

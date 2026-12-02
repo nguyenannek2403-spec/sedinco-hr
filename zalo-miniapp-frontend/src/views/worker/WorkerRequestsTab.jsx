@@ -3,7 +3,10 @@ import {
   FileText,
   AlertCircle,
   Trash2,
-  Plus
+  Plus,
+  Clock,
+  Calendar,
+  UserCheck
 } from "lucide-react";
 import { safeGet, safePut } from "../../utils/api";
 import SmartLeaveRequestModal from "../../components/SmartLeaveRequestModal";
@@ -11,24 +14,61 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { AppButton, StatusBadge, SkeletonList, EmptyState, SecureMediaPreview } from "../../components/ui";
 import {
   getRequestTypeLabel,
-  getCorrectionModeLabel
+  getCorrectionModeLabel,
+  getShiftScopeLabel,
+  formatVnDateTimeRange,
+  formatVnDateDisplay,
+  formatEstimatedUnitsLabel,
+  normalizeImpactedDates
 } from "../../utils/viLabels";
 import { formatViCurrency } from "../../utils/viNumberFormat";
 
+function formatProcessedTimeVi(isoOrRaw, preformattedVn = null) {
+  if (preformattedVn && /^\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}/.test(String(preformattedVn).trim())) {
+    return String(preformattedVn).trim().slice(0, 16);
+  }
+  if (!isoOrRaw) return "";
+  const d = new Date(isoOrRaw);
+  if (Number.isNaN(d.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(d);
+  const map = {};
+  for (const p of parts) map[p.type] = p.value;
+  const hh = map.hour === "24" ? "00" : map.hour;
+  return `${map.day}/${map.month}/${map.year} ${hh}:${map.minute}`;
+}
+
+function buildRequestTimeRangeText(req) {
+  const fallback = req.request_date_iso || req.request_date || req.start_date || req.date || "";
+  if (req.start_datetime || req.end_datetime) {
+    return formatVnDateTimeRange(req.start_datetime, req.end_datetime, fallback);
+  }
+  const baseDate = formatVnDateDisplay(fallback);
+  if (baseDate && (req.check_in_time || req.check_out_time)) {
+    const startPseudo = req.check_in_time ? `${baseDate} ${String(req.check_in_time).slice(0, 5)}` : null;
+    const endPseudo = req.check_out_time ? `${baseDate} ${String(req.check_out_time).slice(0, 5)}` : null;
+    return formatVnDateTimeRange(startPseudo, endPseudo, fallback);
+  }
+  return baseDate || "Chưa rõ thời gian";
+}
+
 /**
- * WorkerRequestsTab — Google Stitch "Sedinco Pulse" Screen 4 (Đơn từ & Đề xuất)
- * - Section Header: "CỔNG DỊCH VỤ NHÂN SỰ" + "Trung tâm Đơn từ"
- * - White Annual Leave Quota Ticket Card with #F0F3FF progress gauge + perforated divider + 3-col breakdown
- * - 2x2 Squircle Service Launcher Grid ("Tạo đề xuất nhanh")
- * - Horizontal Filter Pills with counts
- * - Perforated Request Ticket Cards with #F0F3FF 2-col metric box & "Hủy đơn" footer
+ * WorkerRequestsTab — Trung tâm Đơn từ Nhân viên & Kế toán
  */
 export default function WorkerRequestsTab({
   currentUser,
   showToast,
   prefillFixDate = "",
   prefillCheckInTime = "",
-  onClearPrefill = null
+  onClearPrefill = null,
+  onRequestsChanged = null
 }) {
   const [requests, setRequests] = useState([]);
   const [leaveBalance, setLeaveBalance] = useState(null);
@@ -72,8 +112,28 @@ export default function WorkerRequestsTab({
   }, [fetchMyRequests]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleSync = () => {
+      fetchMyRequests();
+    };
+    const handleVisibility = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        fetchMyRequests();
+      }
+    };
+    window.addEventListener("sedinco:requests-updated", handleSync);
+    window.addEventListener("focus", handleSync);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("sedinco:requests-updated", handleSync);
+      window.removeEventListener("focus", handleSync);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [fetchMyRequests]);
+
+  useEffect(() => {
     if (prefillFixDate) {
-      setModalInitialType("Bổ sung công / Quên chấm giờ ra");
+      setModalInitialType("ATTENDANCE_COMPENSATION");
       setIsModalOpen(true);
     }
   }, [prefillFixDate]);
@@ -91,7 +151,17 @@ export default function WorkerRequestsTab({
       if (res?.success) {
         if (showToast) showToast("Đã hủy đơn thành công!", "success");
         setConfirmCancel({ open: false, id: null });
-        fetchMyRequests();
+        await fetchMyRequests();
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("sedinco:requests-updated", {
+              detail: { action: "cancelled", id: confirmCancel.id }
+            })
+          );
+        }
+        if (typeof onRequestsChanged === "function") {
+          onRequestsChanged({ action: "cancelled", id: confirmCancel.id });
+        }
       } else {
         if (showToast) showToast(res?.message || "Không thể hủy đơn này!", "error");
       }
@@ -109,11 +179,11 @@ export default function WorkerRequestsTab({
   });
 
   const curNow = new Date();
-  const displayMonth = Number(leaveBalance?.month || (curNow.getMonth() + 1));
+  const displayMonth = Number(leaveBalance?.month || curNow.getMonth() + 1);
   const displayYear = Number(leaveBalance?.year || curNow.getFullYear());
   const quota = Number(leaveBalance?.quota ?? 1);
   const used = Number(
-    leaveBalance?.committed ?? (Number(leaveBalance?.used || 0) + Number(leaveBalance?.pending || 0))
+    leaveBalance?.committed ?? Number(leaveBalance?.used || 0) + Number(leaveBalance?.pending || 0)
   );
   const remaining = Number(leaveBalance?.remaining ?? Math.max(0, quota - used));
 
@@ -188,14 +258,14 @@ export default function WorkerRequestsTab({
         })}
       </div>
 
-      {/* Danh sách đơn từ thiết kế phẳng gọn nhẹ */}
+      {/* Danh sách đơn từ */}
       <div className="space-y-2.5">
         {loading ? (
           <SkeletonList rows={3} label="Đang tải danh sách đơn từ..." />
         ) : error ? (
-          <div className="p-4 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-2xl text-rose-700 dark:text-rose-400 text-xs flex items-center gap-2">
+          <div className="p-4 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-2xl text-rose-700 dark:text-rose-400 text-xs flex items-center gap-2 whitespace-normal break-words">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            {error}
+            <span>{error}</span>
           </div>
         ) : filtered.length === 0 ? (
           <EmptyState
@@ -205,60 +275,118 @@ export default function WorkerRequestsTab({
           />
         ) : (
           filtered.map((req) => {
-            const isPending = String(req.status).toUpperCase() === "PENDING";
+            const st = String(req.status || "pending").toLowerCase();
+            const isPending = st === "pending";
+            const isApproved = st === "approved";
+            const isRejected = st === "rejected";
+            const rangeText = buildRequestTimeRangeText(req);
+            const unitsBadge = formatEstimatedUnitsLabel(
+              req.estimated_units,
+              req.estimated_hours || req.ot_hours
+            );
+            const shiftLabel = getShiftScopeLabel(req.shift_scope);
+            const corrLabel = getCorrectionModeLabel(req.correction_mode);
+            const impactedChips = normalizeImpactedDates(req.impacted_dates);
+            const approverName = req.approved_by || req.processed_by || "";
+            const processedTimeText = formatProcessedTimeVi(req.processed_at, req.processed_at_vn);
 
             return (
               <div
                 key={req.id}
-                className="perf-list-item bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-2"
+                data-testid={`worker-req-card-${req.id}`}
+                className="perf-list-item bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-2.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-extrabold text-[#111C2D] dark:text-white leading-snug break-words min-w-0">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <span className="text-sm font-extrabold text-[#111C2D] dark:text-white leading-snug whitespace-normal break-words min-w-0 flex-1">
                     {getRequestTypeLabel(req.request_type)}
                   </span>
                   <StatusBadge type="request" status={req.status} />
                 </div>
 
-                <div className="bg-[#F0F3FF] dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 rounded-xl px-3 py-2 grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <span className="block text-slate-500 dark:text-slate-400 font-semibold">
-                      Ngày áp dụng
-                    </span>
-                    <strong className="text-[#111C2D] dark:text-white font-mono">
-                      {String(req.request_date || req.start_date || "").slice(0, 10)}
-                    </strong>
+                {/* Khung thời gian đầy đủ + Ước tính công/giờ + Tiền ứng */}
+                <div className="bg-[#F0F3FF] dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 rounded-xl px-3 py-2.5 space-y-2 text-xs">
+                  <div className="flex items-start gap-2">
+                    <Calendar className="w-3.5 h-3.5 text-[#E11D48] dark:text-rose-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
+                        Thời gian áp dụng
+                      </span>
+                      <strong className="block text-[#111C2D] dark:text-white font-semibold leading-snug whitespace-normal break-words">
+                        {rangeText}
+                      </strong>
+                    </div>
                   </div>
-                  <div>
-                    <span className="block text-slate-500 dark:text-slate-400 font-semibold">
-                      {Number(req.advance_amount) > 0
-                        ? "Số tiền"
-                        : req.check_in_time || req.check_out_time
-                        ? "Giờ đề xuất"
-                        : "Chi tiết"}
-                    </span>
-                    {Number(req.advance_amount) > 0 ? (
-                      <strong className="text-[#16A34A] dark:text-emerald-300 font-mono">
-                        {formatViCurrency(req.advance_amount)}
-                      </strong>
-                    ) : req.check_in_time || req.check_out_time ? (
-                      <strong className="text-[#111C2D] dark:text-white font-mono">
-                        {req.check_in_time ? `Vào ${String(req.check_in_time).slice(0, 5)}` : ""}
-                        {req.check_in_time && req.check_out_time ? " • " : ""}
-                        {req.check_out_time ? `Ra ${String(req.check_out_time).slice(0, 5)}` : ""}
-                      </strong>
-                    ) : (
-                      <strong className="text-[#111C2D] dark:text-white">
-                        {getCorrectionModeLabel(req.correction_mode) || "Theo quy định"}
-                      </strong>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {unitsBadge && (
+                      <span
+                        data-testid={`worker-req-units-${req.id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-600 text-[11px] font-extrabold text-[#0051CA] dark:text-blue-300"
+                      >
+                        <Clock className="w-3 h-3 shrink-0" />
+                        <span>{unitsBadge}</span>
+                      </span>
+                    )}
+                    {shiftLabel && req.shift_scope !== "CUSTOM" && (
+                      <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                        {shiftLabel}
+                      </span>
+                    )}
+                    {corrLabel && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                        {corrLabel}
+                      </span>
+                    )}
+                    {Number(req.advance_amount) > 0 && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-mono font-extrabold text-[#16A34A] dark:text-emerald-300">
+                        Ứng: {formatViCurrency(req.advance_amount)}
+                      </span>
                     )}
                   </div>
+
+                  {impactedChips.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5">
+                        Ngày ảnh hưởng:
+                      </span>
+                      {impactedChips.map((dLabel) => (
+                        <span
+                          key={dLabel}
+                          className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200"
+                        >
+                          {dLabel}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {req.reason && (
-                  <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed break-words">
+                  <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-normal break-words">
                     <span className="font-bold text-slate-500 dark:text-slate-400">Lý do: </span>
                     {req.reason}
                   </p>
+                )}
+
+                {!isPending && (approverName || processedTimeText) && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-xl px-3 py-2 whitespace-normal break-words">
+                    <UserCheck className="w-3.5 h-3.5 text-[#16A34A] dark:text-emerald-400 shrink-0" />
+                    <span>
+                      {isApproved
+                        ? "Đã duyệt"
+                        : isRejected
+                          ? "Từ chối"
+                          : "Đã xử lý"}
+                      {approverName ? ` bởi ${approverName}` : ""}
+                      {processedTimeText ? ` lúc ${processedTimeText}` : ""}
+                    </span>
+                  </div>
+                )}
+
+                {isRejected && req.reject_reason && (
+                  <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-800 dark:text-rose-200 font-semibold whitespace-normal break-words">
+                    Lý do từ chối: {req.reject_reason}
+                  </div>
                 )}
 
                 {req.evidence_image && (
@@ -297,6 +425,7 @@ export default function WorkerRequestsTab({
           leaveBalance={leaveBalance}
           initialMode={modalInitialType}
           initialDate={prefillFixDate || undefined}
+          initialCorrectionMode={prefillCheckInTime ? "CHECK_OUT" : "CHECK_OUT"}
           initialCheckInTime={prefillCheckInTime || undefined}
           showToast={showToast}
           onClose={() => {
@@ -307,6 +436,9 @@ export default function WorkerRequestsTab({
             setIsModalOpen(false);
             if (typeof onClearPrefill === "function") onClearPrefill();
             fetchMyRequests();
+            if (typeof onRequestsChanged === "function") {
+              onRequestsChanged({ action: "created" });
+            }
             if (showToast) showToast("Nộp đơn mới thành công!", "success");
           }}
         />

@@ -1,4 +1,5 @@
 const requestService = require('../services/requestService');
+const { getVietnamDateParts } = require('../utils/timeHelper');
 
 class RequestController {
     async getRequests(req, res, next) {
@@ -42,9 +43,9 @@ class RequestController {
             if (!targetId) {
                 return res.status(401).json({ success: false, message: 'Yêu cầu đăng nhập tài khoản nhân viên!' });
             }
-            const now = new Date();
-            const year = parseInt(req.query.year, 10) || now.getFullYear();
-            const month = parseInt(req.query.month, 10) || (now.getMonth() + 1);
+            const vnNow = getVietnamDateParts(new Date());
+            const year = parseInt(req.query.year, 10) || vnNow.year;
+            const month = parseInt(req.query.month, 10) || vnNow.month;
             const data = await requestService.getLeaveBalance(targetId, year, month);
             return res.json({ success: true, data });
         } catch (err) {
@@ -57,6 +58,9 @@ class RequestController {
             const {
                 employee_id,
                 request_type,
+                start_datetime,
+                end_datetime,
+                shift_scope,
                 request_date,
                 from_date,
                 to_date,
@@ -67,11 +71,15 @@ class RequestController {
                 correction_mode,
                 check_in_time,
                 check_out_time,
+                ot_hours,
                 evidence_image
             } = req.body;
             const result = await requestService.createRequest({ 
                 employee_id: employee_id || (req.user ? req.user.ma_nv : null), 
-                request_type, 
+                request_type,
+                start_datetime,
+                end_datetime,
+                shift_scope,
                 request_date, 
                 from_date: from_date || start_date,
                 to_date: to_date || end_date,
@@ -80,6 +88,7 @@ class RequestController {
                 correction_mode,
                 check_in_time,
                 check_out_time,
+                ot_hours,
                 evidence_image,
                 current_user: req.user 
             });

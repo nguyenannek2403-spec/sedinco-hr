@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import { Clock, Calendar, FileText, User, Bell } from "lucide-react";
 import OneTouchCheckIn from "../../components/OneTouchCheckIn";
 import WorkerHistoryTab from "./WorkerHistoryTab";
@@ -39,6 +39,8 @@ export default function WorkerDashboard({
   const { isDark } = useTheme();
   const [activeTab, setActiveTab] = useState("checkin");
   const [fixCheckoutInfo, setFixCheckoutInfo] = useState(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [checkInSyncKey, setCheckInSyncKey] = useState(0);
 
   const {
     filter: notifFilter,
@@ -68,10 +70,52 @@ export default function WorkerDashboard({
     fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
   };
 
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleRequestsUpdated = () => {
+      setRefreshTick((t) => t + 1);
+      fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
+    };
+    const handleFocusSync = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
+      }
+    };
+    window.addEventListener("sedinco:requests-updated", handleRequestsUpdated);
+    window.addEventListener("focus", handleFocusSync);
+    document.addEventListener("visibilitychange", handleFocusSync);
+    return () => {
+      window.removeEventListener("sedinco:requests-updated", handleRequestsUpdated);
+      window.removeEventListener("focus", handleFocusSync);
+      document.removeEventListener("visibilitychange", handleFocusSync);
+    };
+  }, [fetchNotifications, notifFilter]);
+
   const handleClickNotification = async (notif) => {
     if (!notif) return;
     await markRead(notif);
     setIsBellOpen(false);
+    const cat = String(notif.category || "").toLowerCase();
+    const targetTab = String(notif.target_tab || "").toLowerCase();
+    const type = String(notif.type || "").toLowerCase();
+
+    if (
+      cat === "request" ||
+      cat === "pending_request" ||
+      cat.startsWith("request_") ||
+      targetTab === "requests" ||
+      type.includes("request")
+    ) {
+      setActiveTab("requests");
+      setRefreshTick((t) => t + 1);
+      return;
+    }
+
+    if (targetTab === "history" || targetTab === "checkin" || targetTab === "profile") {
+      setActiveTab(targetTab);
+      return;
+    }
+
     const m = notif.ref_month || notif.period_month;
     const y = notif.ref_year || notif.period_year;
     if (m && y) {
@@ -170,10 +214,13 @@ export default function WorkerDashboard({
         <div key={activeTab} className="animate-tab-enter">
           {activeTab === "checkin" && (
             <OneTouchCheckIn
+              key={`worker-checkin-${checkInSyncKey}`}
               currentUser={currentUser}
               showToast={showToast}
               onDeviceWarning={onDeviceWarning}
               onCheckInSuccess={(res) => {
+                setRefreshTick((t) => t + 1);
+                fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
                 if (showToast && res?.autoShiftMsg) {
                   showToast(res.autoShiftMsg, "success");
                 }
@@ -185,6 +232,7 @@ export default function WorkerDashboard({
           {activeTab === "history" && (
             <div className="p-3.5">
               <WorkerHistoryTab
+                key={`worker-history-${refreshTick}`}
                 currentUser={currentUser}
                 showToast={showToast}
                 onOpenPayslip={openPayslip}
@@ -198,6 +246,10 @@ export default function WorkerDashboard({
               <WorkerRequestsTab
                 currentUser={currentUser}
                 showToast={showToast}
+                onRequestsChanged={() => {
+                  setRefreshTick((t) => t + 1);
+                  fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
+                }}
               />
             </div>
           )}
@@ -243,6 +295,7 @@ export default function WorkerDashboard({
       {/* Stacked Payslip & Daily Attendance Modal (Stitch Screen 5) */}
       {payslipModal.open && (
         <SalarySlipModal
+          key={`worker-payslip-${payslipModal.month}-${payslipModal.year}-${refreshTick}`}
           month={payslipModal.month}
           year={payslipModal.year}
           targetMaNv={currentUser?.ma_nv}
@@ -260,14 +313,17 @@ export default function WorkerDashboard({
         <SmartLeaveRequestModal
           currentUser={currentUser}
           initialDate={fixCheckoutInfo.iso_date || fixCheckoutInfo.work_date || ""}
-          initialMode="Bổ sung công / Quên chấm giờ ra"
+          initialMode="ATTENDANCE_COMPENSATION"
           initialCorrectionMode="CHECK_OUT"
-          initialCheckInTime={fixCheckoutInfo.check_in_time ? String(fixCheckoutInfo.check_in_time).slice(0, 5) : "07:30"}
-          initialCheckOutTime="17:30"
+          initialCheckInTime={fixCheckoutInfo.check_in_time ? String(fixCheckoutInfo.check_in_time).slice(0, 5) : ""}
+          initialCheckOutTime=""
           initialReason={`Ngày ${fixCheckoutInfo.short_date} em đã chấm công Vào lúc ${String(fixCheckoutInfo.check_in_time || "").slice(0, 5)} nhưng quên bấm Giờ Ra. Kính mong Admin duyệt bổ sung giờ ra.`}
           onClose={() => setFixCheckoutInfo(null)}
           onRequestSubmitted={() => {
             setFixCheckoutInfo(null);
+            setCheckInSyncKey((k) => k + 1);
+            setRefreshTick((t) => t + 1);
+            fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
             if (showToast) showToast("Đã gửi đơn bổ sung giờ ra thành công!", "success");
           }}
         />

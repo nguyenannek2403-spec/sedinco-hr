@@ -1,30 +1,11 @@
 const { query, withTransaction } = require('../config/db');
-const { calculateEmployeeSalary } = require('../utils/payrollCalculator');
+const {
+    calculateEmployeeSalary,
+    parseEmployeeCustomAllowances,
+    getMonthDateBounds
+} = require('../utils/payrollCalculator');
 const { logAuditEvent } = require('../middlewares/authMiddleware');
 const { formatVietnamDateTime, getMonthlyStandardWorkdays } = require('../utils/timeHelper');
-
-function parseEmployeeCustomAllowances(emp) {
-    if (!emp || emp.custom_allowances === undefined || emp.custom_allowances === null) return null;
-    if (Array.isArray(emp.custom_allowances)) return emp.custom_allowances;
-    if (typeof emp.custom_allowances === 'string' && emp.custom_allowances.trim()) {
-        try {
-            const parsed = JSON.parse(emp.custom_allowances);
-            return Array.isArray(parsed) ? parsed : null;
-        } catch {
-            return null;
-        }
-    }
-    return null;
-}
-
-function getMonthDateBounds(month, year) {
-    const mm = String(month).padStart(2, '0');
-    const startDateStr = `${year}-${mm}-01`;
-    const nextM = month === 12 ? 1 : month + 1;
-    const nextY = month === 12 ? year + 1 : year;
-    const endDateStr = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
-    return { startDateStr, endDateStr };
-}
 
 function formatViCurrencyServer(amount) {
     const rounded = Math.round(Number(amount) || 0);
@@ -68,8 +49,10 @@ class PayrollService {
         const companySettings = (csRows && csRows[0]) ? csRows[0] : {};
         const defaultStandardDays = getMonthlyStandardWorkdays(m, y);
 
-        // V66: Nếu chế độ chấm công thủ công của Kế toán đang TẮT, đồng bộ an toàn các ngày tự động còn thiếu trước khi tính bảng lương tháng
-        await require('./attendanceService').ensureAccountantAutoAttendanceForPeriod(m, y).catch(() => {});
+        // V66/V71: Đồng bộ công Kế toán tự động (nếu TẮT thủ công) & tự chốt các ngày cũ quên check-out trước khi tính lương
+        const attService = require('./attendanceService');
+        await attService.ensureAccountantAutoAttendanceForPeriod(m, y).catch(() => {});
+        await attService.ensurePastUnclosedCheckinsSettled(m, y).catch(() => {});
 
         const sql = `
             SELECT e.*, ? as cong_chuan,
@@ -103,30 +86,50 @@ class PayrollService {
         const holidays = await query("SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays ORDER BY start_date ASC");
         const safeHolidays = holidays || [];
 
-        const { startDateStr, endDateStr } = getMonthDateBounds(m, y);
+        const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
         const maNvs = emps.map((e) => e.ma_nv);
         const placeholders = maNvs.map(() => '?').join(',');
 
-        const logs = await query(
-            `SELECT employee_id, DATE_FORMAT(record_date, "%Y-%m-%d") as record_date_iso, record_date,
-                    status, ot_hours, check_in_time, check_out_time, late_minutes, early_leave_minutes, work_hours,
-                    COALESCE(morning_worked_minutes, 0) as morning_worked_minutes,
-                    COALESCE(afternoon_worked_minutes, 0) as afternoon_worked_minutes,
-                    work_credit, duration_status, location_name, work_location_type,
-                    proxy_by, proxy_note,
-                    DAYOFWEEK(record_date) as dow
-             FROM attendance_logs
-             WHERE employee_id IN (${placeholders}) AND record_date >= ? AND record_date < ?
-             ORDER BY record_date ASC`,
-            [...maNvs, startDateStr, endDateStr]
-        );
+        const [logs, otRegs, approvedReqs] = await Promise.all([
+            query(
+                `SELECT employee_id, DATE_FORMAT(record_date, "%Y-%m-%d") as record_date_iso, record_date,
+                        status, ot_hours, check_in_time, check_out_time, late_minutes, early_leave_minutes, work_hours,
+                        COALESCE(morning_worked_minutes, 0) as morning_worked_minutes,
+                        COALESCE(afternoon_worked_minutes, 0) as afternoon_worked_minutes,
+                        COALESCE(shift_type, 'FULL_DAY') as shift_type, linked_request_ids,
+                        work_credit, duration_status, location_name, work_location_type,
+                        proxy_by, proxy_note,
+                        DAYOFWEEK(record_date) as dow
+                 FROM attendance_logs
+                 WHERE employee_id IN (${placeholders}) AND record_date >= ? AND record_date < ?
+                 ORDER BY record_date ASC`,
+                [...maNvs, startDateStr, endDateStr]
+            ),
+            query(
+                `SELECT employee_id, work_date, expected_hours, status FROM ot_registrations WHERE employee_id IN (${placeholders}) AND work_date >= ? AND work_date < ? AND status = ?`,
+                [...maNvs, startDateStr, endDateStr, 'approved']
+            ),
+            query(
+                `SELECT id, employee_id, request_type, reason, status,
+                        correction_mode, check_in_time, check_out_time,
+                        shift_scope, estimated_units, estimated_hours, approved_by,
+                        DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                        DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                        DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
+                 FROM requests
+                 WHERE employee_id IN (${placeholders})
+                   AND status = 'approved'
+                   AND (
+                       (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+                       OR (request_date >= ? AND request_date <= ?)
+                   )
+                 ORDER BY request_date ASC, id ASC`,
+                [...maNvs, `${monthEndInclusive} 23:59:59`, `${startDateStr} 00:00:00`, startDateStr, monthEndInclusive]
+            ).catch(() => [])
+        ]);
         const safeLogs = logs || [];
-
-        const otRegs = await query(
-            `SELECT employee_id, work_date, expected_hours, status FROM ot_registrations WHERE employee_id IN (${placeholders}) AND work_date >= ? AND work_date < ? AND status = ?`,
-            [...maNvs, startDateStr, endDateStr, 'approved']
-        );
         const safeOtRegs = otRegs || [];
+        const safeApprovedReqs = approvedReqs || [];
 
         return emps.map(emp => {
             const empLogs = safeLogs.filter(l => l.employee_id === emp.ma_nv);
@@ -147,12 +150,16 @@ class PayrollService {
                 ngay_chinh_thuc: emp.ngay_chinh_thuc,
                 status: emp.status,
                 chuc_danh: emp.chuc_danh,
+                shift_type: emp.shift_type,
+                custom_start_time: emp.custom_start_time,
+                custom_end_time: emp.custom_end_time,
                 logs: empLogs,
                 holidays: safeHolidays,
                 allowances: allowances,
                 custom_allowances: parseEmployeeCustomAllowances(emp),
                 has_insurance: emp.has_insurance,
                 otRegistrations: safeOtRegs.filter(r => r.employee_id === emp.ma_nv),
+                approvedRequests: safeApprovedReqs.filter(r => r.employee_id === emp.ma_nv),
                 companySettings,
                 bonusAmount: Number(emp.bonus_amount) || 0,
                 penaltyAmount: Number(emp.penalty_amount) || 0,
@@ -195,11 +202,15 @@ class PayrollService {
                 totalWorkDays: calc.totalWorkDays,
                 actualWorkDays: calc.actualWorkDays,
                 daily_logs: calc.daily_breakdown || empLogs,
+                daily_details: calc.daily_breakdown || empLogs,
                 totalLateMinutes: calc.totalLateMinutes,
+                totalEarlyMinutes: calc.totalEarlyMinutes || 0,
                 lateOccurrences: calc.lateOccurrences || 0,
                 billableLateOccurrences: calc.billableLateOccurrences || 0,
                 latePolicyType: calc.latePolicyType || 'PER_MINUTE',
                 latePenaltyAmount: calc.latePenaltyAmount || 0,
+                earlyPenaltyPerMinute: calc.earlyPenaltyPerMinute || 0,
+                earlyPenaltyAmount: calc.earlyPenaltyAmount || 0,
                 salaryByWork: calc.salaryByWork,
                 totalAllowance: calc.totalAllowance,
                 total_allowance: calc.total_allowance ?? calc.totalAllowance ?? 0,
@@ -265,8 +276,10 @@ class PayrollService {
         const companySettings = (csRows && csRows[0]) ? csRows[0] : {};
         const defaultStandardDays = getMonthlyStandardWorkdays(m, y);
 
-        // V66: Nếu chế độ chấm công thủ công của Kế toán đang TẮT, đồng bộ an toàn các ngày tự động còn thiếu trước khi tính bảng lương tháng
-        await require('./attendanceService').ensureAccountantAutoAttendanceForPeriod(m, y).catch(() => {});
+        // V66/V71: Đồng bộ công Kế toán tự động (nếu TẮT thủ công) & tự chốt các ngày cũ quên check-out trước khi tính phiếu lương cá nhân
+        const attService = require('./attendanceService');
+        await attService.ensureAccountantAutoAttendanceForPeriod(m, y, { ma_nv }).catch(() => {});
+        await attService.ensurePastUnclosedCheckinsSettled(m, y, { employeeId: ma_nv }).catch(() => {});
 
         const sql = `
             SELECT e.*, ? as cong_chuan,
@@ -293,19 +306,20 @@ class PayrollService {
         const emp = emps[0];
         if (emp.role === 'admin') return null;
         if (emp.role === 'accountant') {
-            await require('./attendanceService').ensureAccountantAutoAttendanceForPeriod(m, y, emp.ma_nv).catch(() => {});
+            await require('./attendanceService').ensureAccountantAutoAttendanceForPeriod(m, y, { ma_nv: emp.ma_nv }).catch(() => {});
         }
         const holidays = await query("SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays ORDER BY start_date ASC");
         const safeHolidays = holidays || [];
 
-        const { startDateStr, endDateStr } = getMonthDateBounds(m, y);
+        const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
 
-        const [logs, otRegs, lockRows, periodRows] = await Promise.all([
+        const [logs, otRegs, approvedReqs, lockRows, periodRows] = await Promise.all([
             query(
                 `SELECT employee_id, DATE_FORMAT(record_date, "%Y-%m-%d") as record_date_iso, record_date,
                         status, ot_hours, check_in_time, check_out_time, late_minutes, early_leave_minutes, work_hours,
                         COALESCE(morning_worked_minutes, 0) as morning_worked_minutes,
                         COALESCE(afternoon_worked_minutes, 0) as afternoon_worked_minutes,
+                        COALESCE(shift_type, 'FULL_DAY') as shift_type, linked_request_ids,
                         work_credit, duration_status, location_name, work_location_type,
                         proxy_by, proxy_note,
                         DAYOFWEEK(record_date) as dow
@@ -318,11 +332,29 @@ class PayrollService {
                 'SELECT employee_id, work_date, expected_hours, status FROM ot_registrations WHERE employee_id = ? AND work_date >= ? AND work_date < ? AND status = ?',
                 [ma_nv, startDateStr, endDateStr, 'approved']
             ),
+            query(
+                `SELECT id, employee_id, request_type, reason, status,
+                        correction_mode, check_in_time, check_out_time,
+                        shift_scope, estimated_units, estimated_hours, approved_by,
+                        DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                        DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                        DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
+                 FROM requests
+                 WHERE employee_id = ?
+                   AND status = 'approved'
+                   AND (
+                       (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+                       OR (request_date >= ? AND request_date <= ?)
+                   )
+                 ORDER BY request_date ASC, id ASC`,
+                [ma_nv, `${monthEndInclusive} 23:59:59`, `${startDateStr} 00:00:00`, startDateStr, monthEndInclusive]
+            ).catch(() => []),
             query('SELECT is_locked, locked_by, locked_at FROM period_locks WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => []),
             query('SELECT status, payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => [])
         ]);
         const safeLogs = logs || [];
         const safeOtRegs = otRegs || [];
+        const safeApprovedReqs = approvedReqs || [];
         const lockRow = (lockRows && lockRows[0]) ? lockRows[0] : null;
         const periodRow = (periodRows && periodRows[0]) ? periodRows[0] : null;
 
@@ -343,12 +375,16 @@ class PayrollService {
             ngay_chinh_thuc: emp.ngay_chinh_thuc,
             status: emp.status,
             chuc_danh: emp.chuc_danh,
+            shift_type: emp.shift_type,
+            custom_start_time: emp.custom_start_time,
+            custom_end_time: emp.custom_end_time,
             logs: safeLogs,
             holidays: safeHolidays,
             allowances: allowances,
             custom_allowances: parseEmployeeCustomAllowances(emp),
             has_insurance: emp.has_insurance,
             otRegistrations: safeOtRegs,
+            approvedRequests: safeApprovedReqs,
             companySettings,
             bonusAmount: Number(emp.bonus_amount) || 0,
             penaltyAmount: Number(emp.penalty_amount) || 0,
@@ -388,10 +424,13 @@ class PayrollService {
             totalWorkDays: calc.totalWorkDays,
             actualWorkDays: calc.actualWorkDays,
             totalLateMinutes: calc.totalLateMinutes,
+            totalEarlyMinutes: calc.totalEarlyMinutes || 0,
             lateOccurrences: calc.lateOccurrences || 0,
             billableLateOccurrences: calc.billableLateOccurrences || 0,
             latePolicyType: calc.latePolicyType || 'PER_MINUTE',
             latePenaltyAmount: calc.latePenaltyAmount || 0,
+            earlyPenaltyPerMinute: calc.earlyPenaltyPerMinute || 0,
+            earlyPenaltyAmount: calc.earlyPenaltyAmount || 0,
             salaryByWork: calc.salaryByWork,
             totalAllowance: calc.totalAllowance,
             total_allowance: calc.total_allowance ?? calc.totalAllowance ?? 0,
@@ -446,7 +485,8 @@ class PayrollService {
             employee_paid_at_vn: formatVietnamDateTime(emp.employee_paid_at),
             employee_paid_by: emp.employee_paid_by || null,
             warning: calc.warning || null,
-            daily_logs: calc.daily_breakdown || safeLogs
+            daily_logs: calc.daily_breakdown || safeLogs,
+            daily_details: calc.daily_breakdown || safeLogs
         };
     }
 

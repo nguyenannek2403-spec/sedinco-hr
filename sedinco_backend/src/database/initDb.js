@@ -572,6 +572,30 @@ async function initDatabase() {
         await query("ALTER TABLE requests ADD COLUMN processed_at DATETIME NULL").catch(() => {});
         await query("ALTER TABLE requests ADD COLUMN processed_by VARCHAR(50) NULL").catch(() => {});
         await query("ALTER TABLE requests ADD COLUMN reject_reason TEXT NULL").catch(() => {});
+
+        // V71: Full datetime range requests (DD/MM/YYYY HH:mm), linked attendance requests & early-leave penalty rate
+        await query("ALTER TABLE requests ADD COLUMN start_datetime DATETIME NULL").catch(() => {});
+        await query("ALTER TABLE requests ADD COLUMN end_datetime DATETIME NULL").catch(() => {});
+        await query("ALTER TABLE requests ADD COLUMN estimated_units DECIMAL(4,2) DEFAULT NULL").catch(() => {});
+        await query("ALTER TABLE requests ADD COLUMN estimated_hours DECIMAL(6,2) DEFAULT NULL").catch(() => {});
+        await query("ALTER TABLE requests ADD COLUMN shift_scope VARCHAR(30) NULL").catch(() => {});
+        await query("ALTER TABLE requests ADD COLUMN approved_by VARCHAR(50) NULL").catch(() => {});
+        await query("CREATE INDEX idx_req_start_end ON requests (employee_id, start_datetime, end_datetime)").catch(() => {});
+        await query("ALTER TABLE attendance_logs ADD COLUMN linked_request_ids VARCHAR(255) NULL").catch(() => {});
+        await query("ALTER TABLE company_settings ADD COLUMN early_penalty_per_minute DECIMAL(15,2) DEFAULT 0").catch(() => {});
+        await query(`
+            UPDATE requests
+            SET start_datetime = COALESCE(
+                    start_datetime,
+                    CONCAT(DATE_FORMAT(request_date, '%Y-%m-%d'), ' ', COALESCE(NULLIF(check_in_time, ''), '08:00:00'))
+                ),
+                end_datetime = COALESCE(
+                    end_datetime,
+                    CONCAT(DATE_FORMAT(request_date, '%Y-%m-%d'), ' ', COALESCE(NULLIF(check_out_time, ''), '17:00:00'))
+                ),
+                approved_by = COALESCE(approved_by, CASE WHEN status = 'approved' THEN processed_by ELSE NULL END)
+            WHERE start_datetime IS NULL OR end_datetime IS NULL
+        `).catch(() => {});
         await query("ALTER TABLE employees ADD COLUMN bank_code VARCHAR(32) NULL").catch(() => {});
         await query("ALTER TABLE employees ADD COLUMN bank_name VARCHAR(120) NULL").catch(() => {});
         await query("ALTER TABLE employees ADD COLUMN bank_account_number VARCHAR(50) NULL").catch(() => {});

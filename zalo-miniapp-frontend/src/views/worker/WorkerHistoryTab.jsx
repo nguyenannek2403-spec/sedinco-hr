@@ -14,7 +14,13 @@ import {
 } from "lucide-react";
 import { safeGet } from "../../utils/api";
 import SmartLeaveRequestModal from "../../components/SmartLeaveRequestModal";
-import { formatViWorkday, formatViNumber } from "../../utils/viNumberFormat";
+import { formatViWorkday, formatViNumber, formatViCurrency } from "../../utils/viNumberFormat";
+import {
+  formatSignedCurrency,
+  resolveDailyFinancials,
+  getNoteBadgeClass
+} from "../../utils/payslipHelpers";
+import { getRequestTypeLabel, getRequestStatusInfo } from "../../utils/viLabels";
 import {
   getMonthlyStandardWorkdays,
   getVietnamTodayIso,
@@ -133,7 +139,37 @@ export default function WorkerHistoryTab({
   }, [logs, month, year]);
 
   const stdDays = getMonthlyStandardWorkdays(month, year);
-  const earnedDays = Number(summary?.total_work_days || 0);
+  const computedEarnedDays = useMemo(
+    () =>
+      calendarCells.reduce(
+        (sum, c) => sum + (c.empty ? 0 : Number(c.style?.credit || 0)),
+        0
+      ),
+    [calendarCells]
+  );
+  const forgotCheckoutCount = useMemo(
+    () =>
+      calendarCells.filter((c) => {
+        if (c.empty || !c.log) return false;
+        const dur = String(c.log.duration_status || "").toUpperCase();
+        return (
+          dur === "FORGOT_CHECKOUT_MORNING" ||
+          dur === "FORGOT_CHECKOUT_AFTERNOON" ||
+          Boolean(
+            !c.isToday &&
+              c.log.check_in_time &&
+              !c.log.check_out_time &&
+              dur !== "ADMIN_ADJUSTED_FULL" &&
+              dur !== "AUTO_ACCOUNTANT"
+          )
+        );
+      }).length,
+    [calendarCells]
+  );
+  const earnedDays =
+    summary?.total_work_days !== undefined && summary?.total_work_days !== null
+      ? Number(summary.total_work_days) || 0
+      : computedEarnedDays;
   const pctEarned = stdDays > 0 ? Math.min(100, Math.round((earnedDays / stdDays) * 100)) : 0;
 
   return (
@@ -284,12 +320,24 @@ export default function WorkerHistoryTab({
               if (cell.empty) {
                 return <div key={cell.key} className="min-h-[48px] rounded-xl" />;
               }
+              const cellDur = String(cell.log?.duration_status || "").toUpperCase();
+              const isForgotCell =
+                cellDur === "FORGOT_CHECKOUT_MORNING" ||
+                cellDur === "FORGOT_CHECKOUT_AFTERNOON" ||
+                Boolean(
+                  !cell.isToday &&
+                    cell.log?.check_in_time &&
+                    !cell.log?.check_out_time &&
+                    cellDur !== "ADMIN_ADJUSTED_FULL" &&
+                    cellDur !== "AUTO_ACCOUNTANT"
+                );
               return (
                 <button
                   key={cell.key}
                   type="button"
                   data-testid={`worker-heatmap-cell-${cell.isoDate}`}
                   data-heatmap-color={cell.style.colorName}
+                  data-forgot-checkout={isForgotCell ? "true" : undefined}
                   onClick={() => setSelectedDayDetail(cell)}
                   aria-label={`Ngày ${cell.dayNum} tháng ${month}: ${cell.style.badgeText}`}
                   className={`min-h-[48px] py-1 px-0.5 rounded-xl border flex flex-col items-center justify-center relative transition active:scale-95 cursor-pointer ${
@@ -298,7 +346,7 @@ export default function WorkerHistoryTab({
                 >
                   {cell.style.hasLateOrEarly && (
                     <span
-                      aria-label="Có ghi chú vào muộn hoặc ra sớm"
+                      aria-label={isForgotCell ? "Quên chấm công ra" : "Có ghi chú vào muộn hoặc ra sớm"}
                       className="absolute top-1 right-1 w-2 h-2 rounded-full bg-orange-500"
                     />
                   )}
@@ -328,18 +376,36 @@ export default function WorkerHistoryTab({
             <span>0,5 / Phép (P)</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+            <span>Đang làm (ĐL)</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-orange-500 shrink-0" />
-            <span>Vào muộn / Ra sớm</span>
+            <span>Muộn / Sớm / Quên chấm ra</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
-            <span>Vắng / KP</span>
+            <span>Vắng / KP / 0 công</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0" />
             <span>Chủ nhật / Chưa tới</span>
           </span>
         </div>
+
+        {forgotCheckoutCount > 0 && (
+          <div
+            data-testid="worker-history-forgot-checkout-alert"
+            className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 flex flex-wrap items-center gap-2 text-xs text-amber-900 dark:text-amber-200 whitespace-normal break-words"
+          >
+            <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[11px] font-extrabold shrink-0">
+              Quên chấm ra
+            </span>
+            <span className="flex-1 min-w-0 font-semibold leading-snug">
+              Có {forgotCheckoutCount} ngày thiếu giờ ra ca — chạm vào ô ngày để xem chi tiết &amp; tạo đơn bổ sung công.
+            </span>
+          </div>
+        )}
       </div>
 
       {/* STITCH SCREEN 3 — SECTION 5: BOTTOM FULL-WIDTH CRIMSON PAYSLIP CTA */}
@@ -357,108 +423,311 @@ export default function WorkerHistoryTab({
       )}
 
       {/* MODAL CHI TIẾT 1 NGÀY + NÚT BỔ SUNG CÔNG 1 CHẠM */}
-      <AppModal
-        open={Boolean(selectedDayDetail)}
-        onClose={() => setSelectedDayDetail(null)}
-        title={selectedDayDetail?.isoDate || ""}
-        subtitle="Chi tiết công ngày"
-        maxWidthClass="max-w-sm"
-        footer={
-          <div className="space-y-2">
-            {selectedDayDetail && !selectedDayDetail.isFuture && (
-              <AppButton
-                variant="warning"
-                fullWidth
-                icon={FilePlus2}
-                onClick={() => {
-                  const iso = selectedDayDetail.isoDate;
-                  const existingLog = selectedDayDetail.log;
-                  setSelectedDayDetail(null);
-                  setCorrectionModalDate({ iso, log: existingLog });
-                }}
-              >
-                Gửi đơn bổ sung công cho ngày này
-              </AppButton>
-            )}
-            <AppButton
-              variant="secondary"
-              fullWidth
-              onClick={() => setSelectedDayDetail(null)}
-            >
-              Đóng / Quay lại
-            </AppButton>
-          </div>
-        }
-      >
-        {selectedDayDetail && (
-          <div className="p-5 space-y-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
-              <span className="text-slate-700 dark:text-slate-300 font-semibold">{selectedDayDetail.style.badgeText}</span>
-              <StatusBadge type="attendance" status={selectedDayDetail.log?.status || selectedDayDetail.style.shortCode || "0"} />
-            </div>
+      {(() => {
+        const detailLog = selectedDayDetail?.log || null;
+        const detailStyle = selectedDayDetail?.style || null;
+        const detailDur = String(detailLog?.duration_status || "").toUpperCase();
+        const isForgotCheckout = Boolean(
+          selectedDayDetail &&
+            detailLog &&
+            (detailDur === "FORGOT_CHECKOUT_MORNING" ||
+              detailDur === "FORGOT_CHECKOUT_AFTERNOON" ||
+              (!selectedDayDetail.isToday &&
+                detailLog.check_in_time &&
+                !detailLog.check_out_time &&
+                detailDur !== "ADMIN_ADJUSTED_FULL" &&
+                detailDur !== "AUTO_ACCOUNTANT"))
+        );
+        const unitDayWage = Number(summary?.unit_daily_wage || summary?.standard_day_wage || 0);
+        const dayFin = selectedDayDetail
+          ? resolveDailyFinancials(detailLog, unitDayWage, detailStyle?.credit || 0)
+          : null;
+        const showCorrectionBtn = Boolean(
+          selectedDayDetail &&
+            !selectedDayDetail.isFuture &&
+            (detailStyle?.needsCorrection ||
+              isForgotCheckout ||
+              (detailStyle?.category !== "WORKING" &&
+                detailStyle?.category !== "FUTURE" &&
+                !(selectedDayDetail.isSunday && !detailLog)))
+        );
+        const shiftTitle = detailLog?.shift_label || detailStyle?.badgeText || "";
+        const showBreakdownCard = Boolean(
+          selectedDayDetail &&
+            dayFin &&
+            (detailLog ||
+              dayFin.earnedUnits > 0 ||
+              dayFin.grossDayWage > 0 ||
+              dayFin.totalPenaltyAmount > 0 ||
+              dayFin.netDayIncome !== 0 ||
+              detailStyle?.needsCorrection)
+        );
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
-                <span className="text-xs text-slate-500 dark:text-slate-400 block mb-0.5">Giờ vào ca</span>
-                <span className="text-base font-bold text-slate-900 dark:text-white font-mono">
-                  {selectedDayDetail.log?.check_in_time ? String(selectedDayDetail.log.check_in_time).slice(0, 5) : "--:--"}
-                </span>
+        return (
+          <AppModal
+            open={Boolean(selectedDayDetail)}
+            onClose={() => setSelectedDayDetail(null)}
+            title={selectedDayDetail?.isoDate || ""}
+            subtitle="Chi tiết công ngày"
+            maxWidthClass="max-w-sm"
+            footer={
+              <div className="space-y-2">
+                {showCorrectionBtn && (
+                  <AppButton
+                    data-testid="worker-day-create-supplement-btn"
+                    variant="warning"
+                    fullWidth
+                    icon={FilePlus2}
+                    onClick={() => {
+                      const iso = selectedDayDetail.isoDate;
+                      const existingLog = selectedDayDetail.log;
+                      setSelectedDayDetail(null);
+                      setCorrectionModalDate({ iso, log: existingLog });
+                    }}
+                  >
+                    Tạo đơn bổ sung công
+                  </AppButton>
+                )}
+                <AppButton
+                  variant="secondary"
+                  fullWidth
+                  onClick={() => setSelectedDayDetail(null)}
+                >
+                  Đóng / Quay lại
+                </AppButton>
               </div>
-              <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
-                <span className="text-xs text-slate-500 dark:text-slate-400 block mb-0.5">Giờ ra ca</span>
-                <span className="text-base font-bold text-slate-900 dark:text-white font-mono">
-                  {selectedDayDetail.log?.check_out_time ? String(selectedDayDetail.log.check_out_time).slice(0, 5) : "--:--"}
-                </span>
-              </div>
-            </div>
+            }
+          >
+            {selectedDayDetail && dayFin && (
+              <div className="p-4 sm:p-5 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <span className="text-slate-800 dark:text-slate-100 font-bold block whitespace-normal break-words leading-snug">
+                      {shiftTitle}
+                    </span>
+                    {isForgotCheckout && (
+                      <span
+                        data-testid="worker-day-forgot-checkout-badge"
+                        className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 text-[11px] font-extrabold whitespace-normal break-words"
+                      >
+                        Quên chấm ra
+                      </span>
+                    )}
+                  </div>
+                  <StatusBadge
+                    type="attendance"
+                    status={detailLog?.status || detailStyle.shortCode || "0"}
+                    symbolOverride={detailStyle.shortCode || "·"}
+                    labelOverride={
+                      detailStyle.category === "WORKING"
+                        ? "Đang làm việc"
+                        : isForgotCheckout
+                        ? `${formatViWorkday(dayFin.earnedUnits)} công`
+                        : detailLog?.shift_label || null
+                    }
+                  />
+                </div>
 
-            {selectedDayDetail.log?.attendance_note && (
-              <div
-                className={`p-3 rounded-2xl border text-xs font-semibold ${
-                  selectedDayDetail.log.attendance_note.toLowerCase().includes("vào muộn") ||
-                  selectedDayDetail.log.attendance_note.toLowerCase().includes("ra sớm") ||
-                  selectedDayDetail.log.attendance_note.toLowerCase().includes("quên check-out") ||
-                  selectedDayDetail.log.attendance_note.toLowerCase().includes("quá ngắn")
-                    ? "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70"
-                    : "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60"
-                }`}
-              >
-                {selectedDayDetail.log.attendance_note}
-              </div>
-            )}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+                    <span className="text-xs text-slate-500 dark:text-slate-400 block mb-0.5">Giờ vào ca</span>
+                    <span className="text-base font-bold text-slate-900 dark:text-white font-mono">
+                      {detailLog?.check_in_time ? String(detailLog.check_in_time).slice(0, 5) : "--:--"}
+                    </span>
+                  </div>
+                  <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
+                    <span className="text-xs text-slate-500 dark:text-slate-400 block mb-0.5">Giờ ra ca</span>
+                    <span className="text-base font-bold text-slate-900 dark:text-white font-mono">
+                      {detailLog?.check_out_time ? String(detailLog.check_out_time).slice(0, 5) : "--:--"}
+                    </span>
+                  </div>
+                </div>
 
-            {selectedDayDetail.log?.location_name && (
-              <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-2 text-slate-700 dark:text-slate-300">
-                <MapPin size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
-                <span className="break-words">{selectedDayDetail.log.location_name}</span>
-              </div>
-            )}
+                {/* 2-Tier Transparent Financial Breakdown Card */}
+                {showBreakdownCard && (
+                  <div
+                    data-testid="worker-day-financial-breakdown"
+                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden"
+                  >
+                    <div className="p-3 space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <span className="text-slate-700 dark:text-slate-200 font-semibold whitespace-normal break-words min-w-0 flex-1">
+                          + Tiền công đạt được ({formatViWorkday(dayFin.earnedUnits)} công)
+                        </span>
+                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
+                          {dayFin.grossDayWage > 0 ? `+${formatViCurrency(dayFin.grossDayWage)}` : formatViCurrency(0)}
+                        </span>
+                      </div>
 
-            {selectedDayDetail.log?.proxy_by && (
-              <div className="bg-blue-50 dark:bg-blue-950/40 p-3 rounded-2xl border border-blue-200 dark:border-blue-500/30 text-blue-800 dark:text-blue-200 space-y-0.5">
-                <strong className="block text-xs">Chấm công hộ bởi {selectedDayDetail.log.proxy_by}</strong>
-                {selectedDayDetail.log.proxy_note && (
-                  <span className="text-xs block">{selectedDayDetail.log.proxy_note}</span>
+                      {dayFin.dailyHolidayAmount > 0 && (
+                        <div className="flex flex-wrap items-start justify-between gap-2 text-purple-700 dark:text-purple-300 font-semibold">
+                          <span className="whitespace-normal break-words min-w-0 flex-1">Đi làm ngày lễ</span>
+                          <span className="font-mono font-bold whitespace-nowrap shrink-0">
+                            +{formatViCurrency(dayFin.dailyHolidayAmount)}
+                          </span>
+                        </div>
+                      )}
+
+                      {dayFin.dailyOtAmount > 0 && (
+                        <div className="flex flex-wrap items-start justify-between gap-2 text-indigo-700 dark:text-indigo-300 font-semibold">
+                          <span className="whitespace-normal break-words min-w-0 flex-1">Tăng ca (OT)</span>
+                          <span className="font-mono font-bold whitespace-nowrap shrink-0">
+                            +{formatViCurrency(dayFin.dailyOtAmount)}
+                          </span>
+                        </div>
+                      )}
+
+                      {dayFin.earnedUnits === 0.5 && dayFin.halfDayDeduction > 0 && (
+                        <div className="p-2 rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200/80 dark:border-sky-800/60 text-sky-900 dark:text-sky-200 font-semibold whitespace-normal break-words leading-snug">
+                          Làm nửa ngày: giảm -{formatViCurrency(dayFin.halfDayDeduction)} so với 1 công chuẩn
+                        </div>
+                      )}
+
+                      {(dayFin.lateMinutes > 0 || dayFin.latePenaltyAmount > 0) && (
+                        <div className="flex flex-wrap items-start justify-between gap-2 text-rose-600 dark:text-rose-400 font-semibold">
+                          <span className="whitespace-normal break-words min-w-0 flex-1">
+                            Đi trễ {formatViNumber(dayFin.lateMinutes, 0)} phút
+                          </span>
+                          <span className="font-mono font-bold whitespace-nowrap shrink-0">
+                            {dayFin.latePenaltyAmount > 0
+                              ? `-${formatViCurrency(dayFin.latePenaltyAmount)}`
+                              : "0 đ (miễn phạt)"}
+                          </span>
+                        </div>
+                      )}
+
+                      {(dayFin.earlyMinutes > 0 || dayFin.earlyPenaltyAmount > 0) && (
+                        <div className="flex flex-wrap items-start justify-between gap-2 text-rose-600 dark:text-rose-400 font-semibold">
+                          <span className="whitespace-normal break-words min-w-0 flex-1">
+                            Về sớm {formatViNumber(dayFin.earlyMinutes, 0)} phút
+                          </span>
+                          <span className="font-mono font-bold whitespace-nowrap shrink-0">
+                            {dayFin.earlyPenaltyAmount > 0
+                              ? `-${formatViCurrency(dayFin.earlyPenaltyAmount)}`
+                              : "0 đ"}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      className={`p-3 space-y-1 ${
+                        dayFin.netDayIncome < 0
+                          ? "bg-rose-50/90 dark:bg-rose-950/40"
+                          : "bg-slate-50/80 dark:bg-slate-950/60"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-slate-900 dark:text-white whitespace-normal break-words">
+                          Thực nhận trong ngày
+                        </span>
+                        <span
+                          data-testid="worker-day-net-income"
+                          className={`font-mono text-sm font-black whitespace-nowrap ${
+                            dayFin.netDayIncome < 0
+                              ? "text-rose-600 dark:text-rose-400"
+                              : dayFin.netDayIncome > 0
+                              ? "text-emerald-700 dark:text-emerald-300"
+                              : "text-slate-600 dark:text-slate-400"
+                          }`}
+                        >
+                          {formatSignedCurrency(dayFin.netDayIncome)}
+                        </span>
+                      </div>
+                      {dayFin.netDayIncome < 0 && (
+                        <div className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200 text-[11px] font-bold whitespace-normal break-words">
+                          Phạt đi trễ vượt tiền công ngày
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {dayFin.linkedRequests.length > 0 && (
+                  <div
+                    data-testid="worker-day-linked-requests"
+                    className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2"
+                  >
+                    <span className="font-bold text-slate-700 dark:text-slate-200 block">
+                      Đơn từ liên quan trong ngày
+                    </span>
+                    <div className="space-y-1.5">
+                      {dayFin.linkedRequests.map((req, idx) => {
+                        const reqStatus = getRequestStatusInfo(req.status);
+                        return (
+                          <div
+                            key={req.id || idx}
+                            className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="font-bold text-slate-800 dark:text-slate-100 whitespace-normal break-words">
+                                {getRequestTypeLabel(req.request_type)}
+                                {req.shift_scope ? ` (${req.shift_scope})` : ""}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[11px] font-bold whitespace-nowrap ${reqStatus.bgClass}`}
+                              >
+                                {reqStatus.label}
+                              </span>
+                            </div>
+                            {req.reason && (
+                              <p className="text-slate-600 dark:text-slate-300 whitespace-normal break-words">
+                                {req.reason}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {detailLog?.attendance_note && (
+                  <div
+                    className={`p-3 rounded-2xl border text-xs font-semibold whitespace-normal break-words ${getNoteBadgeClass(
+                      detailLog.attendance_note
+                    )}`}
+                  >
+                    {detailLog.attendance_note}
+                  </div>
+                )}
+
+                {detailLog?.location_name && (
+                  <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-start gap-2 text-slate-700 dark:text-slate-300">
+                    <MapPin size={15} className="text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                    <span className="whitespace-normal break-words">{detailLog.location_name}</span>
+                  </div>
+                )}
+
+                {detailLog?.proxy_by && (
+                  <div className="bg-blue-50 dark:bg-blue-950/40 p-3 rounded-2xl border border-blue-200 dark:border-blue-500/30 text-blue-800 dark:text-blue-200 space-y-0.5">
+                    <strong className="block text-xs whitespace-normal break-words">
+                      Chấm công hộ bởi {detailLog.proxy_by}
+                    </strong>
+                    {detailLog.proxy_note && (
+                      <span className="text-xs block whitespace-normal break-words">{detailLog.proxy_note}</span>
+                    )}
+                  </div>
+                )}
+
+                {detailLog?.field_note && (
+                  <div className="bg-amber-50 dark:bg-amber-950/40 p-3 rounded-2xl border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200 whitespace-normal break-words">
+                    <strong className="block text-xs mb-0.5">Ghi chú công trình:</strong>
+                    <span>{detailLog.field_note}</span>
+                  </div>
                 )}
               </div>
             )}
-
-            {selectedDayDetail.log?.field_note && (
-              <div className="bg-amber-50 dark:bg-amber-950/40 p-3 rounded-2xl border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-200">
-                <strong className="block text-xs mb-0.5">Ghi chú công trình:</strong>
-                <span>{selectedDayDetail.log.field_note}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </AppModal>
+          </AppModal>
+        );
+      })()}
 
       {/* MODAL BỔ SUNG CÔNG TỰ ĐỘNG ĐIỀN NGÀY TỪ HEATMAP */}
       {correctionModalDate && (
         <SmartLeaveRequestModal
           currentUser={currentUser}
           initialDate={typeof correctionModalDate === "string" ? correctionModalDate : correctionModalDate.iso}
-          initialMode="Bổ sung công / Quên chấm giờ ra"
+          initialMode="ATTENDANCE_COMPENSATION"
           initialCorrectionMode={
             correctionModalDate?.log?.check_in_time && !correctionModalDate?.log?.check_out_time
               ? "CHECK_OUT"

@@ -83,8 +83,6 @@ export default function OneTouchCheckIn({
   const [liveTodayEffective, setLiveTodayEffective] = useState(null);
   const [forgottenCheckout, setForgottenCheckout] = useState(null);
   const [attendanceSummary, setAttendanceSummary] = useState({
-    late_count: 0,
-    total_late_minutes: 0,
     on_time_count: 0,
     effective_shift_start: "",
     effective_shift_end: ""
@@ -524,9 +522,9 @@ export default function OneTouchCheckIn({
     attendanceSummary?.effective_shift_start ||
     currentUser?.custom_start_time ||
     (effectiveToday?.shift_type === "MORNING_SHIFT"
-      ? "07:30"
+      ? companyMeta.work_start || "08:00"
       : effectiveToday?.shift_type === "AFTERNOON_SHIFT"
-      ? "13:00"
+      ? companyMeta.lunch_end || "13:30"
       : effectiveToday?.shift_type === "NIGHT_SHIFT"
       ? "18:00"
       : companyMeta.work_start || "08:00");
@@ -535,9 +533,9 @@ export default function OneTouchCheckIn({
     attendanceSummary?.effective_shift_end ||
     currentUser?.custom_end_time ||
     (effectiveToday?.shift_type === "MORNING_SHIFT"
-      ? "12:00"
+      ? companyMeta.lunch_start || "12:00"
       : effectiveToday?.shift_type === "AFTERNOON_SHIFT"
-      ? "17:30"
+      ? companyMeta.work_end || "17:30"
       : effectiveToday?.shift_type === "NIGHT_SHIFT"
       ? "22:00"
       : companyMeta.work_end || "17:30");
@@ -584,12 +582,25 @@ export default function OneTouchCheckIn({
     effectiveToday?.check_out_mode || effectiveToday?.work_location_type
   );
 
+  const isWorkingInProgress =
+    effectiveCode === "WORKING" ||
+    String(effectiveToday?.duration_status || "").toUpperCase() === "WORKING_IN_PROGRESS" ||
+    String(effectiveToday?.status || "").toUpperCase() === "WORKING";
+
   const todaySessionSummary = (() => {
-    if (!hasCheckedOut) return "";
-    if (effectiveToday?.session_summary) return effectiveToday.session_summary;
-    const dur = effectiveToday?.duration_status;
+    if (!hasCheckedOut || isWorkingInProgress) return "";
+    if (effectiveToday?.session_summary && !/muộn|đi trễ/i.test(effectiveToday.session_summary)) {
+      return effectiveToday.session_summary;
+    }
+    const dur = String(effectiveToday?.duration_status || "").toUpperCase();
     if (dur === "INVALID_SHORT_DURATION") {
       return "0 công (Thời gian làm quá ngắn)";
+    }
+    if (dur === "FORGOT_CHECKOUT_MORNING") {
+      return "0,5 công (Quên chấm công ra)";
+    }
+    if (dur === "FORGOT_CHECKOUT_AFTERNOON") {
+      return "0 công (Quên chấm công ra ca chiều)";
     }
     if (effectiveToday?.work_credit !== null && effectiveToday?.work_credit !== undefined) {
       const creditNum = Number(effectiveToday.work_credit) || 0;
@@ -790,7 +801,7 @@ export default function OneTouchCheckIn({
               </div>
             )}
           </div>
-        ) : hasCheckedIn ? (
+        ) : hasCheckedIn || isWorkingInProgress ? (
           /* TRẠNG THÁI 2 — ĐÃ CHẤM CÔNG VÀO, ĐANG TRONG CA LÀM VIỆC */
           <div className="p-3.5 bg-sky-50/80 dark:bg-sky-950/40 space-y-1.5">
             <div className="flex items-start gap-2.5">
@@ -799,8 +810,8 @@ export default function OneTouchCheckIn({
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs sm:text-sm font-extrabold text-[#16A34A] dark:text-emerald-300 uppercase tracking-tight leading-snug">
-                    ✓ ĐÃ VÀO CA LÚC {checkInTimeShort}
+                  <span className="text-xs sm:text-sm font-extrabold text-[#16A34A] dark:text-emerald-300 uppercase tracking-tight leading-snug whitespace-normal break-words">
+                    {checkInTimeShort ? `✓ ĐÃ VÀO CA LÚC ${checkInTimeShort}` : "ĐANG LÀM VIỆC"}
                   </span>
                   <span
                     data-testid="checked-in-mode-badge"
@@ -812,6 +823,14 @@ export default function OneTouchCheckIn({
                   >
                     {checkInModeLabel}
                   </span>
+                  {isWorkingInProgress && (
+                    <span
+                      data-testid="checkin-working-status-badge"
+                      className="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
+                    >
+                      Đang làm việc
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs font-medium text-[#111C2D] dark:text-slate-200 leading-relaxed break-words mt-0.5">
                   Đang trong ca làm việc tại{" "}
@@ -888,9 +907,9 @@ export default function OneTouchCheckIn({
                   : hasCheckedOut
                   ? "Đã hoàn tất ca"
                   : hasCheckedIn
-                  ? Number(effectiveToday?.late_minutes || 0) > 0
-                    ? `Đang làm việc (Muộn ${effectiveToday.late_minutes}p)`
-                    : "Đang trong ca làm việc"
+                  ? "Đang trong ca làm việc"
+                  : isWorkingInProgress
+                  ? "Đang làm việc"
                   : "Chờ vào ca"}
               </span>
             </span>
