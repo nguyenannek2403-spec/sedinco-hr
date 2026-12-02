@@ -285,7 +285,7 @@ class CompanyService {
         };
     }
 
-    async updateCompanyConfig(data = {}, current_user = null, clientIp = '') {
+    async updateCompanyConfig(data = {}, current_user = null, clientIp = '', { stagedFiles = [], uploadMeta = null } = {}) {
         const payload = data && typeof data === 'object' ? data : {};
         const current = await this.getCompanyConfig(clientIp);
 
@@ -566,89 +566,120 @@ class CompanyService {
             });
         }
 
+        const hasStagedLogo = Array.isArray(stagedFiles) && stagedFiles.length > 0;
+        let uploadedLogoResult = null;
+        const cloudinaryService = require('./cloudinaryService');
+
+        // V72: Chỉ upload Logo lên Cloudinary SAU KHI toàn bộ validation các trường công ty ở trên đã vượt qua 100%.
+        if (hasStagedLogo) {
+            uploadedLogoResult = await cloudinaryService.uploadFilesPipeline({
+                files: stagedFiles,
+                rawBodyParams: uploadMeta?.rawBodyParams || {},
+                category: 'company_branding',
+                targetEmployeeId: current_user?.username || current_user?.ma_nv || 'admin',
+                currentUser: current_user,
+                ipAddress: uploadMeta?.ipAddress || '',
+                deviceId: uploadMeta?.deviceId || '',
+                userAgent: uploadMeta?.userAgent || ''
+            });
+            const uploadedLogoUrl = uploadedLogoResult?.primary?.url || null;
+            if (uploadedLogoUrl) {
+                nextLogoUrl = uploadedLogoUrl;
+                logoChanged = (nextLogoUrl || null) !== (previousLogoUrl || null);
+                columnUpdates.logo_url = nextLogoUrl;
+            }
+        }
+
         const existingRows = await query('SELECT id FROM company_settings LIMIT 1');
         let savedCompanyId = 1;
 
-        if (existingRows && existingRows.length > 0) {
-            savedCompanyId = existingRows[0].id;
-            const updateEntries = Object.entries(columnUpdates);
-            if (updateEntries.length > 0) {
-                const setClauses = updateEntries.map(([col]) => `${col} = ?`).join(', ');
-                const values = updateEntries.map(([, val]) => val);
-                await query(
-                    `UPDATE company_settings SET ${setClauses} WHERE id = ?`,
-                    [...values, savedCompanyId]
+        try {
+            if (existingRows && existingRows.length > 0) {
+                savedCompanyId = existingRows[0].id;
+                const updateEntries = Object.entries(columnUpdates);
+                if (updateEntries.length > 0) {
+                    const setClauses = updateEntries.map(([col]) => `${col} = ?`).join(', ');
+                    const values = updateEntries.map(([, val]) => val);
+                    await query(
+                        `UPDATE company_settings SET ${setClauses} WHERE id = ?`,
+                        [...values, savedCompanyId]
+                    );
+                }
+            } else {
+                const merged = { ...DEFAULT_COMPANY_SETTINGS, ...current, ...columnUpdates };
+                const nowVnParts = getVietnamDateParts();
+                const stdDays = getMonthlyStandardWorkdays(nowVnParts.month, nowVnParts.year);
+                const locs = parseAllowedLocations(
+                    merged.allowed_locations,
+                    merged.latitude,
+                    merged.longitude,
+                    merged.radius_meters
                 );
+                const primary = locs[0] || { lat: 16.0544, lng: 108.2022, radius: 500 };
+                const insRes = await query(
+                    `INSERT INTO company_settings (
+                        company_name, phone, address, tax_code, logo_url,
+                        work_start, work_end, lunch_start, lunch_end,
+                        grace_period_minutes, penalty_per_minute, penalty_fixed_block, penalty_salary_percent,
+                        late_policy_type, free_late_occurrences, late_penalty_per_minute, early_penalty_per_minute, late_penalty_amount, max_late_minutes_for_half_day,
+                        standard_work_days, probation_salary_percent, probation_allowance_full,
+                        ot_rate_weekday, ot_rate_weekend, ot_rate_holiday, custom_ot_hourly_rate,
+                        ot_calculation_mode, free_late_exempts_halfday, negative_salary_policy,
+                        insurance_rate, monthly_paid_leave_limit, log_retention_days,
+                        latitude, longitude, radius_meters,
+                        allowed_locations, office_ip_whitelist, announcement_text, announcement_updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [
+                        merged.company_name || 'CÔNG TY CỔ PHẦN VẬT LIỆU XÂY DỰNG SEDINCO',
+                        merged.phone ?? null,
+                        merged.address ?? null,
+                        merged.tax_code ?? null,
+                        merged.logo_url ?? null,
+                        merged.work_start || '08:00',
+                        merged.work_end || '17:30',
+                        merged.lunch_start || '12:00',
+                        merged.lunch_end || '13:30',
+                        merged.grace_period_minutes ?? 15,
+                        merged.penalty_per_minute ?? 2000,
+                        merged.penalty_fixed_block ?? 50000,
+                        merged.penalty_salary_percent ?? 0,
+                        merged.late_policy_type || 'PER_MINUTE',
+                        merged.free_late_occurrences ?? 3,
+                        merged.late_penalty_per_minute ?? 2000,
+                        merged.early_penalty_per_minute ?? 0,
+                        merged.late_penalty_amount ?? 50000,
+                        merged.max_late_minutes_for_half_day ?? 60,
+                        stdDays,
+                        merged.probation_salary_percent ?? 85,
+                        merged.probation_allowance_full ?? 1,
+                        merged.ot_rate_weekday ?? 1.5,
+                        merged.ot_rate_weekend ?? 2.0,
+                        merged.ot_rate_holiday ?? 3.0,
+                        merged.custom_ot_hourly_rate ?? 0,
+                        merged.ot_calculation_mode || 'APPROVED_OR_AUTO',
+                        merged.free_late_exempts_halfday ?? 0,
+                        merged.negative_salary_policy || 'CLAMP_ZERO',
+                        merged.insurance_rate ?? 10.5,
+                        merged.monthly_paid_leave_limit ?? 1,
+                        merged.log_retention_days ?? 30,
+                        primary.lat,
+                        primary.lng,
+                        primary.radius,
+                        typeof merged.allowed_locations === 'string'
+                            ? merged.allowed_locations
+                            : JSON.stringify(locs),
+                        merged.office_ip_whitelist || '',
+                        merged.announcement_text || null,
+                        merged.announcement_text ? new Date() : null
+                    ]
+                );
+                savedCompanyId = insRes?.insertId || 1;
             }
-        } else {
-            const merged = { ...DEFAULT_COMPANY_SETTINGS, ...current, ...columnUpdates };
-            const nowVnParts = getVietnamDateParts();
-            const stdDays = getMonthlyStandardWorkdays(nowVnParts.month, nowVnParts.year);
-            const locs = parseAllowedLocations(
-                merged.allowed_locations,
-                merged.latitude,
-                merged.longitude,
-                merged.radius_meters
-            );
-            const primary = locs[0] || { lat: 16.0544, lng: 108.2022, radius: 500 };
-            const insRes = await query(
-                `INSERT INTO company_settings (
-                    company_name, phone, address, tax_code, logo_url,
-                    work_start, work_end, lunch_start, lunch_end,
-                    grace_period_minutes, penalty_per_minute, penalty_fixed_block, penalty_salary_percent,
-                    late_policy_type, free_late_occurrences, late_penalty_per_minute, early_penalty_per_minute, late_penalty_amount, max_late_minutes_for_half_day,
-                    standard_work_days, probation_salary_percent, probation_allowance_full,
-                    ot_rate_weekday, ot_rate_weekend, ot_rate_holiday, custom_ot_hourly_rate,
-                    ot_calculation_mode, free_late_exempts_halfday, negative_salary_policy,
-                    insurance_rate, monthly_paid_leave_limit, log_retention_days,
-                    latitude, longitude, radius_meters,
-                    allowed_locations, office_ip_whitelist, announcement_text, announcement_updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [
-                    merged.company_name || 'CÔNG TY CỔ PHẦN VẬT LIỆU XÂY DỰNG SEDINCO',
-                    merged.phone ?? null,
-                    merged.address ?? null,
-                    merged.tax_code ?? null,
-                    merged.logo_url ?? null,
-                    merged.work_start || '08:00',
-                    merged.work_end || '17:30',
-                    merged.lunch_start || '12:00',
-                    merged.lunch_end || '13:30',
-                    merged.grace_period_minutes ?? 15,
-                    merged.penalty_per_minute ?? 2000,
-                    merged.penalty_fixed_block ?? 50000,
-                    merged.penalty_salary_percent ?? 0,
-                    merged.late_policy_type || 'PER_MINUTE',
-                    merged.free_late_occurrences ?? 3,
-                    merged.late_penalty_per_minute ?? 2000,
-                    merged.early_penalty_per_minute ?? 0,
-                    merged.late_penalty_amount ?? 50000,
-                    merged.max_late_minutes_for_half_day ?? 60,
-                    stdDays,
-                    merged.probation_salary_percent ?? 85,
-                    merged.probation_allowance_full ?? 1,
-                    merged.ot_rate_weekday ?? 1.5,
-                    merged.ot_rate_weekend ?? 2.0,
-                    merged.ot_rate_holiday ?? 3.0,
-                    merged.custom_ot_hourly_rate ?? 0,
-                    merged.ot_calculation_mode || 'APPROVED_OR_AUTO',
-                    merged.free_late_exempts_halfday ?? 0,
-                    merged.negative_salary_policy || 'CLAMP_ZERO',
-                    merged.insurance_rate ?? 10.5,
-                    merged.monthly_paid_leave_limit ?? 1,
-                    merged.log_retention_days ?? 30,
-                    primary.lat,
-                    primary.lng,
-                    primary.radius,
-                    typeof merged.allowed_locations === 'string'
-                        ? merged.allowed_locations
-                        : JSON.stringify(locs),
-                    merged.office_ip_whitelist || '',
-                    merged.announcement_text || null,
-                    merged.announcement_text ? new Date() : null
-                ]
-            );
-            savedCompanyId = insRes?.insertId || 1;
+        } catch (dbErr) {
+            if (uploadedLogoResult?.files?.length > 0) {
+                await cloudinaryService.rollbackUploadedAssets(uploadedLogoResult.files);
+            }
+            throw dbErr;
         }
 
         if (logoChanged) {

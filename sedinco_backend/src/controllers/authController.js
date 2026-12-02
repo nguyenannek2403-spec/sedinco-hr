@@ -195,8 +195,15 @@ class AuthController {
 
     async updateSelfAvatar(req, res, next) {
         try {
-            const { avatar_url } = req.body || {};
-            const result = await authService.updateSelfAvatar(req.user, avatar_url);
+            const { resolveIncomingPayloadAndFiles } = require('../utils/multipartHelper');
+            const { body: incomingBody, files, uploadMeta } = await resolveIncomingPayloadAndFiles(req, {
+                allowedFieldNames: ['file', 'files', 'avatar']
+            });
+            const rawAvatarUrl = incomingBody?.avatar_url === 'null' ? null : incomingBody?.avatar_url;
+            const result = await authService.updateSelfAvatar(req.user, rawAvatarUrl, {
+                stagedFiles: files,
+                uploadMeta
+            });
             return res.json({
                 success: true,
                 message: result.message,
@@ -209,12 +216,23 @@ class AuthController {
 
     async updateAvatar(req, res, next) {
         try {
-            const { ma_nv, avatar_url } = req.body || {};
+            const { resolveIncomingPayloadAndFiles } = require('../utils/multipartHelper');
+            const { body: incomingBody, files, uploadMeta } = await resolveIncomingPayloadAndFiles(req, {
+                allowedFieldNames: ['file', 'files', 'avatar']
+            });
+            const { ma_nv, avatar_url } = incomingBody || {};
+            const rawAvatarUrl = avatar_url === 'null' ? null : avatar_url;
             if (!ma_nv) {
-                const result = await authService.updateSelfAvatar(req.user, avatar_url);
+                const result = await authService.updateSelfAvatar(req.user, rawAvatarUrl, {
+                    stagedFiles: files,
+                    uploadMeta
+                });
                 return res.json({ success: true, message: result.message, data: result.data });
             }
-            const result = await authService.updateAvatar(ma_nv, avatar_url, req.user);
+            const result = await authService.updateAvatar(ma_nv, rawAvatarUrl, req.user, {
+                stagedFiles: files,
+                uploadMeta
+            });
             if (!result.success) {
                 return res.status(403).json({ success: false, message: result.message });
             }

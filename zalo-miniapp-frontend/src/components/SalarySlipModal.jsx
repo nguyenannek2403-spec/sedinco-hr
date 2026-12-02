@@ -13,12 +13,13 @@ import {
   ChevronDown,
   ChevronUp,
   FileSpreadsheet,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Trash2,
+  Loader2
 } from "lucide-react";
 import { safeGet, safePost, generateIdempotencyKey } from "../utils/api";
 import { exportEmployeeSalaryExcel } from "../utils/salaryExcelExport";
-import { zaloMediaService } from "../services/zalo-media.service";
-import { isZaloMiniAppRuntime } from "../services/zalo-sdk-core";
+import { useLocalMediaPicker } from "../hooks/useLocalMediaPicker";
 import { formatViWorkday, formatViNumber } from "../utils/viNumberFormat";
 import {
   getMonthlyStandardWorkdays,
@@ -128,11 +129,24 @@ export default function SalarySlipModal({
   const [adminResponse, setAdminResponse] = useState(initialItem?.admin_response || "");
   const [resolving, setResolving] = useState(false);
 
-  const fileInputRef = useRef(null);
   const disputeSectionRef = useRef(null);
   const submittingRef = useRef(false);
   const resolvingRef = useRef(false);
   const fetchSeqRef = useRef(0);
+
+  const disputePicker = useLocalMediaPicker({
+    allowPdf: true,
+    allowVideo: true,
+    maxEdge: 1200,
+    quality: 0.78,
+    onPicked: (staged) => {
+      setMediaNotice(`Đã chọn tệp (${staged.filename}). Chỉ tải lên khi bấm Gửi báo cáo.`);
+    },
+    onError: (msg) => {
+      setMediaNotice("");
+      notify(msg, "warning");
+    }
+  });
 
   useEffect(() => {
     setActiveMaNv(propMaNv);
@@ -396,80 +410,6 @@ export default function SalarySlipModal({
     [displayedDailyRows]
   );
 
-  const handleSelectEvidenceFile = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      const mime = String(file.type || "").toLowerCase();
-      if (mime.startsWith("image/") || mime.startsWith("video/") || mime === "application/pdf") {
-        setMediaNotice(
-          mime.startsWith("video/")
-            ? "Đang tải video minh chứng lên Cloudinary an toàn..."
-            : "Đang kiểm tra & tải tệp minh chứng lên Cloudinary an toàn..."
-        );
-        const uploadRes = await zaloMediaService.uploadBrowserEvidenceFile(file, {
-          category: "accounting_attachment",
-          referenceDate: `${nam}-${String(thang).padStart(2, "0")}-01`,
-          maxWidth: 900,
-          maxHeight: 900,
-          quality: 0.72,
-          allowPdf: true,
-          allowVideo: true
-        });
-        if (uploadRes.ok && uploadRes.data?.url) {
-          setEvidenceMedia(uploadRes.data.url);
-          setMediaNotice(uploadRes.message || "Đã đính kèm tệp minh chứng an toàn.");
-        } else {
-          notify(uploadRes.message || "Không thể xử lý tệp minh chứng.", "error");
-          setMediaNotice("");
-        }
-      } else {
-        notify("Chỉ hỗ trợ hình ảnh (JPEG/PNG/WebP), PDF hoặc video MP4/WebM.", "warning");
-      }
-    } catch (err) {
-      notify("Lỗi xử lý tệp đính kèm: " + err.message, "error");
-    } finally {
-      try {
-        e.target.value = "";
-      } catch {}
-    }
-  };
-
-  const handlePickDisputeMedia = async (sourceType) => {
-    const preferredSource = sourceType?.[0] === "camera" ? "camera" : "album";
-    if (isZaloMiniAppRuntime()) {
-      setMediaNotice("Đang mở trình chọn minh chứng Zalo...");
-      const res = await zaloMediaService.pickZaloMediaAndUpload({
-        preferredSource,
-        category: "accounting_attachment",
-        referenceDate: `${nam}-${String(thang).padStart(2, "0")}-01`,
-        maxWidth: 900,
-        maxHeight: 900,
-        quality: 0.72
-      });
-      if (res.ok && res.data?.url) {
-        setEvidenceMedia(res.data.url);
-        setMediaNotice(res.message || "Đã đính kèm ảnh minh chứng");
-        return;
-      }
-      if (res.message) {
-        notify(res.message, "warning");
-      }
-      setMediaNotice("");
-    }
-    if (fileInputRef.current) {
-      if (preferredSource === "camera") {
-        fileInputRef.current.setAttribute("accept", "image/*");
-        fileInputRef.current.setAttribute("capture", "environment");
-      } else {
-        fileInputRef.current.setAttribute("accept", "image/*,video/*");
-        fileInputRef.current.removeAttribute("capture");
-      }
-      fileInputRef.current.click();
-    }
-  };
-
   const handleConfirmSalary = async () => {
     if (submittingRef.current) return;
     submittingRef.current = true;
@@ -580,9 +520,20 @@ export default function SalarySlipModal({
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      const res = await safePost(
-        "/payroll/confirm",
-        {
+      const stagedFile = disputePicker.stagedMedia?.file || null;
+      let bodyPayload;
+      if (stagedFile) {
+        const formData = new FormData();
+        formData.append("month", String(thang));
+        formData.append("year", String(nam));
+        formData.append("action", "DISPUTE");
+        formData.append("status", "DISPUTED");
+        formData.append("note", disputeReason.trim());
+        formData.append("dispute_reason", disputeReason.trim());
+        formData.append("file", stagedFile, disputePicker.stagedMedia.filename || stagedFile.name || "evidence.jpg");
+        bodyPayload = formData;
+      } else {
+        bodyPayload = {
           month: thang,
           year: nam,
           action: "DISPUTE",
@@ -590,10 +541,14 @@ export default function SalarySlipModal({
           note: disputeReason.trim(),
           dispute_reason: disputeReason.trim(),
           dispute_evidence_media: evidenceMedia || null
-        },
-        { idempotencyKey: generateIdempotencyKey("pay_dispute") }
-      );
+        };
+      }
+
+      const res = await safePost("/payroll/confirm", bodyPayload, {
+        idempotencyKey: generateIdempotencyKey("pay_dispute")
+      });
       if (res?.success) {
+        disputePicker.clearStagedMedia();
         setConfirmStatus("DISPUTED");
         setDisputeStatus("OPEN");
         setLoadedItem((prev) =>
@@ -1331,33 +1286,77 @@ export default function SalarySlipModal({
                   </div>
 
                   <div className="space-y-2">
-                    <span className="block text-xs font-bold text-slate-700 dark:text-slate-200">
-                      Đính kèm Ảnh (&lt;50KB) hoặc Video (&lt;800KB):
-                    </span>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <AppButton
-                        variant="secondary"
-                        icon={Camera}
-                        onClick={() => handlePickDisputeMedia(["camera"])}
-                        className="min-h-[44px] text-xs px-3 py-2 whitespace-nowrap"
-                      >
-                        Chụp ảnh
-                      </AppButton>
-                      <AppButton
-                        variant="secondary"
-                        icon={ImageIcon}
-                        onClick={() => handlePickDisputeMedia(["album"])}
-                        className="min-h-[44px] text-xs px-3 py-2 whitespace-nowrap"
-                      >
-                        <Video size={14} className="inline mr-1" />
-                        Chọn tệp
-                      </AppButton>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                        Đính kèm Ảnh / PDF / Video minh chứng (tùy chọn):
+                      </span>
+                      {disputePicker.stagedMedia && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            disputePicker.clearStagedMedia();
+                            setMediaNotice("");
+                          }}
+                          className="text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 cursor-pointer"
+                        >
+                          <Trash2 size={12} />
+                          <span>Xóa tệp</span>
+                        </button>
+                      )}
                     </div>
+
+                    {disputePicker.isPreparing ? (
+                      <div className="py-2 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        <Loader2 className="w-4 h-4 animate-spin text-[#E11D48]" />
+                        <span>Đang chuẩn bị xem trước tệp...</span>
+                      </div>
+                    ) : disputePicker.stagedMedia ? (
+                      <div className="space-y-1.5">
+                        <SecureMediaPreview
+                          src={disputePicker.stagedMedia.previewUrl}
+                          mimeType={disputePicker.stagedMedia.mimeType}
+                          filename={disputePicker.stagedMedia.filename}
+                          className="w-full max-h-40 object-contain rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <AppButton
+                          type="button"
+                          variant="secondary"
+                          icon={Camera}
+                          onClick={() => disputePicker.openCamera()}
+                          className="min-h-[44px] text-xs px-3 py-2 whitespace-nowrap"
+                        >
+                          Chụp ảnh
+                        </AppButton>
+                        <AppButton
+                          type="button"
+                          variant="secondary"
+                          icon={ImageIcon}
+                          onClick={() => disputePicker.openGallery()}
+                          className="min-h-[44px] text-xs px-3 py-2 whitespace-nowrap"
+                        >
+                          <Video size={14} className="inline mr-1" />
+                          Chọn tệp
+                        </AppButton>
+                      </div>
+                    )}
                     <input
-                      ref={fileInputRef}
+                      ref={disputePicker.cameraInputRef}
                       type="file"
-                      accept="image/jpeg,image/png,image/webp,application/pdf,video/mp4,video/webm"
-                      onChange={handleSelectEvidenceFile}
+                      accept="image/*"
+                      capture="environment"
+                      data-testid="dispute-camera-file-input"
+                      onChange={disputePicker.handleFileInputChange}
+                      className="hidden"
+                    />
+                    <input
+                      ref={disputePicker.galleryInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,application/pdf,video/mp4,video/webm,.pdf"
+                      data-testid="dispute-gallery-file-input"
+                      onChange={disputePicker.handleFileInputChange}
                       className="hidden"
                     />
                     {mediaNotice && (

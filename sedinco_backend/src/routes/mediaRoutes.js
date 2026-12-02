@@ -7,7 +7,8 @@ const { idempotencyMiddleware } = require('../middlewares/idempotencyMiddleware'
 // Cấu hình công khai tối thiểu cho client (không bao giờ trả API Secret)
 router.get('/config', authenticateToken, requireAuth, (req, res, next) => mediaController.getConfig(req, res, next));
 
-// Cổng upload tập trung (multipart/form-data fieldname="file" & JSON fallback)
+// [LEGACY_COMPAT] Endpoint upload rời giữ lại tương thích ngược cho bản Zalo Live cũ & bộ test;
+// Toàn bộ Frontend V72 chỉ gửi tệp đính kèm trực tiếp qua multipart/form-data tại nút Lưu chính.
 router.post('/upload', authenticateToken, requireAuth, idempotencyMiddleware(), (req, res, next) => mediaController.upload(req, res, next));
 
 // Danh sách tài liệu hồ sơ nhân viên (RBAC chặt chẽ)

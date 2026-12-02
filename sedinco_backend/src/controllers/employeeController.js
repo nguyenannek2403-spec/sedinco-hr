@@ -41,8 +41,49 @@ class EmployeeController {
 
     async updateEmployee(req, res, next) {
         try {
-            await employeeService.updateEmployee(req.params.id, req.body, req.user);
-            return res.json({ success: true, message: 'Cập nhật thông tin nhân viên thành công!' });
+            const { resolveIncomingPayloadAndFiles, parseFormBoolean, parseFormJson } = require('../utils/multipartHelper');
+            const { isMultipart, body: incomingBody, files, uploadMeta } = await resolveIncomingPayloadAndFiles(req, {
+                allowedFieldNames: ['file', 'files', 'avatar', 'documents']
+            });
+            const payload = incomingBody && typeof incomingBody === 'object' ? { ...incomingBody } : {};
+            if (isMultipart) {
+                if (payload.has_insurance !== undefined) payload.has_insurance = parseFormBoolean(payload.has_insurance, true);
+                if (payload.keep_logs !== undefined) payload.keep_logs = parseFormBoolean(payload.keep_logs, false);
+                if (payload.is_locked !== undefined) payload.is_locked = parseFormBoolean(payload.is_locked, false);
+                if (typeof payload.custom_allowances === 'string') {
+                    payload.custom_allowances = parseFormJson(payload.custom_allowances, []);
+                }
+                if (payload.avatar_url === 'null') payload.avatar_url = null;
+            }
+            const avatarFiles = files.filter((f) => ['file', 'avatar'].includes(f.fieldname));
+            const documentFiles = files.filter((f) => ['files', 'documents'].includes(f.fieldname));
+            const result = await employeeService.updateEmployee(req.params.id, payload, req.user, {
+                stagedAvatarFiles: avatarFiles,
+                stagedDocumentFiles: documentFiles,
+                uploadMeta
+            });
+            return res.json({
+                success: true,
+                message: 'Cập nhật thông tin nhân viên thành công!',
+                ...(result?.data ? { data: result.data } : {})
+            });
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async uploadEmployeeDocuments(req, res, next) {
+        try {
+            const { resolveIncomingPayloadAndFiles } = require('../utils/multipartHelper');
+            const { files, uploadMeta } = await resolveIncomingPayloadAndFiles(req, {
+                allowedFieldNames: ['file', 'files', 'documents']
+            });
+            const result = await employeeService.uploadEmployeeDocuments(req.params.ma_nv, files, req.user, uploadMeta);
+            return res.status(201).json({
+                success: true,
+                message: `Đã lưu ${result.count} giấy tờ vào hồ sơ nhân viên an toàn!`,
+                data: result
+            });
         } catch (err) {
             next(err);
         }

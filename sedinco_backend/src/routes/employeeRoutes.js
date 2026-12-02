@@ -57,8 +57,9 @@ router.post('/:ma_nv/resolve-devices', authenticateToken, requireRole(['admin'])
 router.put('/:ma_nv/status', authenticateToken, requirePermission('employee_status_manage'), (req, res, next) => employeeController.updateEmployeeStatus(req, res, next));
 router.post('/:id/toggle-lock', authenticateToken, requirePermission('employee_status_manage'), (req, res, next) => employeeController.updateEmployeeStatus(req, res, next));
 
-// 6. Cập nhật hồ sơ nhân sự (Yêu cầu permission: employee_edit)
+// 6. Cập nhật hồ sơ nhân sự (Yêu cầu permission: employee_edit, hỗ trợ multipart/form-data)
 router.put('/:id', authenticateToken, requirePermission('employee_edit'), (req, res, next) => employeeController.updateEmployee(req, res, next));
+router.post('/:ma_nv/documents', authenticateToken, requirePermission('employee_edit'), (req, res, next) => employeeController.uploadEmployeeDocuments(req, res, next));
 
 // 7. Xóa hồ sơ nhân sự (Yêu cầu permission: employee_delete)
 router.delete('/:id', authenticateToken, requirePermission('employee_delete'), (req, res, next) => employeeController.deleteEmployee(req, res, next));

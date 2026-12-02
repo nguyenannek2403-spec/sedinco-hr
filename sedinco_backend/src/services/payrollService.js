@@ -511,7 +511,19 @@ class PayrollService {
         return this.getMyPayroll(cleanMaNv, month, year);
     }
 
-    async confirmOrDisputeSalary({ ma_nv, month, year, status, action, note, dispute_reason, dispute_evidence_media, current_user = null }) {
+    async confirmOrDisputeSalary({
+        ma_nv,
+        month,
+        year,
+        status,
+        action,
+        note,
+        dispute_reason,
+        dispute_evidence_media,
+        stagedFiles = [],
+        uploadMeta = null,
+        current_user = null
+    }) {
         const m = parseInt(month, 10) || (new Date().getMonth() + 1);
         const y = parseInt(year, 10) || new Date().getFullYear();
 
@@ -561,11 +573,44 @@ class PayrollService {
             });
         }
 
+        const hasStagedFiles = normalizedStatus === 'DISPUTED' && Array.isArray(stagedFiles) && stagedFiles.length > 0 && !validatedDisputeMedia;
+        if (hasStagedFiles) {
+            const preExistingRows = await query(
+                'SELECT id, salary_confirm_status, payout_status, dispute_status, received_at FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? LIMIT 1',
+                [ma_nv, m, y]
+            );
+            const preExisting = preExistingRows?.[0] || null;
+            if (preExisting && resolveIsOpenDispute(preExisting) && preExisting.salary_confirm_status === 'DISPUTED' && preExisting.payout_status === 'DISPUTED') {
+                const err = new Error(`Bạn đã gửi khiếu nại bảng lương Tháng ${m}/${y} trước đó và đang chờ giải quyết. Vui lòng không gửi trùng!`);
+                err.statusCode = 409;
+                err.code = 'DUPLICATE_SALARY_DISPUTE';
+                throw err;
+            }
+        }
+
+        let uploadedDisputeMedia = null;
+        const cloudinaryService = require('./cloudinaryService');
+        if (hasStagedFiles) {
+            uploadedDisputeMedia = await cloudinaryService.uploadFilesPipeline({
+                files: stagedFiles,
+                rawBodyParams: uploadMeta?.rawBodyParams || {},
+                category: 'accounting_attachment',
+                referenceDate: `${y}-${String(m).padStart(2, '0')}-01`,
+                targetEmployeeId: ma_nv,
+                currentUser: current_user,
+                ipAddress: uploadMeta?.ipAddress || '',
+                deviceId: uploadMeta?.deviceId || '',
+                userAgent: uploadMeta?.userAgent || ''
+            });
+            validatedDisputeMedia = uploadedDisputeMedia?.primary?.url || null;
+        }
+
         const stdDays = getMonthlyStandardWorkdays(m, y);
 
         let finalPayoutStatus = normalizedStatus;
         let savedReceivedAt = null;
-        await withTransaction(async (txQuery) => {
+        try {
+            await withTransaction(async (txQuery) => {
             const existingRows = await txQuery(
                 'SELECT id, salary_confirm_status, payout_status, payment_status, dispute_status, received_at FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? FOR UPDATE',
                 [ma_nv, m, y]
@@ -721,6 +766,12 @@ class PayrollService {
                 `${m}-${y}`
             ]);
         });
+        } catch (dbErr) {
+            if (uploadedDisputeMedia?.files?.length > 0) {
+                await cloudinaryService.rollbackUploadedAssets(uploadedDisputeMedia.files);
+            }
+            throw dbErr;
+        }
 
         await logAuditEvent({
             actor_id: ma_nv,
@@ -738,7 +789,7 @@ class PayrollService {
                 status: normalizedStatus,
                 payout_status: finalPayoutStatus,
                 dispute_reason: normalizedStatus === 'DISPUTED' ? rawNoteText : undefined,
-                has_evidence_media: Boolean(dispute_evidence_media)
+                has_evidence_media: Boolean(validatedDisputeMedia)
             }
         });
 

@@ -6,10 +6,6 @@ import {
   getLocation as zmpGetLocation,
   openBioAuthentication as zmpOpenBioAuthentication,
   checkStateBioAuthentication as zmpCheckStateBioAuthentication,
-  chooseImage as zmpChooseImage,
-  openMediaPicker as zmpOpenMediaPicker,
-  checkZaloCameraPermission as zmpCheckCameraPermission,
-  requestCameraPermission as zmpRequestCameraPermission,
   getSystemInfo as zmpGetSystemInfo,
   vibrate as zmpVibrate,
   getNetworkType as zmpGetNetworkType,
@@ -119,53 +115,6 @@ export const realSdkAdapter = {
         raw: err
       };
     }
-  },
-
-  async checkCameraPermission() {
-    if (!isInsideZaloRuntime()) {
-      return { userAllow: true, source: "browser" };
-    }
-    if (typeof zmpCheckCameraPermission !== "function") {
-      return { userAllow: true, source: "fallback" };
-    }
-    const res = await zmpCheckCameraPermission({});
-    return { userAllow: Boolean(res?.userAllow), source: "zmp", raw: res };
-  },
-
-  async requestCameraPermission() {
-    if (!isInsideZaloRuntime()) {
-      return { userAllow: true, source: "browser" };
-    }
-    if (typeof zmpRequestCameraPermission !== "function") {
-      return { userAllow: false, source: "unsupported" };
-    }
-    const res = await zmpRequestCameraPermission({});
-    return { userAllow: Boolean(res?.userAllow), source: "zmp", raw: res };
-  },
-
-  async openMediaPicker({
-    type = "photo",
-    serverUploadUrl = "",
-    maxItemSize = 5 * 1024 * 1024,
-    maxSelectItem = 1
-  } = {}) {
-    if (!isInsideZaloRuntime() || typeof zmpOpenMediaPicker !== "function") {
-      throw {
-        code: "NOT_IN_ZALO_RUNTIME",
-        message: "openMediaPicker chỉ khả dụng bên trong ứng dụng Zalo."
-      };
-    }
-    const payload = {
-      type,
-      maxItemSize,
-      maxSelectItem,
-      ...(serverUploadUrl ? { serverUploadUrl } : {})
-    };
-    const res = await zmpOpenMediaPicker(payload);
-    return {
-      data: res?.data ?? [],
-      raw: res
-    };
   },
 
   async getLocation() {
@@ -324,26 +273,6 @@ export const realSdkAdapter = {
       throw {
         code: "BIO_AUTH_FAILED",
         message: "Xác nhận vân tay / khuôn mặt chưa thành công. Vui lòng thử lại.",
-        raw: err
-      };
-    }
-  },
-
-  async chooseImage({ count = 1, sourceType = ["camera"], cameraType = "front" } = {}) {
-    try {
-      const res = await zmpChooseImage({
-        count,
-        sourceType,
-        ...(cameraType ? { cameraType } : {})
-      });
-      return {
-        filePaths: res?.filePaths || []
-      };
-    } catch (err) {
-      console.warn("[RealSDK] chooseImage error:", err);
-      throw {
-        code: "IMAGE_PICK_FAILED",
-        message: "Không thể chụp hoặc chọn ảnh từ máy.",
         raw: err
       };
     }

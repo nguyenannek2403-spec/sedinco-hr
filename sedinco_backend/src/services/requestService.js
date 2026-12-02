@@ -1032,6 +1032,9 @@ class RequestService {
         check_out_time = null,
         ot_hours = null,
         evidence_image = null,
+        stagedFiles = [],
+        media_category = null,
+        uploadMeta = null,
         current_user = null
     }) {
         // Chỉ Admin mới được tạo đơn hộ nhân viên khác
@@ -1122,7 +1125,7 @@ class RequestService {
             throw error;
         }
 
-        const cleanEvidenceImage = validateMediaReference(evidence_image, {
+        const cleanEvidenceImageInput = validateMediaReference(evidence_image, {
             maxInlineBytes: 185 * 1024,
             allowNull: true
         });
@@ -1288,7 +1291,131 @@ class RequestService {
         const candidateStartMs = startDatetimeVal ? new Date(startDatetimeVal.replace(' ', 'T') + '+07:00').getTime() : null;
         const candidateEndMs = endDatetimeVal ? new Date(endDatetimeVal.replace(' ', 'T') + '+07:00').getTime() : null;
 
-        const txResult = await withTransaction(async (txQuery) => {
+        // V72: Kiểm tra trước trạng thái tài khoản, trùng giờ & hạn mức phép TRƯỚC KHI upload lên Cloudinary
+        const hasStagedFiles = Array.isArray(stagedFiles) && stagedFiles.length > 0;
+        if (hasStagedFiles) {
+            const preEmpRows = await query(
+                'SELECT ho_ten, is_locked, status FROM employees WHERE ma_nv = ? LIMIT 1',
+                [targetId]
+            );
+            if (!preEmpRows || preEmpRows.length === 0) {
+                const error = new Error(`Không tìm thấy nhân viên ${targetId}!`);
+                error.statusCode = 404;
+                throw error;
+            }
+            const preEmp = preEmpRows[0];
+            if (preEmp.status === 'inactive' || preEmp.is_locked === 1 || preEmp.is_locked === true) {
+                const error = new Error(`Tài khoản nhân viên ${targetId} đang bị TẠM KHÓA. Không thể tạo đơn!`);
+                error.statusCode = 403;
+                throw error;
+            }
+
+            const preOverlaps = await query(
+                `SELECT id, request_type, status, shift_scope, estimated_units,
+                        DATE_FORMAT(request_date, '%Y-%m-%d') as req_date,
+                        DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                        DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
+                 FROM requests
+                 WHERE employee_id = ?
+                   AND status IN ('pending', 'approved')
+                   AND (
+                       (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+                       OR (request_date >= ? AND request_date <= ?)
+                   )`,
+                [targetId, `${effectiveEndIso} 23:59:59`, `${startIso} 00:00:00`, startIso, effectiveEndIso]
+            );
+            for (const row of preOverlaps || []) {
+                const existingCat = classifyRequestCategory(row.request_type, row.shift_scope);
+                const isAdvanceDuplicate =
+                    reqCategory === 'SALARY_ADVANCE' &&
+                    existingCat === 'SALARY_ADVANCE' &&
+                    row.req_date === startIso &&
+                    String(row.status || '').toLowerCase() === 'pending';
+
+                let hasTimeOverlap = true;
+                if (reqCategory !== 'SALARY_ADVANCE' && candidateStartMs !== null && candidateEndMs !== null) {
+                    const exRange = resolveRowWindowEpochRange(row, schedule);
+                    if (exRange) {
+                        hasTimeOverlap = candidateStartMs < exRange.endMs && exRange.startMs < candidateEndMs;
+                    }
+                }
+                const isRegularConflict =
+                    reqCategory !== 'SALARY_ADVANCE' &&
+                    hasTimeOverlap &&
+                    (existingCat === reqCategory ||
+                        (reqCategory === 'OTHER' && String(row.request_type || '').toLowerCase() === cleanType.toLowerCase()));
+                if (isAdvanceDuplicate || isRegularConflict) {
+                    const error = new Error(
+                        isAdvanceDuplicate
+                            ? 'Bạn đang có một đơn xin ứng lương ngày này chờ duyệt, vui lòng chờ xử lý trước khi gửi thêm!'
+                            : 'Bạn đã có đơn trùng khung thời gian này đang chờ duyệt hoặc đã được duyệt, không thể gửi trùng!'
+                    );
+                    error.statusCode = 409;
+                    error.code = 'DUPLICATE_REQUEST';
+                    throw error;
+                }
+            }
+
+            if (isPaidLeaveRequestType(cleanType)) {
+                const monthlyQuota = await getMonthlyLeaveQuota(query);
+                const unitsByMonth = new Map();
+                for (const iso of impactedDates) {
+                    const [yStr, mStr] = iso.split('-');
+                    const ymKey = `${yStr}-${mStr}`;
+                    const dateInfo = metrics.perDateUnits.get(iso);
+                    const dayUnit = dateInfo ? dateInfo.unit : 1;
+                    if (!unitsByMonth.has(ymKey)) {
+                        unitsByMonth.set(ymKey, { y: Number(yStr), m: Number(mStr), addUnits: 0 });
+                    }
+                    unitsByMonth.get(ymKey).addUnits += dayUnit;
+                }
+                for (const { y, m, addUnits } of unitsByMonth.values()) {
+                    const usage = await getMonthlyPaidLeaveUsage(query, targetId, m, y, { lockRows: false, cs: schedule });
+                    if (usage.committedCount >= monthlyQuota - 1e-6 || (usage.committedCount + addUnits) > monthlyQuota + 1e-6) {
+                        const error = new Error(
+                            `Bạn đã dùng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Vui lòng chọn Nghỉ không lương nếu cần nghỉ thêm.`
+                        );
+                        error.statusCode = 400;
+                        error.code = 'MONTHLY_PAID_LEAVE_EXCEEDED';
+                        throw error;
+                    }
+                }
+            }
+        }
+
+        // Upload tệp đính kèm lên Cloudinary CHỈ SAU KHI toàn bộ validation đã hợp lệ
+        let cleanEvidenceImage = cleanEvidenceImageInput;
+        let uploadedMediaResult = null;
+        const cloudinaryService = require('./cloudinaryService');
+        if (hasStagedFiles && !cleanEvidenceImage) {
+            const defaultCat =
+                reqCategory === 'ATTENDANCE_COMPENSATION'
+                    ? (cleanCorrectionMode === 'SHIFT_CHANGE' ? 'shift_change_evidence' : 'attendance_adjustment')
+                    : reqCategory === 'OVERTIME'
+                        ? 'overtime_evidence'
+                        : reqCategory === 'BUSINESS_TRIP'
+                            ? 'business_trip_document'
+                            : ['PAID_LEAVE', 'KP_LEAVE', 'SICK_LEAVE'].includes(reqCategory)
+                                ? 'leave_evidence'
+                                : 'employee_attachment';
+
+            uploadedMediaResult = await cloudinaryService.uploadFilesPipeline({
+                files: stagedFiles,
+                rawBodyParams: uploadMeta?.rawBodyParams || {},
+                category: media_category || defaultCat,
+                referenceDate: startIso,
+                targetEmployeeId: targetId,
+                currentUser: current_user,
+                ipAddress: uploadMeta?.ipAddress || '',
+                deviceId: uploadMeta?.deviceId || '',
+                userAgent: uploadMeta?.userAgent || ''
+            });
+            cleanEvidenceImage = uploadedMediaResult?.primary?.url || null;
+        }
+
+        let txResult;
+        try {
+            txResult = await withTransaction(async (txQuery) => {
             // Khóa dòng nhân viên để serialize mọi request tạo đơn đồng thời của cùng 1 người
             const empRows = await txQuery(
                 'SELECT ho_ten, is_locked, status FROM employees WHERE ma_nv = ? FOR UPDATE',
@@ -1455,6 +1582,12 @@ class RequestService {
                 employee_name: emp.ho_ten || targetId
             };
         });
+        } catch (dbErr) {
+            if (uploadedMediaResult?.files?.length > 0) {
+                await cloudinaryService.rollbackUploadedAssets(uploadedMediaResult.files);
+            }
+            throw dbErr;
+        }
 
         if (current_user) {
             await logAuditEvent({

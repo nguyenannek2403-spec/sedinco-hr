@@ -212,12 +212,13 @@ app.use((req, res, next) => {
         next();
     };
 
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct.startsWith('multipart/form-data')) {
+        // Để Busboy đọc trực tiếp luồng multipart/form-data mà không nạp toàn bộ payload vào RAM
+        return next();
+    }
+
     if (req.path.startsWith('/api/media')) {
-        const ct = String(req.headers['content-type'] || '').toLowerCase();
-        if (ct.startsWith('multipart/form-data')) {
-            // Để Busboy đọc trực tiếp luồng multipart/form-data mà không nạp toàn bộ payload vào RAM
-            return next();
-        }
         return mediaJsonParser(req, res, (err) => {
             if (err) return next(err);
             mediaUrlParser(req, res, done);

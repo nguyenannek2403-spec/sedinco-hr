@@ -1142,15 +1142,18 @@ class AuthService {
         return { success: true, message: 'Đã đặt lại mật khẩu và thu hồi phiên đăng nhập cũ!' };
     }
 
-    async updateSelfAvatar(current_user, rawAvatarUrl) {
+    async updateSelfAvatar(current_user, rawAvatarUrl, { stagedFiles = [], uploadMeta = null } = {}) {
         if (!current_user) {
             const err = new Error('Chưa đăng nhập!');
             err.statusCode = 401;
             throw err;
         }
-        const cleanAvatar = sanitizeAvatarInput(rawAvatarUrl);
+        const hasStagedFiles = Array.isArray(stagedFiles) && stagedFiles.length > 0;
+        let cleanAvatar = hasStagedFiles ? null : sanitizeAvatarInput(rawAvatarUrl);
         const mediaLifecycleService = require('./mediaLifecycleService');
+        const cloudinaryService = require('./cloudinaryService');
         let prevAvatar = null;
+        let uploadedMedia = null;
 
         if (current_user.ma_nv) {
             const prevRows = await query('SELECT avatar_url FROM employees WHERE ma_nv = ? LIMIT 1', [current_user.ma_nv]).catch(() => []);
@@ -1160,7 +1163,27 @@ class AuthService {
                 throw err;
             }
             prevAvatar = prevRows[0].avatar_url || null;
-            await query('UPDATE employees SET avatar_url = ? WHERE ma_nv = ?', [cleanAvatar, current_user.ma_nv]);
+            if (hasStagedFiles) {
+                uploadedMedia = await cloudinaryService.uploadFilesPipeline({
+                    files: stagedFiles,
+                    rawBodyParams: uploadMeta?.rawBodyParams || {},
+                    category: 'employee_avatar',
+                    targetEmployeeId: current_user.ma_nv,
+                    currentUser: current_user,
+                    ipAddress: uploadMeta?.ipAddress || '',
+                    deviceId: uploadMeta?.deviceId || '',
+                    userAgent: uploadMeta?.userAgent || ''
+                });
+                cleanAvatar = uploadedMedia?.primary?.url || null;
+            }
+            try {
+                await query('UPDATE employees SET avatar_url = ? WHERE ma_nv = ?', [cleanAvatar, current_user.ma_nv]);
+            } catch (dbErr) {
+                if (uploadedMedia?.files?.length > 0) {
+                    await cloudinaryService.rollbackUploadedAssets(uploadedMedia.files);
+                }
+                throw dbErr;
+            }
             invalidateUserCache(current_user.ma_nv);
             if (cleanAvatar) {
                 await mediaLifecycleService.bindAssetToEntity({
@@ -1185,7 +1208,27 @@ class AuthService {
                 throw err;
             }
             prevAvatar = prevRows[0].avatar_url || null;
-            await query('UPDATE admins SET avatar_url = ? WHERE username = ?', [cleanAvatar, current_user.username]);
+            if (hasStagedFiles) {
+                uploadedMedia = await cloudinaryService.uploadFilesPipeline({
+                    files: stagedFiles,
+                    rawBodyParams: uploadMeta?.rawBodyParams || {},
+                    category: 'employee_avatar',
+                    targetEmployeeId: current_user.username,
+                    currentUser: current_user,
+                    ipAddress: uploadMeta?.ipAddress || '',
+                    deviceId: uploadMeta?.deviceId || '',
+                    userAgent: uploadMeta?.userAgent || ''
+                });
+                cleanAvatar = uploadedMedia?.primary?.url || null;
+            }
+            try {
+                await query('UPDATE admins SET avatar_url = ? WHERE username = ?', [cleanAvatar, current_user.username]);
+            } catch (dbErr) {
+                if (uploadedMedia?.files?.length > 0) {
+                    await cloudinaryService.rollbackUploadedAssets(uploadedMedia.files);
+                }
+                throw dbErr;
+            }
             invalidateUserCache(current_user.username);
             if (cleanAvatar) {
                 await mediaLifecycleService.bindAssetToEntity({
@@ -1223,14 +1266,42 @@ class AuthService {
         };
     }
 
-    async updateAvatar(ma_nv, avatar_url, current_user = null) {
+    async updateAvatar(ma_nv, avatar_url, current_user = null, { stagedFiles = [], uploadMeta = null } = {}) {
         if (current_user && current_user.role !== 'admin' && current_user.ma_nv !== ma_nv) {
             return { success: false, message: 'Bạn không có quyền cập nhật ảnh đại diện của người khác!' };
         }
-        const cleanAvatar = sanitizeAvatarInput(avatar_url);
+        const hasStagedFiles = Array.isArray(stagedFiles) && stagedFiles.length > 0;
+        let cleanAvatar = hasStagedFiles ? null : sanitizeAvatarInput(avatar_url);
         const prevRows = await query('SELECT avatar_url FROM employees WHERE ma_nv = ? LIMIT 1', [ma_nv]).catch(() => []);
+        if (!prevRows || prevRows.length === 0) {
+            const err = new Error('Không tìm thấy tài khoản nhân viên!');
+            err.statusCode = 404;
+            throw err;
+        }
         const prevAvatar = prevRows?.[0]?.avatar_url || null;
-        await query('UPDATE employees SET avatar_url = ? WHERE ma_nv = ?', [cleanAvatar, ma_nv]);
+        const cloudinaryService = require('./cloudinaryService');
+        let uploadedMedia = null;
+        if (hasStagedFiles) {
+            uploadedMedia = await cloudinaryService.uploadFilesPipeline({
+                files: stagedFiles,
+                rawBodyParams: uploadMeta?.rawBodyParams || {},
+                category: 'employee_avatar',
+                targetEmployeeId: ma_nv,
+                currentUser: current_user,
+                ipAddress: uploadMeta?.ipAddress || '',
+                deviceId: uploadMeta?.deviceId || '',
+                userAgent: uploadMeta?.userAgent || ''
+            });
+            cleanAvatar = uploadedMedia?.primary?.url || null;
+        }
+        try {
+            await query('UPDATE employees SET avatar_url = ? WHERE ma_nv = ?', [cleanAvatar, ma_nv]);
+        } catch (dbErr) {
+            if (uploadedMedia?.files?.length > 0) {
+                await cloudinaryService.rollbackUploadedAssets(uploadedMedia.files);
+            }
+            throw dbErr;
+        }
         invalidateUserCache(ma_nv);
         const mediaLifecycleService = require('./mediaLifecycleService');
         if (cleanAvatar) {

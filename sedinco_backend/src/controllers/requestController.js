@@ -55,6 +55,10 @@ class RequestController {
 
     async createRequest(req, res, next) {
         try {
+            const { resolveIncomingPayloadAndFiles } = require('../utils/multipartHelper');
+            const { body: incomingBody, files, uploadMeta } = await resolveIncomingPayloadAndFiles(req, {
+                allowedFieldNames: ['file', 'files', 'evidence', 'attachment']
+            });
             const {
                 employee_id,
                 request_type,
@@ -76,15 +80,17 @@ class RequestController {
                 start_time,
                 end_time,
                 ot_hours,
-                evidence_image
-            } = req.body;
-            const result = await requestService.createRequest({ 
-                employee_id: employee_id || (req.user ? req.user.ma_nv : null), 
+                evidence_image,
+                media_category,
+                category
+            } = incomingBody || {};
+            const result = await requestService.createRequest({
+                employee_id: employee_id || (req.user ? req.user.ma_nv : null),
                 request_type: request_type || type,
                 start_datetime,
                 end_datetime,
                 shift_scope,
-                request_date: request_date || date, 
+                request_date: request_date || date,
                 from_date: from_date || start_date || date,
                 to_date: to_date || end_date,
                 reason,
@@ -94,7 +100,10 @@ class RequestController {
                 check_out_time: check_out_time || end_time,
                 ot_hours,
                 evidence_image,
-                current_user: req.user 
+                stagedFiles: files,
+                media_category: media_category || category || null,
+                uploadMeta,
+                current_user: req.user
             });
             return res.status(201).json({ success: true, message: 'Tạo đơn thành công!', data: result.data });
         } catch (err) {

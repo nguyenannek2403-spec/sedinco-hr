@@ -26,7 +26,7 @@ import {
   Upload
 } from "lucide-react";
 import { safeGet, safePost, safePut, safeDelete } from "../../utils/api";
-import { compressAvatarImage } from "../../utils/imageCompressor";
+import { prepareLocalMediaFile } from "../../hooks/useLocalMediaPicker";
 import { zaloMediaService } from "../../services/zalo-media.service";
 import { useDebouncedValue } from "../../hooks/useDebounce";
 import useDepartments from "../../hooks/useDepartments";
@@ -236,10 +236,25 @@ export default function EmployeeManagementTab({
   const detailAvatarInputRef = useRef(null);
   const detailDocInputRef = useRef(null);
   const [compressingDetailAvatar, setCompressingDetailAvatar] = useState(false);
+  const [stagedDetailAvatar, setStagedDetailAvatar] = useState(null);
   const [employeeDocuments, setEmployeeDocuments] = useState([]);
+  const [pendingEmployeeDocs, setPendingEmployeeDocs] = useState([]);
   const [loadingEmployeeDocs, setLoadingEmployeeDocs] = useState(false);
   const [uploadingEmployeeDoc, setUploadingEmployeeDoc] = useState(false);
   const [detailForm, setDetailForm] = useState(null);
+
+  const clearStagedDetailMedia = useCallback(() => {
+    setStagedDetailAvatar((prev) => {
+      if (prev?.revoke) prev.revoke();
+      return null;
+    });
+    setPendingEmployeeDocs((prev) => {
+      for (const item of prev || []) {
+        if (item?.revoke) item.revoke();
+      }
+      return [];
+    });
+  }, []);
   const [savingDetail, setSavingDetail] = useState(false);
   const [resolvingDevice, setResolvingDevice] = useState(false);
   const [showAllDevices, setShowAllDevices] = useState(false);
@@ -390,6 +405,7 @@ export default function EmployeeManagementTab({
   };
 
   const handleOpen360Modal = (emp) => {
+    clearStagedDetailMedia();
     setDetailEmp(emp);
     loadEmployeeDocuments(emp.ma_nv);
     if (emp?.role !== "admin") {
@@ -703,8 +719,39 @@ export default function EmployeeManagementTab({
         }
       }
 
-      const res = await safePut(`/employees/${detailEmp.ma_nv}`, payload);
+      let requestBody;
+      const hasStagedAvatarFile = Boolean(stagedDetailAvatar?.file);
+      const hasStagedDocFiles = Array.isArray(pendingEmployeeDocs) && pendingEmployeeDocs.length > 0;
+      if (hasStagedAvatarFile || hasStagedDocFiles) {
+        const formData = new FormData();
+        Object.entries(payload).forEach(([k, v]) => {
+          if (v === undefined) return;
+          if (v === null) {
+            formData.append(k, "null");
+          } else if (typeof v === "object") {
+            formData.append(k, JSON.stringify(v));
+          } else {
+            formData.append(k, String(v));
+          }
+        });
+        if (hasStagedAvatarFile) {
+          formData.append("avatar", stagedDetailAvatar.file, stagedDetailAvatar.filename || "avatar.webp");
+        }
+        if (hasStagedDocFiles) {
+          for (const d of pendingEmployeeDocs) {
+            if (d?.file) {
+              formData.append("documents", d.file, d.filename || d.file.name || "document");
+            }
+          }
+        }
+        requestBody = formData;
+      } else {
+        requestBody = payload;
+      }
+
+      const res = await safePut(`/employees/${detailEmp.ma_nv}`, requestBody);
       if (res?.success) {
+        clearStagedDetailMedia();
         if (showToast) showToast(`Đã lưu thông tin nhân viên ${detailForm.ho_ten}!`, "success");
         setDetailEmp(null);
         setDetailForm(null);
@@ -1253,6 +1300,7 @@ export default function EmployeeManagementTab({
               variant="secondary"
               disabled={savingDetail || resolvingDevice}
               onClick={() => {
+                clearStagedDetailMedia();
                 setDetailEmp(null);
                 setDetailForm(null);
               }}
@@ -1295,7 +1343,7 @@ export default function EmployeeManagementTab({
                   <div className="relative shrink-0">
                     <UserAvatar
                       name={detailForm.ho_ten || detailEmp.ma_nv}
-                      avatarUrl={detailForm.avatar_url}
+                      avatarUrl={stagedDetailAvatar ? stagedDetailAvatar.previewUrl : detailForm.avatar_url}
                       size="lg"
                     />
                     {canEditEmployees && (
@@ -1311,26 +1359,20 @@ export default function EmployeeManagementTab({
                             if (!file) return;
                             setCompressingDetailAvatar(true);
                             try {
-                              let nextUrl = "";
-                              const uploadRes = await zaloMediaService.uploadAvatarFile(file, {
-                                targetEmployeeId: detailEmp?.ma_nv || ""
+                              const prepared = await prepareLocalMediaFile(file, {
+                                allowPdf: false,
+                                squareCrop: true,
+                                maxEdge: 360,
+                                quality: 0.82,
+                                preferredMime: "image/webp"
                               });
-                              if (
-                                uploadRes.ok &&
-                                uploadRes.data?.url &&
-                                (uploadRes.data.storage === "cloudinary" || String(uploadRes.data.url).length <= 45000)
-                              ) {
-                                nextUrl = uploadRes.data.url;
-                              } else if (uploadRes.ok && uploadRes.data?.storage === "inline_compact_fallback") {
-                                const compressed = await compressAvatarImage(file);
-                                nextUrl = compressed.dataUrl;
-                              } else {
-                                throw new Error(uploadRes.message || "Không thể tải ảnh đại diện.");
-                              }
-                              setDetailForm((p) => ({ ...p, avatar_url: nextUrl }));
-                              if (showToast) showToast(uploadRes.message || "Đã chuẩn bị ảnh đại diện, nhấn Lưu để áp dụng!", "success");
+                              setStagedDetailAvatar((prev) => {
+                                if (prev?.revoke) prev.revoke();
+                                return prepared;
+                              });
+                              if (showToast) showToast("Đã chọn ảnh đại diện tạm trên máy — nhấn Lưu thay đổi để áp dụng!", "success");
                             } catch (err) {
-                              if (showToast) showToast(err?.message || "Không thể tải ảnh đại diện.", "error");
+                              if (showToast) showToast(err?.message || "Không thể chuẩn bị ảnh đại diện.", "error");
                             } finally {
                               setCompressingDetailAvatar(false);
                               try { e.target.value = ""; } catch {}
@@ -1360,21 +1402,32 @@ export default function EmployeeManagementTab({
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
                       {canEditEmployees
-                        ? "Bấm biểu tượng máy ảnh để đổi ảnh đại diện (tự nén WebP), nhấn Lưu thay đổi để áp dụng."
+                        ? stagedDetailAvatar
+                          ? "Ảnh mới chỉ được tải lên khi bạn bấm Lưu thay đổi."
+                          : "Bấm biểu tượng máy ảnh để chọn ảnh đại diện mới, nhấn Lưu thay đổi để áp dụng."
                         : "Ảnh đại diện nhân viên"}
                     </div>
                   </div>
                 </div>
-                {canEditEmployees && detailForm.avatar_url && (
+                {canEditEmployees && (stagedDetailAvatar || detailForm.avatar_url) && (
                   <button
                     type="button"
                     disabled={compressingDetailAvatar || savingDetail}
                     data-testid="detail-emp-avatar-delete-btn"
-                    onClick={() => setDetailForm((p) => ({ ...p, avatar_url: null }))}
+                    onClick={() => {
+                      if (stagedDetailAvatar) {
+                        setStagedDetailAvatar((prev) => {
+                          if (prev?.revoke) prev.revoke();
+                          return null;
+                        });
+                      } else {
+                        setDetailForm((p) => ({ ...p, avatar_url: null }));
+                      }
+                    }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/60 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 hover:text-rose-700 dark:text-slate-300 dark:hover:text-rose-300 cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Xóa ảnh</span>
+                    <span>{stagedDetailAvatar ? "Hủy đổi ảnh" : "Xóa ảnh"}</span>
                   </button>
                 )}
               </div>
@@ -2046,7 +2099,7 @@ export default function EmployeeManagementTab({
                 )}
               </section>
 
-              {/* NHÓM 5 — HỒ SƠ & GIẤY TỜ ĐÍNH KÈM (CLOUDINARY RIÊNG TƯ) */}
+              {/* NHÓM 5 — HỒ SƠ & GIẤY TỜ ĐÍNH KÈM (CLOUDINARY RIÊNG TƯ, LOCAL STAGING ONLY) */}
               <section className="space-y-3 bg-[#F0F3FF]/60 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-black text-[#0051CA] dark:text-blue-300 uppercase tracking-wider flex items-center gap-2">
@@ -2058,44 +2111,141 @@ export default function EmployeeManagementTab({
                       <input
                         ref={detailDocInputRef}
                         type="file"
-                        accept="image/jpeg,image/png,image/webp,application/pdf"
+                        accept="image/jpeg,image/png,image/webp,application/pdf,.pdf"
+                        data-testid="detail-emp-doc-input"
                         className="hidden"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (!file) return;
-                          setUploadingEmployeeDoc(true);
                           try {
-                            const res = await zaloMediaService.uploadBrowserEvidenceFile(file, {
-                              category: "employee_document",
-                              targetEmployeeId: detailEmp.ma_nv,
-                              allowPdf: true
+                            const prepared = await prepareLocalMediaFile(file, {
+                              allowPdf: true,
+                              maxEdge: 1600,
+                              quality: 0.82
                             });
-                            if (res.ok) {
-                              showToast?.(res.message || "Đã lưu giấy tờ nhân viên an toàn!", "success");
-                              loadEmployeeDocuments(detailEmp.ma_nv);
-                            } else {
-                              showToast?.(res.message || "Không thể tải lên giấy tờ.", "error");
-                            }
+                            setPendingEmployeeDocs((prev) => [
+                              ...(prev || []),
+                              { ...prepared, id: `pdoc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}` }
+                            ]);
+                            showToast?.("Đã thêm giấy tờ vào danh sách chờ — nhấn Lưu giấy tờ hoặc Lưu thay đổi để tải lên!", "info");
                           } catch (err) {
-                            showToast?.(err?.message || "Lỗi tải lên giấy tờ.", "error");
+                            showToast?.(err?.message || "Tệp giấy tờ không hợp lệ.", "error");
                           } finally {
-                            setUploadingEmployeeDoc(false);
                             try { e.target.value = ""; } catch {}
                           }
                         }}
                       />
                       <button
                         type="button"
-                        disabled={uploadingEmployeeDoc}
+                        disabled={uploadingEmployeeDoc || savingDetail}
                         onClick={() => detailDocInputRef.current?.click()}
+                        data-testid="detail-emp-doc-pick-btn"
                         className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white hover:bg-blue-50 dark:bg-slate-900 dark:hover:bg-blue-950/50 border border-blue-200 dark:border-blue-700 text-xs font-bold text-[#0051CA] dark:text-blue-300 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                       >
-                        {uploadingEmployeeDoc ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                        <span>Tải giấy tờ (Ảnh/PDF)</span>
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Chọn giấy tờ (Ảnh/PDF)</span>
                       </button>
                     </>
                   )}
                 </div>
+
+                {pendingEmployeeDocs.length > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                        Giấy tờ chờ lưu ({pendingEmployeeDocs.length} tệp — chưa tải lên máy chủ)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={uploadingEmployeeDoc || savingDetail}
+                          onClick={() => {
+                            setPendingEmployeeDocs((prev) => {
+                              for (const d of prev || []) {
+                                if (d?.revoke) d.revoke();
+                              }
+                              return [];
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          disabled={uploadingEmployeeDoc || savingDetail}
+                          data-testid="save-emp-docs-btn"
+                          onClick={async () => {
+                            if (!detailEmp?.ma_nv || pendingEmployeeDocs.length === 0 || uploadingEmployeeDoc) return;
+                            setUploadingEmployeeDoc(true);
+                            try {
+                              const formData = new FormData();
+                              for (const d of pendingEmployeeDocs) {
+                                if (d?.file) {
+                                  formData.append("documents", d.file, d.filename || d.file.name || "document");
+                                }
+                              }
+                              const res = await safePost(`/employees/${detailEmp.ma_nv}/documents`, formData);
+                              if (res?.success) {
+                                setPendingEmployeeDocs((prev) => {
+                                  for (const d of prev || []) {
+                                    if (d?.revoke) d.revoke();
+                                  }
+                                  return [];
+                                });
+                                showToast?.(res.message || "Đã lưu giấy tờ nhân viên an toàn!", "success");
+                                loadEmployeeDocuments(detailEmp.ma_nv);
+                              } else {
+                                showToast?.(res?.message || "Không thể lưu giấy tờ.", "error");
+                              }
+                            } catch (err) {
+                              showToast?.(err?.message || "Lỗi lưu giấy tờ nhân viên.", "error");
+                            } finally {
+                              setUploadingEmployeeDoc(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#0051CA] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {uploadingEmployeeDoc && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Lưu giấy tờ</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      {pendingEmployeeDocs.map((pdoc) => (
+                        <div key={pdoc.id} className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-800/60 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-[#111C2D] dark:text-white truncate">{pdoc.filename}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPendingEmployeeDocs((prev) =>
+                                  (prev || []).filter((item) => {
+                                    if (item.id === pdoc.id) {
+                                      if (item.revoke) item.revoke();
+                                      return false;
+                                    }
+                                    return true;
+                                  })
+                                );
+                              }}
+                              className="text-rose-600 dark:text-rose-400 font-bold hover:underline cursor-pointer shrink-0"
+                            >
+                              Bỏ chọn
+                            </button>
+                          </div>
+                          <SecureMediaPreview
+                            src={pdoc.previewUrl}
+                            mimeType={pdoc.mimeType}
+                            filename={pdoc.filename}
+                            className="w-full max-h-32 object-contain rounded-lg border border-slate-200 dark:border-slate-700"
+                            compact
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {loadingEmployeeDocs ? (
                   <div className="text-xs text-slate-500 dark:text-slate-400">Đang tải danh sách giấy tờ...</div>

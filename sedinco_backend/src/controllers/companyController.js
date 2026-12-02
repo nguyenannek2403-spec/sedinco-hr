@@ -18,9 +18,17 @@ class CompanyController {
 
     async updateCompany(req, res, next) {
         try {
-            const payload = req.body && typeof req.body === 'object' ? req.body : {};
+            const { resolveIncomingPayloadAndFiles } = require('../utils/multipartHelper');
+            const { body: incomingBody, files, uploadMeta } = await resolveIncomingPayloadAndFiles(req, {
+                allowedFieldNames: ['file', 'files', 'logo']
+            });
+            const payload = incomingBody && typeof incomingBody === 'object' ? { ...incomingBody } : {};
+            if (payload.logo_url === 'null') payload.logo_url = null;
             const clientIp = extractClientIp(req);
-            const result = await companyService.updateCompanyConfig(payload, req.user, clientIp);
+            const result = await companyService.updateCompanyConfig(payload, req.user, clientIp, {
+                stagedFiles: files,
+                uploadMeta
+            });
             return res.json({ success: true, message: 'Lưu cấu hình công ty thành công!', data: result.data });
         } catch (err) {
             console.error('[CompanyController.updateCompany]', err);

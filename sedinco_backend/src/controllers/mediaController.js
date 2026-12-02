@@ -2,123 +2,11 @@
  * Controller quản lý Media tập trung (Cloudinary Upload, Private Access Gate, Lifecycle & Admin Storage Dashboard).
  */
 
-const Busboy = require('busboy');
 const { Readable } = require('stream');
 const cloudinaryService = require('../services/cloudinaryService');
 const cloudinaryUsageMonitor = require('../services/cloudinaryUsageMonitor');
 const mediaLifecycleService = require('../services/mediaLifecycleService');
-const { getUploadSecurityConfig } = require('../config/cloudinaryConfig');
-
-function parseMultipartUpload(req) {
-    const secCfg = getUploadSecurityConfig();
-    const hardFileSizeCap = Math.max(
-        secCfg.maxImageSizeBytes,
-        secCfg.maxDocumentSizeBytes,
-        secCfg.maxVideoSizeBytes
-    );
-
-    return new Promise((resolve, reject) => {
-        const fields = {};
-        const files = [];
-        let abortedError = null;
-        let finished = false;
-
-        const fail = (err) => {
-            if (abortedError || finished) return;
-            abortedError = err;
-            finished = true;
-            reject(err);
-        };
-
-        let busboy;
-        try {
-            busboy = Busboy({
-                headers: req.headers,
-                limits: {
-                    files: secCfg.maxFilesPerRequest,
-                    fileSize: hardFileSizeCap,
-                    fields: 30,
-                    fieldSize: 64 * 1024
-                }
-            });
-        } catch (err) {
-            err.statusCode = 400;
-            err.code = 'INVALID_MULTIPART_REQUEST';
-            return reject(err);
-        }
-
-        busboy.on('field', (name, val) => {
-            if (abortedError) return;
-            fields[name] = val;
-        });
-
-        busboy.on('file', (fieldname, fileStream, info) => {
-            if (abortedError) {
-                fileStream.resume();
-                return;
-            }
-
-            if (fieldname !== 'file' && fieldname !== 'files') {
-                fileStream.resume();
-                const err = new Error(`Tên trường tệp không hợp lệ ("${fieldname}"). Yêu cầu fieldname="file"!`);
-                err.statusCode = 400;
-                err.code = 'INVALID_FILE_FIELDNAME';
-                return fail(err);
-            }
-
-            const chunks = [];
-            let truncated = false;
-            let totalLen = 0;
-
-            fileStream.on('data', (chunk) => {
-                if (abortedError || truncated) return;
-                totalLen += chunk.length;
-                chunks.push(chunk);
-            });
-
-            fileStream.on('limit', () => {
-                truncated = true;
-                const maxMb = (hardFileSizeCap / (1024 * 1024)).toFixed(1);
-                const err = new Error(`Dung lượng tệp vượt quá giới hạn tối đa ${maxMb}MB!`);
-                err.statusCode = 413;
-                err.code = 'MEDIA_TOO_LARGE';
-                fail(err);
-            });
-
-            fileStream.on('end', () => {
-                if (abortedError || truncated) return;
-                files.push({
-                    fieldname,
-                    originalname: info?.filename || '',
-                    encoding: info?.encoding || '',
-                    mimetype: info?.mimeType || info?.mime || '',
-                    buffer: Buffer.concat(chunks, totalLen)
-                });
-            });
-        });
-
-        busboy.on('filesLimit', () => {
-            const err = new Error(`Mỗi lần chỉ được tải lên tối đa ${secCfg.maxFilesPerRequest} tệp!`);
-            err.statusCode = 400;
-            err.code = 'TOO_MANY_FILES_PER_REQUEST';
-            fail(err);
-        });
-
-        busboy.on('error', (err) => {
-            err.statusCode = err.statusCode || 400;
-            err.code = err.code || 'MULTIPART_PARSE_ERROR';
-            fail(err);
-        });
-
-        busboy.on('finish', () => {
-            if (abortedError || finished) return;
-            finished = true;
-            resolve({ fields, files });
-        });
-
-        req.pipe(busboy);
-    });
-}
+const { parseMultipartUpload } = require('../utils/multipartHelper');
 
 class MediaController {
     async getConfig(req, res, next) {
@@ -138,7 +26,7 @@ class MediaController {
             const userAgent = req.headers['user-agent'] || '';
 
             if (contentType.startsWith('multipart/form-data')) {
-                const { fields, files } = await parseMultipartUpload(req);
+                const { fields, files } = await parseMultipartUpload(req, { allowedFieldNames: ['file', 'files'] });
                 const { primary, files: uploadedFiles } = await cloudinaryService.uploadFilesPipeline({
                     files,
                     rawBodyParams: fields,

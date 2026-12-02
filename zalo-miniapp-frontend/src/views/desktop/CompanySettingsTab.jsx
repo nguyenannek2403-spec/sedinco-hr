@@ -25,7 +25,7 @@ import {
 import QRCode from "qrcode";
 import { safeGet, safePut, safePost, safeDelete, generateIdempotencyKey } from "../../utils/api";
 import { zaloLocationService } from "../../services/zalo-location.service";
-import { zaloMediaService } from "../../services/zalo-media.service";
+import { useLocalMediaPicker } from "../../hooks/useLocalMediaPicker";
 import { attendanceService } from "../../services/attendance.service";
 import { formatViNumber, parseViNumberInput } from "../../utils/viNumberFormat";
 import { getMonthlyStandardWorkdays, getVietnamTodayIso } from "../../utils/workdayUtils";
@@ -34,7 +34,7 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import useDepartments, { notifyDepartmentsChanged } from "../../hooks/useDepartments";
 
 const SECTION_FIELD_MAP = {
-  company_info: ["company_name", "phone", "address", "tax_code"],
+  company_info: ["company_name", "phone", "address", "tax_code", "logo_url"],
   company_logo: ["logo_url"],
   announcement: ["announcement_text", "announcement_updated_at"],
   schedule: ["work_start", "lunch_start", "lunch_end", "work_end"],
@@ -304,8 +304,17 @@ export default function CompanySettingsTab({ showToast }) {
   const [savingSections, setSavingSections] = useState({});
   const savingSectionsRef = useRef({});
   const [savingWifi, setSavingWifi] = useState(false);
-  const [uploadingLogo, setUploadingLogo] = useState(false);
-  const logoInputRef = useRef(null);
+  const [pendingLogoRemoval, setPendingLogoRemoval] = useState(false);
+  const logoPicker = useLocalMediaPicker({
+    allowPdf: false,
+    maxEdge: 512,
+    quality: 0.85,
+    preferredMime: "image/png",
+    onPicked: () => setPendingLogoRemoval(false),
+    onError: (msg) => {
+      if (typeof showToast === "function") showToast(msg, "error");
+    }
+  });
   const lastPositiveInsuranceRateRef = useRef(10.5);
   const lastAnnouncementTextRef = useRef("");
   const [announcementEnabled, setAnnouncementEnabled] = useState(false);
@@ -464,7 +473,9 @@ export default function CompanySettingsTab({ showToast }) {
     String(config.company_name || "").trim() !== String(savedConfig.company_name || "").trim() ||
     String(config.phone || "").trim() !== String(savedConfig.phone || "").trim() ||
     String(config.address || "").trim() !== String(savedConfig.address || "").trim() ||
-    String(config.tax_code || "").trim() !== String(savedConfig.tax_code || "").trim();
+    String(config.tax_code || "").trim() !== String(savedConfig.tax_code || "").trim() ||
+    Boolean(logoPicker.stagedMedia) ||
+    pendingLogoRemoval;
 
   const isLocationsDirty =
     JSON.stringify(config.allowed_locations || []) !==
@@ -537,22 +548,40 @@ export default function CompanySettingsTab({ showToast }) {
     }
   };
 
-  const handleSaveCompanyInfo = () => {
+  const handleSaveCompanyInfo = async () => {
     const cleanCompanyName = String(config.company_name || "").trim();
     if (!cleanCompanyName) {
       notify("Tên công ty không được để trống!", "error");
       return;
     }
-    return saveSectionPayload(
-      "company_info",
-      {
-        company_name: cleanCompanyName,
-        phone: config.phone ? String(config.phone).trim() : "",
-        address: config.address ? String(config.address).trim() : "",
-        tax_code: config.tax_code ? String(config.tax_code).trim() : ""
-      },
-      "Đã lưu thông tin công ty!"
-    );
+    const cleanPhone = config.phone ? String(config.phone).trim() : "";
+    const cleanAddress = config.address ? String(config.address).trim() : "";
+    const cleanTaxCode = config.tax_code ? String(config.tax_code).trim() : "";
+
+    if (logoPicker.stagedMedia?.file) {
+      const formData = new FormData();
+      formData.append("company_name", cleanCompanyName);
+      formData.append("phone", cleanPhone);
+      formData.append("address", cleanAddress);
+      formData.append("tax_code", cleanTaxCode);
+      formData.append("file", logoPicker.stagedMedia.file, logoPicker.stagedMedia.filename || "logo.png");
+      await saveSectionPayload("company_info", formData, "Đã lưu thông tin & Logo công ty!");
+      logoPicker.clearStagedMedia();
+      setPendingLogoRemoval(false);
+      return;
+    }
+
+    const jsonPayload = {
+      company_name: cleanCompanyName,
+      phone: cleanPhone,
+      address: cleanAddress,
+      tax_code: cleanTaxCode
+    };
+    if (pendingLogoRemoval) {
+      jsonPayload.logo_url = null;
+    }
+    await saveSectionPayload("company_info", jsonPayload, "Đã lưu thông tin công ty!");
+    setPendingLogoRemoval(false);
   };
 
   const handleSaveAnnouncement = () =>
@@ -1068,17 +1097,21 @@ export default function CompanySettingsTab({ showToast }) {
         onToggle={toggleSection}
       >
         <div className="space-y-2.5">
-          {/* Hàng Logo 48x48 + nút [Đổi logo] */}
+          {/* Hàng Logo 48x48 + nút [Đổi logo] (Local Staging Only) */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pb-2.5 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-start gap-2.5 min-w-0 flex-1">
               <div className="w-12 h-12 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
                 <img
                   src={
-                    config.logo_url &&
-                    (String(config.logo_url).startsWith("https://res.cloudinary.com/") ||
-                      String(config.logo_url).startsWith("data:image/"))
-                      ? config.logo_url
-                      : "/sedinco-logo.png"
+                    logoPicker.stagedMedia
+                      ? logoPicker.stagedMedia.previewUrl
+                      : pendingLogoRemoval
+                        ? "/sedinco-logo.png"
+                        : config.logo_url &&
+                          (String(config.logo_url).startsWith("https://res.cloudinary.com/") ||
+                            String(config.logo_url).startsWith("data:image/"))
+                          ? config.logo_url
+                          : "/sedinco-logo.png"
                   }
                   alt="Logo công ty"
                   className="w-full h-full object-contain"
@@ -1089,72 +1122,53 @@ export default function CompanySettingsTab({ showToast }) {
                   Logo nhận diện doanh nghiệp
                 </div>
                 <div className="text-[12px] text-slate-500 dark:text-slate-400 whitespace-normal break-words overflow-visible leading-snug mt-0.5">
-                  Hỗ trợ định dạng PNG, JPG, WebP (tối đa 512×512px, tự động lưu lên Cloudinary)
+                  {logoPicker.stagedMedia
+                    ? "Đã chọn logo mới — bấm Lưu mục này bên dưới để tải lên Cloudinary."
+                    : pendingLogoRemoval
+                      ? "Đã đánh dấu xóa logo — bấm Lưu mục này để áp dụng."
+                      : "Hỗ trợ định dạng PNG, JPG, WebP (tối đa 512×512px)"}
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
               <input
-                ref={logoInputRef}
+                ref={logoPicker.galleryInputRef}
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
+                data-testid="company-logo-input"
                 className="hidden"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  setUploadingLogo(true);
-                  try {
-                    const uploadRes = await zaloMediaService.uploadBrowserEvidenceFile(file, {
-                      category: "company_branding",
-                      maxWidth: 512,
-                      maxHeight: 512,
-                      quality: 0.85
-                    });
-                    if (uploadRes.ok && uploadRes.data?.url) {
-                      updateField("logo_url", uploadRes.data.url);
-                      await saveSectionPayload(
-                        "company_logo",
-                        { logo_url: uploadRes.data.url },
-                        "Đã tải lên và lưu Logo công ty!"
-                      );
-                    } else {
-                      notify(uploadRes.message || "Không thể tải lên logo công ty.", "error");
-                    }
-                  } catch (err) {
-                    notify(err?.message || "Lỗi tải logo công ty.", "error");
-                  } finally {
-                    setUploadingLogo(false);
-                    try {
-                      e.target.value = "";
-                    } catch {}
-                  }
-                }}
+                onChange={logoPicker.handleFileInputChange}
               />
               <button
                 type="button"
-                disabled={uploadingLogo}
-                onClick={() => logoInputRef.current?.click()}
+                disabled={logoPicker.isPreparing || Boolean(savingSections.company_info)}
+                onClick={() => logoPicker.openGallery()}
                 className={`${COMPACT_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700`}
               >
-                {uploadingLogo ? (
+                {logoPicker.isPreparing ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 ) : (
                   <Upload className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span>Đổi logo</span>
               </button>
-              {config.logo_url && (
+              {(logoPicker.stagedMedia || pendingLogoRemoval) ? (
                 <button
                   type="button"
                   onClick={() => {
-                    updateField("logo_url", null);
-                    saveSectionPayload(
-                      "company_logo",
-                      { logo_url: null },
-                      "Đã đặt lại Logo mặc định!"
-                    );
+                    logoPicker.clearStagedMedia();
+                    setPendingLogoRemoval(false);
                   }}
+                  className={`${COMPACT_BTN_BASE} text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700`}
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  <span>Hủy</span>
+                </button>
+              ) : config.logo_url && (
+                <button
+                  type="button"
+                  onClick={() => setPendingLogoRemoval(true)}
                   className={`${COMPACT_BTN_BASE} text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50`}
                 >
                   <Trash2 className="w-3.5 h-3.5 shrink-0" />

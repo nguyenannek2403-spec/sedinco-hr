@@ -17,11 +17,12 @@ import {
   Edit3,
   Camera,
   Trash2,
-  Loader2
+  Loader2,
+  Check,
+  X
 } from "lucide-react";
 import { safeGet, safePut } from "../../utils/api";
-import { compressAvatarImage } from "../../utils/imageCompressor";
-import { zaloMediaService } from "../../services/zalo-media.service";
+import { useLocalMediaPicker } from "../../hooks/useLocalMediaPicker";
 import SalarySlipModal from "../../components/SalarySlipModal";
 import BankCardModal from "../../components/BankCardModal";
 import { BankBrandLogo } from "../../components/BankPickerDropdown";
@@ -61,7 +62,16 @@ export default function WorkerProfileTab({
   onOpenPeriodPayslip = null
 }) {
   const handleOpenPayslipProp = onOpenPayslip || onOpenPeriodPayslip;
-  const avatarFileRef = React.useRef(null);
+  const avatarPicker = useLocalMediaPicker({
+    allowPdf: false,
+    squareCrop: true,
+    maxEdge: 360,
+    quality: 0.82,
+    preferredMime: "image/webp",
+    onError: (msg) => {
+      if (typeof showToast === "function") showToast(msg, "error");
+    }
+  });
   const [fallbackSlipOpen, setFallbackSlipOpen] = useState(false);
   const [fallbackSlipPeriod, setFallbackSlipPeriod] = useState(() => ({
     month: new Date().getMonth() + 1,
@@ -173,32 +183,17 @@ export default function WorkerProfileTab({
 
   const profileUser = syncedUser ? { ...currentUser, ...syncedUser } : currentUser;
 
-  const handleUploadAvatarFile = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleSaveStagedAvatar = async () => {
+    const file = avatarPicker.stagedMedia?.file;
+    if (!file || avatarSaving) return;
     setAvatarSaving(true);
     try {
-      // Định tuyến qua hệ thống Media tập trung (/api/media/upload -> Cloudinary / Fallback nén gọn <= 45KB)
-      let nextAvatarValue = "";
-      const cloudRes = await zaloMediaService.uploadAvatarFile(file, {
-        targetEmployeeId: profileUser?.ma_nv || ""
-      });
-      if (
-        cloudRes.ok &&
-        cloudRes.data?.url &&
-        (cloudRes.data?.storage === "cloudinary" || String(cloudRes.data.url).length <= 45000)
-      ) {
-        nextAvatarValue = cloudRes.data.url;
-      } else if (cloudRes.ok && cloudRes.data?.storage === "inline_compact_fallback") {
-        const compressed = await compressAvatarImage(file);
-        nextAvatarValue = compressed.dataUrl;
-      } else if (!cloudRes.ok) {
-        throw new Error(cloudRes.message || "Không thể tải lên ảnh đại diện.");
-      }
-
-      const res = await safePut("/account/avatar", { avatar_url: nextAvatarValue });
+      const formData = new FormData();
+      formData.append("file", file, avatarPicker.stagedMedia.filename || "avatar.webp");
+      const res = await safePut("/account/avatar", formData);
       if (res?.success) {
-        const finalUrl = res?.data?.avatar_url ?? nextAvatarValue;
+        const finalUrl = res?.data?.avatar_url ?? null;
+        avatarPicker.clearStagedMedia();
         setSyncedUser((prev) => ({ ...(prev || currentUser || {}), avatar_url: finalUrl }));
         if (typeof onUserUpdated === "function") onUserUpdated({ avatar_url: finalUrl });
         if (typeof showToast === "function") showToast(res.message || "Đã cập nhật ảnh đại diện!", "success");
@@ -206,12 +201,9 @@ export default function WorkerProfileTab({
         showToast(res?.message || "Không thể cập nhật ảnh đại diện.", "error");
       }
     } catch (err) {
-      if (typeof showToast === "function") showToast(err?.message || "Không thể nén hoặc tải lên ảnh đại diện.", "error");
+      if (typeof showToast === "function") showToast(err?.message || "Không thể tải lên ảnh đại diện.", "error");
     } finally {
       setAvatarSaving(false);
-      try {
-        e.target.value = "";
-      } catch {}
     }
   };
 
@@ -302,34 +294,57 @@ export default function WorkerProfileTab({
             <div className="relative">
               <UserAvatar
                 name={profileUser?.ho_ten || profileUser?.ma_nv}
-                avatarUrl={profileUser?.avatar_url}
+                avatarUrl={avatarPicker.stagedMedia ? avatarPicker.stagedMedia.previewUrl : profileUser?.avatar_url}
                 size="xl"
               />
               <input
-                ref={avatarFileRef}
+                ref={avatarPicker.galleryInputRef}
                 type="file"
                 accept="image/*"
                 data-testid="profile-avatar-input"
-                onChange={handleUploadAvatarFile}
+                onChange={avatarPicker.handleFileInputChange}
                 className="hidden"
               />
               <button
                 type="button"
-                disabled={avatarSaving}
+                disabled={avatarSaving || avatarPicker.isPreparing}
                 data-testid="profile-avatar-upload-btn"
-                onClick={() => avatarFileRef.current?.click()}
+                onClick={() => avatarPicker.openGallery()}
                 aria-label="Đổi ảnh đại diện"
                 title="Đổi ảnh đại diện"
                 className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#E11D48] hover:bg-[#BE123C] text-white border-2 border-white dark:border-slate-900 shadow-sm flex items-center justify-center cursor-pointer disabled:opacity-60"
               >
-                {avatarSaving ? (
+                {avatarSaving || avatarPicker.isPreparing ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Camera className="w-4 h-4" />
                 )}
               </button>
             </div>
-            {profileUser?.avatar_url && (
+            {avatarPicker.stagedMedia ? (
+              <div className="flex flex-col gap-1 w-full">
+                <button
+                  type="button"
+                  disabled={avatarSaving}
+                  data-testid="profile-avatar-save-btn"
+                  onClick={handleSaveStagedAvatar}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] text-white text-[11px] font-bold shadow-xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  {avatarSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                  <span>Lưu ảnh đại diện</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={avatarSaving}
+                  data-testid="profile-avatar-cancel-btn"
+                  onClick={() => avatarPicker.clearStagedMedia()}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Hủy</span>
+                </button>
+              </div>
+            ) : profileUser?.avatar_url && (
               <button
                 type="button"
                 disabled={avatarSaving}

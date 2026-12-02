@@ -463,7 +463,7 @@ class EmployeeService {
         };
     }
 
-    async updateEmployee(id, data, current_user = null) {
+    async updateEmployee(id, data, current_user = null, { stagedAvatarFiles = [], stagedDocumentFiles = [], uploadMeta = null } = {}) {
         await ensureAllowanceSchema();
         const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim() : '';
         const isActorAdmin = Boolean(current_user && current_user.role === 'admin');
@@ -617,12 +617,13 @@ class EmployeeService {
         }
         if (custom_start_time !== undefined) addField('custom_start_time', normalizeOptionalTime(custom_start_time, 'Giờ vào ca riêng'));
         if (custom_end_time !== undefined) addField('custom_end_time', normalizeOptionalTime(custom_end_time, 'Giờ tan ca riêng'));
-        let previousAvatarUrl = null;
+        let previousAvatarUrl = existingTarget.avatar_url || null;
         let sanitizedNextAvatar = undefined;
-        if (avatar_url !== undefined) {
+        const hasStagedAvatar = Array.isArray(stagedAvatarFiles) && stagedAvatarFiles.length > 0;
+        const hasStagedDocuments = Array.isArray(stagedDocumentFiles) && stagedDocumentFiles.length > 0;
+
+        if (!hasStagedAvatar && avatar_url !== undefined) {
             sanitizedNextAvatar = sanitizeAvatarInput(avatar_url);
-            const prevRows = await query('SELECT avatar_url FROM employees WHERE ma_nv = ? LIMIT 1', [id]).catch(() => []);
-            previousAvatarUrl = prevRows?.[0]?.avatar_url || null;
             addField('avatar_url', sanitizedNextAvatar);
         }
 
@@ -648,7 +649,7 @@ class EmployeeService {
             }
         }
 
-        if (setClauses.length === 0) {
+        if (setClauses.length === 0 && !hasStagedAvatar && !hasStagedDocuments) {
             const existsRows = await query('SELECT ma_nv FROM employees WHERE ma_nv = ? LIMIT 1', [id]);
             if (!existsRows || existsRows.length === 0) {
                 const err = new Error('Không tìm thấy nhân viên!');
@@ -658,16 +659,62 @@ class EmployeeService {
             return { success: true };
         }
 
-        values.push(id);
-        const updRes = await query(`UPDATE employees SET ${setClauses.join(', ')} WHERE ma_nv=?`, values);
-        if (!updRes || updRes.affectedRows === 0) {
-            const err = new Error('Không tìm thấy nhân viên!');
-            err.statusCode = 404;
+        // V72: Chỉ upload Avatar / Giấy tờ lên Cloudinary SAU KHI mọi validation đều hợp lệ 100%
+        const cloudinaryService = require('./cloudinaryService');
+        const allUploadedAssets = [];
+        try {
+            if (hasStagedAvatar) {
+                const avatarUp = await cloudinaryService.uploadFilesPipeline({
+                    files: stagedAvatarFiles,
+                    rawBodyParams: uploadMeta?.rawBodyParams || {},
+                    category: 'employee_avatar',
+                    targetEmployeeId: id,
+                    currentUser: current_user,
+                    ipAddress: uploadMeta?.ipAddress || '',
+                    deviceId: uploadMeta?.deviceId || '',
+                    userAgent: uploadMeta?.userAgent || ''
+                });
+                if (Array.isArray(avatarUp?.files)) {
+                    allUploadedAssets.push(...avatarUp.files);
+                }
+                sanitizedNextAvatar = avatarUp?.primary?.url || null;
+                addField('avatar_url', sanitizedNextAvatar);
+            }
+
+            if (hasStagedDocuments) {
+                const docUp = await cloudinaryService.uploadFilesPipeline({
+                    files: stagedDocumentFiles,
+                    rawBodyParams: uploadMeta?.rawBodyParams || {},
+                    category: 'employee_document',
+                    targetEmployeeId: id,
+                    currentUser: current_user,
+                    ipAddress: uploadMeta?.ipAddress || '',
+                    deviceId: uploadMeta?.deviceId || '',
+                    userAgent: uploadMeta?.userAgent || ''
+                });
+                if (Array.isArray(docUp?.files)) {
+                    allUploadedAssets.push(...docUp.files);
+                }
+            }
+
+            if (setClauses.length > 0) {
+                values.push(id);
+                const updRes = await query(`UPDATE employees SET ${setClauses.join(', ')} WHERE ma_nv=?`, values);
+                if (!updRes || updRes.affectedRows === 0) {
+                    const err = new Error('Không tìm thấy nhân viên!');
+                    err.statusCode = 404;
+                    throw err;
+                }
+            }
+        } catch (err) {
+            if (allUploadedAssets.length > 0) {
+                await cloudinaryService.rollbackUploadedAssets(allUploadedAssets);
+            }
             throw err;
         }
         invalidateUserCache(id);
 
-        if (avatar_url !== undefined) {
+        if (hasStagedAvatar || avatar_url !== undefined) {
             const mediaLifecycleService = require('./mediaLifecycleService');
             if (sanitizedNextAvatar) {
                 await mediaLifecycleService.bindAssetToEntity({
@@ -692,11 +739,65 @@ class EmployeeService {
                 actor_role: current_user.role || 'admin',
                 action: 'UPDATE_EMPLOYEE',
                 resource: 'employees',
-                details: { ma_nv: id, updated_fields: Object.keys(data) }
+                details: { ma_nv: id, updated_fields: Object.keys(data || {}), docs_uploaded: hasStagedDocuments ? stagedDocumentFiles.length : 0 }
             });
         }
 
-        return { success: true };
+        return { success: true, data: { avatar_url: sanitizedNextAvatar !== undefined ? sanitizedNextAvatar : existingTarget.avatar_url } };
+    }
+
+    async uploadEmployeeDocuments(ma_nv, stagedFiles = [], current_user = null, uploadMeta = null) {
+        const cleanId = String(ma_nv || '').trim();
+        const targetRows = await query('SELECT ma_nv, role FROM employees WHERE ma_nv = ? LIMIT 1', [cleanId]);
+        if (!targetRows || targetRows.length === 0) {
+            const err = new Error('Không tìm thấy nhân viên!');
+            err.statusCode = 404;
+            throw err;
+        }
+        if (current_user && current_user.role !== 'admin' && targetRows[0].role === 'admin') {
+            const err = new Error('Bạn không có quyền chỉnh sửa tài khoản Quản trị viên!');
+            err.statusCode = 403;
+            err.code = 'FORBIDDEN';
+            throw err;
+        }
+        if (!Array.isArray(stagedFiles) || stagedFiles.length === 0) {
+            const err = new Error('Vui lòng chọn ít nhất 1 tệp giấy tờ hợp lệ!');
+            err.statusCode = 400;
+            err.code = 'MISSING_FILE';
+            throw err;
+        }
+
+        const cloudinaryService = require('./cloudinaryService');
+        const uploadRes = await cloudinaryService.uploadFilesPipeline({
+            files: stagedFiles,
+            rawBodyParams: uploadMeta?.rawBodyParams || {},
+            category: 'employee_document',
+            targetEmployeeId: cleanId,
+            currentUser: current_user,
+            ipAddress: uploadMeta?.ipAddress || '',
+            deviceId: uploadMeta?.deviceId || '',
+            userAgent: uploadMeta?.userAgent || ''
+        });
+
+        try {
+            if (current_user) {
+                await logAuditEvent({
+                    actor_id: current_user.ma_nv || current_user.username || 'admin',
+                    actor_role: current_user.role || 'admin',
+                    action: 'UPLOAD_EMPLOYEE_DOCUMENTS',
+                    resource: 'media_assets',
+                    details: { ma_nv: cleanId, count: uploadRes?.files?.length || 0 }
+                });
+            }
+        } catch (err) {
+            await cloudinaryService.rollbackUploadedAssets(uploadRes?.files || []);
+            throw err;
+        }
+
+        return {
+            count: uploadRes?.files?.length || 0,
+            files: uploadRes?.files || []
+        };
     }
 
     async updateEmployeeStatus(ma_nv, { status, is_locked }, current_user = null) {

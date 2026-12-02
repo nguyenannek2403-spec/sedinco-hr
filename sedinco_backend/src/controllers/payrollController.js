@@ -97,7 +97,11 @@ class PayrollController {
             if (!ma_nv) {
                 return res.status(401).json({ success: false, message: 'Yêu cầu đăng nhập tài khoản nhân viên!' });
             }
-            const { month, year, status, action, note, dispute_reason, dispute_evidence_media } = req.body || {};
+            const { resolveIncomingPayloadAndFiles } = require('../utils/multipartHelper');
+            const { body: incomingBody, files, uploadMeta } = await resolveIncomingPayloadAndFiles(req, {
+                allowedFieldNames: ['file', 'files', 'evidence', 'attachment']
+            });
+            const { month, year, status, action, note, dispute_reason, dispute_evidence_media } = incomingBody || {};
             const result = await payrollService.confirmOrDisputeSalary({
                 ma_nv,
                 month,
@@ -107,6 +111,8 @@ class PayrollController {
                 note,
                 dispute_reason,
                 dispute_evidence_media,
+                stagedFiles: files,
+                uploadMeta,
                 current_user: req.user
             });
             return res.json(result);

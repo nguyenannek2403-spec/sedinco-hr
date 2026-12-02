@@ -694,6 +694,35 @@ class CloudinaryService {
         });
     }
 
+    /**
+     * V72 Atomic Rollback: Xóa sạch mọi asset mới upload lên Cloudinary & metadata DB
+     * khi giao dịch lưu nghiệp vụ (requests, employees, company_settings, attendance) bị lỗi.
+     * Bỏ qua các asset tái sử dụng bằng SHA-256 deduplication để không xóa nhầm tài liệu cũ.
+     */
+    async rollbackUploadedAssets(uploadedAssets = []) {
+        if (!Array.isArray(uploadedAssets) || uploadedAssets.length === 0) {
+            return { rolledBack: 0 };
+        }
+        let rolledBack = 0;
+        for (const asset of uploadedAssets) {
+            if (!asset || asset.deduplicated) continue;
+            if (asset.public_id) {
+                await this.deleteResource({
+                    public_id: asset.public_id,
+                    resource_type: asset.resource_type || 'image',
+                    delivery_type: asset.delivery_type || 'upload'
+                }).catch((delErr) => {
+                    console.error('[Cloudinary Rollback] deleteResource failed:', asset.public_id, delErr?.message);
+                });
+            }
+            if (asset.asset_uuid) {
+                await query('DELETE FROM media_assets WHERE asset_uuid = ?', [asset.asset_uuid]).catch(() => {});
+            }
+            rolledBack++;
+        }
+        return { rolledBack };
+    }
+
     async verifyAccessPermission(asset, currentUser) {
         if (!currentUser) return false;
         if (asset.access_level === 'public') return true;

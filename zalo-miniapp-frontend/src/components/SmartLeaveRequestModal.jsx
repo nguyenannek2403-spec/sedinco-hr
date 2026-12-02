@@ -11,7 +11,6 @@ import {
   Image as ImageIcon,
   Trash2,
   Loader2,
-  Settings,
   Calendar,
   CalendarOff,
   AlarmClock,
@@ -20,8 +19,7 @@ import {
   HeartPulse
 } from "lucide-react";
 import { safeGet, safePost, generateIdempotencyKey } from "../utils/api";
-import { zaloMediaService } from "../services/zalo-media.service";
-import { SDK_STATES, isZaloMiniAppRuntime, openZaloPermissionSettings } from "../services/zalo-sdk-core";
+import { useLocalMediaPicker } from "../hooks/useLocalMediaPicker";
 import { analyzeLeaveRequest, formatDateKey } from "../utils/holidayUtils";
 import {
   CORRECTION_MODES,
@@ -400,18 +398,20 @@ export default function SmartLeaveRequestModal({
   const [advanceAmount, setAdvanceAmount] = useState("1000000");
   const [otHours, setOtHours] = useState("3");
   const [correctionMode, setCorrectionMode] = useState(initialCorrectionMode || "CHECK_OUT");
-  const [evidenceImage, setEvidenceImage] = useState("");
-  const [evidenceMeta, setEvidenceMeta] = useState({ mime: "", filename: "" });
-  const [mediaUploadStatus, setMediaUploadStatus] = useState(null);
-  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
   const [reason, setReason] = useState(initialReason || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [monthBalance, setMonthBalance] = useState(null);
 
   const isSubmittingRef = useRef(false);
-  const proofInputRef = useRef(null);
   const userEditedTimeRef = useRef(false);
+
+  const evidencePicker = useLocalMediaPicker({
+    allowPdf: true,
+    maxEdge: 1600,
+    quality: 0.82,
+    onPicked: () => setErrorMessage("")
+  });
 
   const isSalaryAdvance = requestType === "SALARY_ADVANCE";
   const isOt = requestType === "OT";
@@ -762,88 +762,6 @@ export default function SmartLeaveRequestModal({
     }
   };
 
-  // Xử lý chọn & xác thực ảnh / PDF minh chứng qua Backend (/api/media/upload)
-  const handlePickEvidence = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setErrorMessage("");
-    setMediaUploadStatus(null);
-    setIsUploadingMedia(true);
-    try {
-      const res = await zaloMediaService.uploadBrowserEvidenceFile(file, {
-        category: mediaCategory,
-        referenceDate: startDate,
-        allowPdf: true
-      });
-      if (res.ok && res.data?.url) {
-        setEvidenceImage(res.data.url);
-        setEvidenceMeta({
-          mime: res.data.mime || file.type || "",
-          filename: res.data.original_filename || file.name || ""
-        });
-        setMediaUploadStatus({
-          state: "success",
-          message: res.message || "Đã đính kèm tài liệu minh chứng an toàn."
-        });
-      } else {
-        setErrorMessage(res.message || "Không thể xử lý tệp đính kèm.");
-        setMediaUploadStatus({ state: res.state, message: res.message });
-      }
-    } catch (err) {
-      setErrorMessage(err.message || "Không thể xử lý tệp đính kèm.");
-    } finally {
-      setIsUploadingMedia(false);
-      e.target.value = "";
-    }
-  };
-
-  const handlePickEvidenceSdk = async (sourceType) => {
-    setErrorMessage("");
-    setMediaUploadStatus(null);
-    const preferredSource = sourceType?.[0] === "camera" ? "camera" : "album";
-
-    if (isZaloMiniAppRuntime()) {
-      setIsUploadingMedia(true);
-      try {
-        const res = await zaloMediaService.pickZaloMediaAndUpload({
-          preferredSource,
-          category: mediaCategory,
-          referenceDate: startDate
-        });
-        if (res.ok && res.data?.url) {
-          setEvidenceImage(res.data.url);
-          setMediaUploadStatus({
-            state: "success",
-            message: res.message || "Đã đính kèm ảnh minh chứng an toàn."
-          });
-          return;
-        }
-        if (
-          res.state === SDK_STATES.PERMISSION_DENIED ||
-          res.state === SDK_STATES.PENDING_ZALO_APPROVAL
-        ) {
-          setMediaUploadStatus({
-            state: res.state,
-            message: res.message,
-            canOpenSettings: res.canOpenSettings
-          });
-          return;
-        }
-      } finally {
-        setIsUploadingMedia(false);
-      }
-    }
-
-    if (proofInputRef.current) {
-      if (preferredSource === "camera") {
-        proofInputRef.current.setAttribute("capture", "environment");
-      } else {
-        proofInputRef.current.removeAttribute("capture");
-      }
-      proofInputRef.current.click();
-    }
-  };
-
   // Xử lý gửi đơn
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -939,48 +857,76 @@ export default function SmartLeaveRequestModal({
       const endDt = isSalaryAdvance
         ? `${startDate} ${toHHmmss(shiftConfig.work_end)}`
         : `${effectiveEndDate} ${toHHmmss(endTime)}`;
+      const calcDaysVal =
+        isSalaryAdvance || isCompensation || isOt || isBusinessTrip || isLateEarly
+          ? 0
+          : timeSummary.units;
 
-      const payload = {
-        employee_id: currentUser?.ma_nv,
-        request_type: normalizedType,
-        start_datetime: startDt,
-        end_datetime: endDt,
-        shift_scope: isSalaryAdvance ? "FULL_DAY" : shiftScope,
-        from_date: startDate,
-        to_date: effectiveEndDate,
-        start_date: startDate,
-        end_date: effectiveEndDate,
-        request_date: startDate,
-        correction_mode: isCompensation ? correctionMode : null,
-        check_in_time: isCompensation && needsCheckIn ? toHHmmss(startTime) : null,
-        check_out_time: isCompensation && needsCheckOut ? toHHmmss(endTime) : null,
-        ot_hours: isOt ? otHoursNum : 0,
-        advance_amount: isSalaryAdvance ? parsedAdvanceNum : 0,
-        calculated_days:
-          isSalaryAdvance || isCompensation || isOt || isBusinessTrip || isLateEarly
-            ? 0
-            : timeSummary.units,
-        reason: finalReason,
-        evidence_image: supportsEvidenceAttachment ? evidenceImage || null : null
-      };
+      const stagedFile = supportsEvidenceAttachment ? evidencePicker.stagedMedia?.file : null;
+      let requestBody;
+      if (stagedFile) {
+        const formData = new FormData();
+        if (currentUser?.ma_nv) formData.append("employee_id", currentUser.ma_nv);
+        formData.append("request_type", normalizedType);
+        formData.append("start_datetime", startDt);
+        formData.append("end_datetime", endDt);
+        formData.append("shift_scope", isSalaryAdvance ? "FULL_DAY" : shiftScope);
+        formData.append("from_date", startDate);
+        formData.append("to_date", effectiveEndDate);
+        formData.append("start_date", startDate);
+        formData.append("end_date", effectiveEndDate);
+        formData.append("request_date", startDate);
+        if (isCompensation && correctionMode) formData.append("correction_mode", correctionMode);
+        if (isCompensation && needsCheckIn) formData.append("check_in_time", toHHmmss(startTime));
+        if (isCompensation && needsCheckOut) formData.append("check_out_time", toHHmmss(endTime));
+        formData.append("ot_hours", String(isOt ? otHoursNum : 0));
+        formData.append("advance_amount", String(isSalaryAdvance ? parsedAdvanceNum : 0));
+        formData.append("calculated_days", String(calcDaysVal));
+        formData.append("reason", finalReason);
+        formData.append("media_category", mediaCategory);
+        formData.append("file", stagedFile, evidencePicker.stagedMedia.filename || stagedFile.name || "evidence.jpg");
+        requestBody = formData;
+      } else {
+        requestBody = {
+          employee_id: currentUser?.ma_nv,
+          request_type: normalizedType,
+          start_datetime: startDt,
+          end_datetime: endDt,
+          shift_scope: isSalaryAdvance ? "FULL_DAY" : shiftScope,
+          from_date: startDate,
+          to_date: effectiveEndDate,
+          start_date: startDate,
+          end_date: effectiveEndDate,
+          request_date: startDate,
+          correction_mode: isCompensation ? correctionMode : null,
+          check_in_time: isCompensation && needsCheckIn ? toHHmmss(startTime) : null,
+          check_out_time: isCompensation && needsCheckOut ? toHHmmss(endTime) : null,
+          ot_hours: isOt ? otHoursNum : 0,
+          advance_amount: isSalaryAdvance ? parsedAdvanceNum : 0,
+          calculated_days: calcDaysVal,
+          reason: finalReason,
+          evidence_image: null
+        };
+      }
 
-      const res = await safePost("/requests", payload, { idempotencyKey });
+      const res = await safePost("/requests", requestBody, { idempotencyKey });
       if (!res?.success) {
         setErrorMessage(res?.message || "Không thể gửi đơn lên máy chủ.");
         return;
       }
+      evidencePicker.clearStagedMedia();
       if (typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("sedinco:requests-updated", {
-            detail: { action: "created", data: res?.data || payload }
+            detail: { action: "created", data: res?.data }
           })
         );
       }
       if (onRequestCreated) {
-        onRequestCreated(res?.data || payload);
+        onRequestCreated(res?.data);
       }
       if (onRequestSubmitted) {
-        onRequestSubmitted(res?.data || payload);
+        onRequestSubmitted(res?.data);
       }
       onClose();
     } catch (err) {
@@ -1499,7 +1445,7 @@ export default function SmartLeaveRequestModal({
           </div>
         )}
 
-        {/* Smart Media: Đính kèm ảnh minh chứng */}
+        {/* Smart Media: Đính kèm ảnh minh chứng (Local Staging Only — chỉ upload khi bấm Nộp đơn xét duyệt) */}
         {supportsEvidenceAttachment && (
           <div
             data-testid="smart-media-evidence-box"
@@ -1509,14 +1455,10 @@ export default function SmartLeaveRequestModal({
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                 Ảnh minh chứng / Giấy tờ đính kèm (tùy chọn)
               </span>
-              {evidenceImage && (
+              {evidencePicker.stagedMedia && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setEvidenceImage("");
-                    setEvidenceMeta({ mime: "", filename: "" });
-                    setMediaUploadStatus(null);
-                  }}
+                  onClick={() => evidencePicker.clearStagedMedia()}
                   className="text-xs font-semibold text-rose-600 dark:text-rose-300 flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 cursor-pointer"
                 >
                   <Trash2 size={13} />
@@ -1525,69 +1467,70 @@ export default function SmartLeaveRequestModal({
               )}
             </div>
 
-            {isUploadingMedia ? (
+            {evidencePicker.isPreparing ? (
               <div className="py-3 flex items-center justify-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
                 <Loader2 className="w-4 h-4 animate-spin text-[#E11D48]" />
-                <span>Đang kiểm tra &amp; tải tệp minh chứng an toàn...</span>
+                <span>Đang chuẩn bị xem trước tệp trên máy...</span>
               </div>
-            ) : evidenceImage ? (
-              <SecureMediaPreview
-                src={evidenceImage}
-                alt="Tài liệu minh chứng đơn từ"
-                mimeType={evidenceMeta.mime}
-                filename={evidenceMeta.filename}
-                className="w-full max-h-40 object-cover rounded-xl border border-slate-300 dark:border-slate-600"
-              />
+            ) : evidencePicker.stagedMedia ? (
+              <div className="space-y-2">
+                <SecureMediaPreview
+                  src={evidencePicker.stagedMedia.previewUrl}
+                  alt="Tài liệu minh chứng đơn từ"
+                  mimeType={evidencePicker.stagedMedia.mimeType}
+                  filename={evidencePicker.stagedMedia.filename}
+                  className="w-full max-h-40 object-cover rounded-xl border border-slate-300 dark:border-slate-600"
+                />
+                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-normal break-words">
+                  Đã chọn tệp tạm trên máy ({evidencePicker.stagedMedia.filename}). Hệ thống chỉ tải lên khi bạn bấm &ldquo;Nộp đơn xét duyệt&rdquo;.
+                </p>
+              </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <AppButton
                   type="button"
                   variant="secondary"
                   icon={Camera}
-                  onClick={() => handlePickEvidenceSdk(["camera"])}
+                  onClick={() => evidencePicker.openCamera()}
+                  data-testid="request-camera-capture-btn"
                   className="text-xs font-semibold"
                 >
-                  Chụp ảnh Camera
+                  Chụp ảnh trực tiếp
                 </AppButton>
                 <AppButton
                   type="button"
                   variant="secondary"
                   icon={ImageIcon}
-                  onClick={() => handlePickEvidenceSdk(["album"])}
+                  onClick={() => evidencePicker.openGallery()}
+                  data-testid="request-gallery-pick-btn"
                   className="text-xs font-semibold"
                 >
-                  Chọn từ thư viện
+                  Chọn từ thư viện / Tệp
                 </AppButton>
               </div>
             )}
 
-            {mediaUploadStatus?.message && (
-              <div
-                className={`p-2.5 rounded-xl text-xs border space-y-1.5 ${
-                  mediaUploadStatus.state === "success"
-                    ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 font-semibold"
-                    : "bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200"
-                }`}
-              >
-                <p>{mediaUploadStatus.message}</p>
-                {mediaUploadStatus.canOpenSettings && isZaloMiniAppRuntime() && (
-                  <button
-                    type="button"
-                    onClick={() => openZaloPermissionSettings()}
-                    className="inline-flex items-center gap-1 font-bold underline text-[#0051CA] dark:text-blue-300 cursor-pointer"
-                  >
-                    <Settings size={12} />
-                    <span>Mở cài đặt quyền Zalo</span>
-                  </button>
-                )}
+            {evidencePicker.mediaError && (
+              <div className="p-2.5 rounded-xl text-xs border bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200">
+                <p>{evidencePicker.mediaError}</p>
               </div>
             )}
 
             <input
-              ref={proofInputRef}
+              ref={evidencePicker.cameraInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp,application/pdf"
-              onChange={handlePickEvidence}
+              accept="image/*"
+              capture="environment"
+              data-testid="request-camera-file-input"
+              onChange={evidencePicker.handleFileInputChange}
+              className="hidden"
+            />
+            <input
+              ref={evidencePicker.galleryInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf,.pdf"
+              data-testid="request-gallery-file-input"
+              onChange={evidencePicker.handleFileInputChange}
               className="hidden"
             />
           </div>

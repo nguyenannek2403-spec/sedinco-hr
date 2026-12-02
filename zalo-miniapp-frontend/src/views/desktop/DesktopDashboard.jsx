@@ -15,8 +15,7 @@ import SmartLeaveRequestModal from "../../components/SmartLeaveRequestModal";
 import SalarySlipModal from "../../components/SalarySlipModal";
 import { getDefaultTabForRole, isTabAllowedForRole, ROLES, ROLE_LABELS } from "../../constants/roles";
 import { safeGet, safePut } from "../../utils/api";
-import { compressAvatarImage } from "../../utils/imageCompressor";
-import { zaloMediaService } from "../../services/zalo-media.service";
+import { useLocalMediaPicker } from "../../hooks/useLocalMediaPicker";
 import { AppButton, UserAvatar, BottomSheet } from "../../components/ui";
 import { FontScaleSelector } from "../../context/FontScaleContext";
 import {
@@ -32,6 +31,7 @@ import {
   Loader2,
   ChevronDown,
   Check,
+  X,
   Clock,
   FileText
 } from "lucide-react";
@@ -116,7 +116,14 @@ export default function DesktopDashboard({
   const [refreshTick, setRefreshTick] = useState(0);
   const [myAttendanceSubTab, setMyAttendanceSubTab] = useState("attendance");
   const [fixCheckoutInfo, setFixCheckoutInfo] = useState(null);
-  const adminAvatarInputRef = useRef(null);
+  const adminAvatarPicker = useLocalMediaPicker({
+    allowPdf: false,
+    squareCrop: true,
+    maxEdge: 360,
+    quality: 0.82,
+    preferredMime: "image/webp",
+    onError: (msg) => showToast?.(msg, "error")
+  });
   const [adminAvatarSaving, setAdminAvatarSaving] = useState(false);
   const [personalPayslipModal, setPersonalPayslipModal] = useState({
     open: false,
@@ -760,67 +767,78 @@ export default function DesktopDashboard({
                         <div className="relative">
                           <UserAvatar
                             name={currentUser?.ho_ten || "Ban Giám Đốc"}
-                            avatarUrl={currentUser?.avatar_url}
+                            avatarUrl={adminAvatarPicker.stagedMedia ? adminAvatarPicker.stagedMedia.previewUrl : currentUser?.avatar_url}
                             size="xl"
                           />
                           <input
-                            ref={adminAvatarInputRef}
+                            ref={adminAvatarPicker.galleryInputRef}
                             type="file"
                             accept="image/*"
                             data-testid="admin-avatar-input"
                             className="hidden"
-                            onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              if (!file) return;
-                              setAdminAvatarSaving(true);
-                              try {
-                                let nextAvatarValue = "";
-                                const uploadRes = await zaloMediaService.uploadAvatarFile(file, {
-                                  targetEmployeeId: currentUser?.username || "admin"
-                                });
-                                if (
-                                  uploadRes.ok &&
-                                  uploadRes.data?.url &&
-                                  (uploadRes.data.storage === "cloudinary" || String(uploadRes.data.url).length <= 45000)
-                                ) {
-                                  nextAvatarValue = uploadRes.data.url;
-                                } else if (uploadRes.ok && uploadRes.data?.storage === "inline_compact_fallback") {
-                                  const compressed = await compressAvatarImage(file);
-                                  nextAvatarValue = compressed.dataUrl;
-                                } else {
-                                  throw new Error(uploadRes.message || "Không thể tải lên ảnh đại diện.");
-                                }
-                                const res = await safePut("/account/avatar", { avatar_url: nextAvatarValue });
-                                if (res?.success) {
-                                  const finalUrl = res?.data?.avatar_url ?? nextAvatarValue;
-                                  onUserUpdated?.({ avatar_url: finalUrl });
-                                  showToast?.(res.message || "Đã cập nhật ảnh đại diện!", "success");
-                                }
-                              } catch (err) {
-                                showToast?.(err?.message || "Không thể cập nhật ảnh đại diện.", "error");
-                              } finally {
-                                setAdminAvatarSaving(false);
-                                try { e.target.value = ""; } catch {}
-                              }
-                            }}
+                            onChange={adminAvatarPicker.handleFileInputChange}
                           />
                           <button
                             type="button"
-                            disabled={adminAvatarSaving}
+                            disabled={adminAvatarSaving || adminAvatarPicker.isPreparing}
                             data-testid="admin-avatar-upload-btn"
-                            onClick={() => adminAvatarInputRef.current?.click()}
+                            onClick={() => adminAvatarPicker.openGallery()}
                             aria-label="Đổi ảnh đại diện quản trị"
                             title="Đổi ảnh đại diện"
                             className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#E11D48] hover:bg-[#BE123C] text-white border-2 border-white dark:border-slate-900 shadow-sm flex items-center justify-center cursor-pointer disabled:opacity-60"
                           >
-                            {adminAvatarSaving ? (
+                            {adminAvatarSaving || adminAvatarPicker.isPreparing ? (
                               <Loader2 className="w-4 h-4 animate-spin" />
                             ) : (
                               <Camera className="w-4 h-4" />
                             )}
                           </button>
                         </div>
-                        {currentUser?.avatar_url && (
+                        {adminAvatarPicker.stagedMedia ? (
+                          <div className="flex flex-col gap-1 w-full">
+                            <button
+                              type="button"
+                              disabled={adminAvatarSaving}
+                              data-testid="admin-avatar-save-btn"
+                              onClick={async () => {
+                                const file = adminAvatarPicker.stagedMedia?.file;
+                                if (!file || adminAvatarSaving) return;
+                                setAdminAvatarSaving(true);
+                                try {
+                                  const formData = new FormData();
+                                  formData.append("file", file, adminAvatarPicker.stagedMedia.filename || "admin_avatar.webp");
+                                  const res = await safePut("/account/avatar", formData);
+                                  if (res?.success) {
+                                    const finalUrl = res?.data?.avatar_url ?? null;
+                                    adminAvatarPicker.clearStagedMedia();
+                                    onUserUpdated?.({ avatar_url: finalUrl });
+                                    showToast?.(res.message || "Đã cập nhật ảnh đại diện!", "success");
+                                  } else {
+                                    showToast?.(res?.message || "Không thể cập nhật ảnh đại diện.", "error");
+                                  }
+                                } catch (err) {
+                                  showToast?.(err?.message || "Không thể cập nhật ảnh đại diện.", "error");
+                                } finally {
+                                  setAdminAvatarSaving(false);
+                                }
+                              }}
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] text-white text-[11px] font-bold shadow-xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {adminAvatarSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                              <span>Lưu ảnh đại diện</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={adminAvatarSaving}
+                              data-testid="admin-avatar-cancel-btn"
+                              onClick={() => adminAvatarPicker.clearStagedMedia()}
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                            >
+                              <X className="w-3 h-3" />
+                              <span>Hủy</span>
+                            </button>
+                          </div>
+                        ) : currentUser?.avatar_url && (
                           <button
                             type="button"
                             disabled={adminAvatarSaving}
