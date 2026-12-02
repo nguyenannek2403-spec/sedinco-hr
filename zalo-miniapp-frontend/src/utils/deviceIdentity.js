@@ -261,6 +261,13 @@ export function detectDeviceModelName(sdkInfo = null) {
   const dpr = Math.round(Number(info?.pixelRatio || (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1));
 
   const rawSys = String(info?.system || info?.osVersion || "").trim();
+  const brand = String(info?.brand || "").trim();
+  const model = String(info?.model || "").trim();
+
+  if (model && APPLE_HARDWARE_CODES[model.toLowerCase()]) {
+    return APPLE_HARDWARE_CODES[model.toLowerCase()];
+  }
+
   const isIOS = /iPhone|iPad|iPod/i.test(ua) || /iOS/i.test(String(info?.platform || "")) || /iOS/i.test(rawSys);
   if (isIOS) {
     if (/iPad/i.test(ua) || /iPad/i.test(model)) return "iPad";

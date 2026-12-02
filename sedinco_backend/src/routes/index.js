@@ -27,7 +27,6 @@ router.use('/requests', requestRoutes); // /api/requests
 router.use('/employees', employeeRoutes); // /api/employees
 router.use('/users', employeeRoutes); // Alias V70 (/api/users/:id/device-history)
 router.post('/admin/devices/reset/:userId', authenticateToken, requireRole(['admin']), (req, res, next) => employeeController.resetUserDevices(req, res, next));
-router.post('/admin/devices/reset-all', authenticateToken, requireRole(['admin']), (req, res, next) => employeeController.resetAllDevices(req, res, next));
 router.use('/company', companyRoutes); // /api/company
 router.use('/departments', departmentRoutes); // /api/departments
 router.use('/holidays', holidayRoutes); // /api/holidays

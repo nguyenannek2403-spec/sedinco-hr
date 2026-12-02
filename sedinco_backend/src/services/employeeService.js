@@ -13,8 +13,7 @@ const {
     safeParseKnownDevices,
     formatVnDateTimeIso,
     getEmployeeDeviceSessions,
-    resetSingleUserDevices,
-    resetAllEmployeesDevices
+    resetSingleUserDevices
 } = require('../utils/deviceIdentityHelper');
 
 function normalizePhone(raw) {
@@ -1360,13 +1359,6 @@ class EmployeeService {
      */
     async resetUserDevices(userId, current_user = null) {
         return resetSingleUserDevices(userId, current_user);
-    }
-
-    /**
-     * V73 Admin: Reset toàn bộ phiên thiết bị nhân viên (trừ phiên hiện tại của Admin) & thu hồi token nhân sự
-     */
-    async resetAllDevices(current_user = null, currentDeviceId = null) {
-        return resetAllEmployeesDevices(current_user, currentDeviceId);
     }
 
     /**

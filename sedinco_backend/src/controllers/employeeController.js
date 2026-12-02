@@ -227,16 +227,6 @@ class EmployeeController {
         }
     }
 
-    async resetAllDevices(req, res, next) {
-        try {
-            const currentDeviceId = req.body?.device_id || req.headers['x-device-id'] || null;
-            const result = await employeeService.resetAllDevices(req.user, currentDeviceId);
-            return res.json(result);
-        } catch (err) {
-            next(err);
-        }
-    }
-
     async stagedForcePasswordChange(req, res, next) {
         try {
             const { role, chuc_danh, ma_nv_list, limit, offset, dry_run } = req.body || {};

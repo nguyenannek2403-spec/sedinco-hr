@@ -785,70 +785,6 @@ async function resetSingleUserDevices(userId, currentUser = null) {
     };
 }
 
-/**
- * Admin Reset sạch toàn bộ phiên thiết bị của tất cả nhân viên (loại trừ Admin hiện tại để không tự văng).
- */
-async function resetAllEmployeesDevices(currentUser = null, currentDeviceId = null) {
-    const adminId = String(currentUser?.username || currentUser?.ma_nv || 'admin').trim();
-    const cleanAdminDevId = currentDeviceId ? String(currentDeviceId).trim().slice(0, 128) : '';
-
-    if (cleanAdminDevId) {
-        await query(
-            `DELETE FROM user_device_sessions
-             WHERE NOT (user_role = 'admin' AND user_id = ? AND device_id = ?)`,
-            [adminId, cleanAdminDevId]
-        ).catch(() => {});
-    } else {
-        await query(
-            `DELETE FROM user_device_sessions
-             WHERE user_role != 'admin' AND user_id != ?`,
-            [adminId]
-        ).catch(() => {});
-    }
-
-    await query(
-        `DELETE FROM user_device_logs
-         WHERE employee_id IN (SELECT ma_nv FROM employees WHERE role IS NULL OR role != 'admin')`
-    ).catch(() => {});
-
-    const updRes = await query(
-        `UPDATE employees
-         SET bound_device_id = NULL,
-             bound_device_name = NULL,
-             primary_device_set_at = NULL,
-             last_login_device_id = NULL,
-             last_login_device_name = NULL,
-             last_login_at = NULL,
-             pending_device_id = NULL,
-             pending_device_name = NULL,
-             device_change_reason = NULL,
-             known_devices_json = '[]',
-             multi_device_alert = 0,
-             token_version = COALESCE(token_version, 1) + 1
-         WHERE role IS NULL OR role != 'admin'`
-    );
-
-    await query(
-        `DELETE FROM user_notifications WHERE recipient_ma_nv = 'ADMIN' AND category = 'device'`
-    ).catch(() => {});
-    invalidateUserCache();
-
-    const affected = Number(updRes?.affectedRows || 0);
-    await logAuditEvent({
-        actor_id: adminId,
-        actor_role: 'admin',
-        action: 'ADMIN_RESET_ALL_DEVICES',
-        resource: 'employee_device',
-        details: { affected_employees: affected, excluded_admin: adminId, token_revoked: true }
-    });
-
-    return {
-        success: true,
-        data: { affected_employees: affected, admin_session_preserved: true },
-        message: `Đã xóa sạch lịch sử thiết bị và đăng xuất toàn bộ ${affected} tài khoản nhân sự!`
-    };
-}
-
 module.exports = {
     UNKNOWN_DEVICE_LABEL,
     MAX_DEVICES_PER_USER,
@@ -867,7 +803,6 @@ module.exports = {
     recordEmployeeDeviceActivity,
     markDeviceSessionLoggedOut,
     getEmployeeDeviceSessions,
-    resetSingleUserDevices,
-    resetAllEmployeesDevices
+    resetSingleUserDevices
 };
 

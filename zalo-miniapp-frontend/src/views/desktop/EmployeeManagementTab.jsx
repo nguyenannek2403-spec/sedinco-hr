@@ -7,7 +7,6 @@ import {
   Lock,
   Unlock,
   AlertCircle,
-  AlertTriangle,
   Copy,
   Building2,
   Smartphone,
@@ -20,8 +19,6 @@ import {
   Phone,
   FileSpreadsheet,
   X,
-  ChevronDown,
-  ChevronUp,
   Camera,
   Trash2,
   Loader2,
@@ -37,7 +34,6 @@ import { getShiftLabel } from "../../utils/viLabels";
 import { formatViCurrency, formatViNumber, parseViNumberInput } from "../../utils/viNumberFormat";
 import { ROLES } from "../../constants/roles";
 import {
-  getDeviceIdentitySync,
   normalizeCleanDeviceName,
   parseKnownDevices,
   UNKNOWN_DEVICE_LABEL
@@ -260,8 +256,6 @@ export default function EmployeeManagementTab({
   const [savingDetail, setSavingDetail] = useState(false);
   const [resolvingDevice, setResolvingDevice] = useState(false);
   const [detailDeviceState, setDetailDeviceState] = useState({ loading: false, data: null });
-  const [resetAllStep, setResetAllStep] = useState(0); // 0: đóng, 1: bước xác nhận 1, 2: bước xác nhận cuối
-  const [resettingAllDevices, setResettingAllDevices] = useState(false);
 
   // Trạng thái thêm phụ cấp động trong Modal
   const [isAddingAllowance, setIsAddingAllowance] = useState(false);
@@ -374,7 +368,7 @@ export default function EmployeeManagementTab({
     setDetailDeviceState({ loading: true, data: null });
     try {
       const res = await safeGet(`/employees/${encodeURIComponent(maNv)}/device-history`, {}, { cancelPrevious: false });
-      setDetailDeviceState({ loading: false, data: res?.data || null });
+      setDetailDeviceState({ loading: false, data: res?.success ? res?.data || null : null });
     } catch {
       setDetailDeviceState({ loading: false, data: null });
     }
@@ -386,7 +380,7 @@ export default function EmployeeManagementTab({
     setConfirmAction({
       open: true,
       title: `Reset thiết bị của ${displayName}?`,
-      message: `Thao tác này sẽ xóa toàn bộ danh sách thiết bị đang lưu của ${displayName} và thu hồi phiên đăng nhập hiện tại để nhân sự đăng nhập lại sạch sẽ từ đầu.`,
+      message: `Thao tác này sẽ xóa toàn bộ danh sách thiết bị đang lưu của ${displayName} và thu hồi phiên đăng nhập hiện tại để nhân sự đăng nhập lại sạch sẽ từ lần mở app kế tiếp.`,
       confirmLabel: "Xác nhận Reset thiết bị",
       danger: true,
       onExecute: async () => {
@@ -394,10 +388,32 @@ export default function EmployeeManagementTab({
         try {
           const res = await safePost(`/admin/devices/reset/${encodeURIComponent(emp.ma_nv)}`, {});
           if (res?.success) {
+            setDetailDeviceState({
+              loading: false,
+              data: { ma_nv: emp.ma_nv, ho_ten: emp.ho_ten, last_login: null, sessions: [], history: [] }
+            });
+            const clearedPatch = {
+              bound_device_id: null,
+              bound_device_name: null,
+              last_login_device_id: null,
+              last_login_device_name: null,
+              last_login_at: null,
+              known_devices_json: "[]",
+              multi_device_alert: 0
+            };
+            setDetailEmp((prev) => (prev?.ma_nv === emp.ma_nv ? { ...prev, ...clearedPatch } : prev));
+            setEmployees((prev) =>
+              Array.isArray(prev)
+                ? prev.map((item) => (item.ma_nv === emp.ma_nv ? { ...item, ...clearedPatch } : item))
+                : prev
+            );
             if (showToast) {
               showToast(res.message || `Đã reset thiết bị của ${displayName}.`, "success");
             }
-            await Promise.all([loadEmployeeDeviceHistory(emp.ma_nv), fetchEmployees()]);
+            await Promise.all([
+              loadEmployeeDeviceHistory(emp.ma_nv).catch(() => {}),
+              fetchEmployees().catch(() => {})
+            ]);
             if (onRefreshAlerts) onRefreshAlerts();
           } else if (showToast) {
             showToast(res?.message || "Không thể reset thiết bị nhân sự.", "error");
@@ -413,50 +429,15 @@ export default function EmployeeManagementTab({
     });
   };
 
-  const executeResetAllDevices = async () => {
-    if (!isAdmin || resettingAllDevices) return;
-    setResettingAllDevices(true);
-    try {
-      const currentDeviceId = getDeviceIdentitySync()?.device_id || undefined;
-      const res = await safePost(
-        "/admin/devices/reset-all",
-        currentDeviceId ? { device_id: currentDeviceId } : {}
-      );
-      if (res?.success) {
-        setResetAllStep(0);
-        if (showToast) {
-          showToast(res.message || "Đã reset toàn bộ thiết bị nhân viên thành công!", "success");
-        }
-        await fetchEmployees();
-        if (detailEmp?.ma_nv) {
-          await loadEmployeeDeviceHistory(detailEmp.ma_nv);
-        }
-        if (onRefreshAlerts) onRefreshAlerts();
-      } else if (showToast) {
-        showToast(res?.message || "Không thể reset toàn bộ thiết bị.", "error");
-      }
-    } catch (err) {
-      if (showToast) {
-        showToast(err?.message || "Không thể reset toàn bộ thiết bị.", "error");
-      }
-    } finally {
-      setResettingAllDevices(false);
-    }
-  };
-
   const handleOpen360Modal = (emp) => {
-    clearStagedDetailMedia();
-    setDetailEmp(emp);
-    loadEmployeeDocuments(emp.ma_nv);
-    if (emp?.role !== "admin") {
-      loadEmployeeDeviceHistory(emp.ma_nv);
-    } else {
-      setDetailDeviceState({ loading: false, data: null });
-    }
-    setShowAllDevices(false);
+    if (!emp) return;
+    try {
+      clearStagedDetailMedia();
+    } catch {}
     setIsAddingAllowance(false);
     setNewAllowanceName("");
     setNewAllowanceAmount(500000);
+    setDetailEmp(emp);
     setDetailForm({
       ho_ten: emp.ho_ten || "",
       avatar_url: emp.avatar_url || null,
@@ -477,6 +458,12 @@ export default function EmployeeManagementTab({
       keep_logs: Boolean(emp.keep_logs),
       new_password: ""
     });
+    loadEmployeeDocuments(emp.ma_nv).catch(() => {});
+    if (emp?.role !== "admin") {
+      loadEmployeeDeviceHistory(emp.ma_nv).catch(() => {});
+    } else {
+      setDetailDeviceState({ loading: false, data: null });
+    }
   };
 
   useEffect(() => {
@@ -864,29 +851,6 @@ export default function EmployeeManagementTab({
     });
   };
 
-  const handleResolveDevices = async (emp, action, targetDevice = null) => {
-    if (!emp || resolvingDevice) return;
-    setResolvingDevice(true);
-    try {
-      const res = await safePost(`/employees/${emp.ma_nv}/resolve-devices`, {
-        action,
-        target_device_id: targetDevice?.device_id || emp.bound_device_id || undefined,
-        target_device_name: targetDevice?.device_name || emp.bound_device_name || undefined
-      });
-      if (res?.success) {
-        if (showToast) showToast(res.message || "Đã cập nhật thiết bị thành công!", "success");
-        await fetchEmployees();
-        if (onRefreshAlerts) onRefreshAlerts();
-      } else {
-        if (showToast) showToast(res?.message || "Không thể xử lý thiết bị.", "error");
-      }
-    } catch (err) {
-      if (showToast) showToast(err.message || "Lỗi kết nối xử lý thiết bị.", "error");
-    } finally {
-      setResolvingDevice(false);
-    }
-  };
-
   const handlePendingDeviceDecision = async (emp, decision) => {
     if (!emp || resolvingDevice) return;
     setResolvingDevice(true);
@@ -956,18 +920,7 @@ export default function EmployeeManagementTab({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {isAdmin && (
-            <AppButton
-              variant="secondary"
-              icon={RotateCcw}
-              data-testid="reset-all-devices-btn"
-              onClick={() => setResetAllStep(1)}
-              className="text-xs sm:text-sm px-3 py-2 !border-rose-200 dark:!border-rose-800/80 !text-rose-700 dark:!text-rose-300 hover:!bg-rose-50 dark:hover:!bg-rose-950/60"
-            >
-              Reset toàn bộ thiết bị nhân viên
-            </AppButton>
-          )}
+        <div className="flex items-center gap-2 shrink-0">
           {canCreateEmployees && (
             <AppButton
               variant="primary"
@@ -1102,35 +1055,6 @@ export default function EmployeeManagementTab({
           }
         }}
         onConfirm={executeConfirmedAction}
-      />
-
-      <ConfirmDialog
-        open={resetAllStep > 0}
-        title={
-          resetAllStep === 1
-            ? "Reset toàn bộ thiết bị nhân viên?"
-            : "Xác nhận lần cuối: Reset toàn bộ thiết bị"
-        }
-        message={
-          resetAllStep === 1
-            ? "Thao tác này sẽ xóa toàn bộ danh sách thiết bị đang lưu của tất cả nhân viên và đăng xuất họ khỏi ứng dụng (trừ phiên hiện tại của bạn). Bạn có muốn tiếp tục?"
-            : "Tất cả nhân viên sẽ bị xóa lịch sử thiết bị và thu hồi phiên đăng nhập ngay lập tức. Nhấn xác nhận để thực thi."
-        }
-        confirmLabel={resetAllStep === 1 ? "Tiếp tục bước xác nhận" : "Xác nhận Reset toàn bộ"}
-        variant={resetAllStep === 1 ? "warning" : "danger"}
-        loading={resettingAllDevices}
-        onCancel={() => {
-          if (!resettingAllDevices) {
-            setResetAllStep(0);
-          }
-        }}
-        onConfirm={() => {
-          if (resetAllStep === 1) {
-            setResetAllStep(2);
-          } else {
-            executeResetAllDevices();
-          }
-        }}
       />
 
       {/* Modal Tài Khoản Mới Tạo (Mật khẩu tạm 1 lần) */}
