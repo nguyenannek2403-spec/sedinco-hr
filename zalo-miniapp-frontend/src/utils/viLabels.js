@@ -377,13 +377,22 @@ export function getAttendanceStatusInfo(status) {
       badgeClass: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70'
     };
   }
-  if (s === 'KP') {
+  if (s === 'KP' || s === 'KL') {
     return {
       label: 'Nghỉ không lương',
       shortLabel: 'Không lương',
       credit: 0,
       creditText: '0 công',
       badgeClass: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+    };
+  }
+  if (s === 'KP_HALF') {
+    return {
+      label: 'Nghỉ không lương nửa ngày',
+      shortLabel: 'Nghỉ 0,5 công',
+      credit: 0.5,
+      creditText: '0,5 công',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70'
     };
   }
   if (s === 'V') {

@@ -6,47 +6,20 @@
 :root {
   color-scheme: light;
 
-  --brand-primary: #e11d48;
-  --brand-primary-hover: #be123c;
-  --brand-primary-deep: #b80035;
-  --brand-zalo: #0068ff;
   --brand-success: #16a34a;
   --brand-danger: #e11d48;
   --brand-warning: #d97706;
 
-  /* 4-Level Surface Elevation Palette (Light - Sedinco Pulse) */
-  --surface-0: #f1f5f9;
-  --surface-1: #ffffff;
-  --surface-2: #e8eef6;
-  --surface-3: #ffffff;
-
-  --surface-base: #f1f5f9;
-  --surface-card: #ffffff;
-  --surface-muted: #f4f6f9;
-  --text-primary: #111c2d;
-  --text-secondary: #475569;
-  --border-subtle: #e2e8f0;
-
   --space-card: 16px;
   --space-row: 12px;
   --radius-control: 12px;
+  --modal-scrollbar-comp: 0px;
 }
 
 html.dark,
-[zaui-theme="dark"] {
+html[zaui-theme="dark"],
+body.dark {
   color-scheme: dark;
-  /* 4-Level Surface Elevation Palette (Dark - Sedinco Pulse) */
-  --surface-0: #0b1120;
-  --surface-1: #111827;
-  --surface-2: #1e293b;
-  --surface-3: #1e293b;
-
-  --surface-base: #0b1120;
-  --surface-card: #111827;
-  --surface-muted: #1e293b;
-  --text-primary: #f1f5f9;
-  --text-secondary: #cbd5e1;
-  --border-subtle: #1e293b;
 }
 
 html,
@@ -54,8 +27,8 @@ body,
 #app {
   font-family: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   overflow-x: hidden;
-  max-width: 100vw;
-  scroll-behavior: smooth;
+  overflow-x: clip;
+  max-width: 100%;
   -webkit-overflow-scrolling: touch;
   -webkit-tap-highlight-color: transparent;
   -webkit-font-smoothing: antialiased;
@@ -78,6 +51,7 @@ button:not(:disabled):active,
 .body-modal-open {
   overflow: hidden !important;
   overscroll-behavior: none !important;
+  padding-right: var(--modal-scrollbar-comp, 0px);
 }
 
 .bg-scroll-locked,
@@ -144,6 +118,19 @@ button:not(:disabled):active,
   }
 }
 
+@keyframes fade-in-backdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in-backdrop {
+  animation: fade-in-backdrop 160ms ease-out both;
+}
+
 @keyframes tab-enter {
   from {
     opacity: 0;
@@ -195,7 +182,7 @@ button:not(:disabled):active,
   animation: toast-progress 3.5s linear forwards;
 }
 
-/* Chống tràn khung (overflow) tuyệt đối cho ô chọn Giờ / Ngày / Chọn mục trên Mobile WebView */
+/* Chống tràn khung (overflow) & auto-zoom iOS WebView cho toàn bộ ô nhập liệu */
 input[type="time"],
 input[type="date"],
 input[type="month"],
@@ -208,6 +195,14 @@ select {
   -webkit-appearance: none;
   appearance: none;
   font-size: max(16px, 1rem); /* WCAG 1.4.4 scalable + prevents iOS WebView auto-zoom */
+}
+
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: max(16px, 1rem) !important;
+  }
 }
 
 input[type="time"],
@@ -283,7 +278,9 @@ textarea[readonly] {
 }
 
 /* Lớp Bảo Vệ Toàn Cục Chế Độ Tối (4-Level Elevation & Semantic Tint Safety Net) */
-html.dark {
+html.dark,
+html[zaui-theme="dark"],
+body.dark {
   input::placeholder,
   textarea::placeholder {
     color: #94a3b8;
@@ -322,11 +319,11 @@ html.dark {
     color: inherit;
   }
 
-  /* Tầng 1: Nền thẻ chính, bảng & cột cố định chưa khai báo dark:bg- (trừ switch & pill filter group) */
-  .bg-white:not([class*="dark:bg-"]):not([role="switch"] *):not([data-filter-group] *):not([data-active]),
-  .bg-white\/95:not([class*="dark:bg-"]):not([role="switch"] *):not([data-filter-group] *):not([data-active]),
-  .bg-white\/90:not([class*="dark:bg-"]):not([role="switch"] *):not([data-filter-group] *):not([data-active]),
-  .bg-white\/80:not([class*="dark:bg-"]):not([role="switch"] *):not([data-filter-group] *):not([data-active]) {
+  /* Tầng 1: Nền thẻ chính, bảng & cột cố định chưa khai báo dark:bg- (giữ nguyên QR & switch/filter) */
+  .bg-white:not([class*="dark:bg-"]):not([role="switch"] *):not([data-filter-group] *):not([data-active]):not(.qr-preserve-light):not(.qr-preserve-light *),
+  .bg-white\/95:not([class*="dark:bg-"]):not([role="switch"] *):not([data-filter-group] *):not([data-active]):not(.qr-preserve-light):not(.qr-preserve-light *),
+  .bg-white\/90:not([class*="dark:bg-"]):not([role="switch"] *):not([data-filter-group] *):not([data-active]):not(.qr-preserve-light):not(.qr-preserve-light *),
+  .bg-white\/80:not([class*="dark:bg-"]):not([role="switch"] *):not([data-filter-group] *):not([data-active]):not(.qr-preserve-light):not(.qr-preserve-light *) {
     background-color: var(--surface-1);
     color: #f1f5f9;
   }

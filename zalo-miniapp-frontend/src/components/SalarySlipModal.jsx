@@ -95,6 +95,7 @@ export default function SalarySlipModal({
   onOpenTransfer = null,
   onSendReport = null,
   refreshKey = 0,
+  nested = false,
   showToast,
   onStatusUpdated,
   onClose
@@ -774,6 +775,7 @@ export default function SalarySlipModal({
       open={Boolean(item || propMaNv || loadingPeriod)}
       onClose={onClose}
       disableClose={submitting || resolving || sendingReport}
+      nested={nested}
       fullScreenSheet={true}
       maxWidthClass="sm:max-w-2xl"
       customHeader={({ handleSafeClose }) => (
@@ -786,13 +788,13 @@ export default function SalarySlipModal({
             data-testid="payslip-top-close-btn"
             disabled={submitting || resolving || sendingReport}
             onClick={handleSafeClose}
-            className="min-w-[44px] min-h-[44px] px-2 sm:px-3 rounded-xl inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#B80035] dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className="min-w-[44px] min-h-[44px] px-2 sm:px-3 rounded-xl inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-[#B80035] dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-50 transition-colors"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>Đóng</span>
           </button>
 
-          <h2 className="flex-1 min-w-0 text-center font-extrabold text-xs sm:text-base text-[#111C2D] dark:text-white truncate">
+          <h2 className="flex-1 min-w-0 text-center font-extrabold text-sm sm:text-base text-[#111C2D] dark:text-white truncate">
             Phiếu lương T{monthLabelPadded}/{nam}
           </h2>
 
@@ -802,7 +804,7 @@ export default function SalarySlipModal({
               data-testid="payslip-download-excel-btn"
               disabled={!item || loadingPeriod}
               onClick={handleExportSingleSlipExcel}
-              className="min-w-[44px] min-h-[44px] px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1 sm:gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-50 shadow-xs"
+              className="min-w-[44px] min-h-[44px] px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1 sm:gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-50 shadow-xs transition-colors"
               title="Tải file Excel phiếu lương (.xlsx)"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" />
@@ -824,7 +826,7 @@ export default function SalarySlipModal({
               data-testid="payslip-tab-summary"
               data-active={activeTab === "summary" ? "true" : "false"}
               onClick={() => setActiveTab("summary")}
-              className={`h-[42px] px-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap truncate ${
+              className={`min-h-[44px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap truncate ${
                 activeTab === "summary"
                   ? "bg-white dark:bg-slate-900 text-[#B80035] dark:text-rose-300 shadow-sm"
                   : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
@@ -837,7 +839,7 @@ export default function SalarySlipModal({
               data-testid="payslip-tab-daily"
               data-active={activeTab === "daily" ? "true" : "false"}
               onClick={() => setActiveTab("daily")}
-              className={`h-[42px] px-3 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap truncate ${
+              className={`min-h-[44px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap truncate ${
                 activeTab === "daily"
                   ? "bg-white dark:bg-slate-900 text-[#B80035] dark:text-rose-300 shadow-sm"
                   : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
@@ -1281,7 +1283,7 @@ export default function SalarySlipModal({
                       value={disputeReason}
                       onChange={(e) => setDisputeReason(e.target.value)}
                       placeholder="VD: Ngày 12/11 em có tăng ca 2 tiếng nhưng chưa thấy cộng vào phiếu lương..."
-                      className="w-full p-3 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-2 border-slate-300 dark:border-slate-600 rounded-xl focus:outline-none focus:border-amber-500"
+                      className="w-full p-3 text-base sm:text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-2 border-slate-300 dark:border-slate-600 rounded-xl focus:outline-none focus:border-amber-500"
                     />
                   </div>
 
@@ -1428,7 +1430,7 @@ export default function SalarySlipModal({
                         value={adminResponse}
                         onChange={(e) => setAdminResponse(e.target.value)}
                         placeholder="Nhập kết quả kiểm tra lại bảng công/lương cho nhân viên..."
-                        className="w-full p-2.5 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-600 rounded-xl focus:outline-none focus:border-emerald-600"
+                        className="w-full p-2.5 text-base sm:text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-600 rounded-xl focus:outline-none focus:border-emerald-600"
                       />
                       <div className="flex gap-2.5">
                         <AppButton

@@ -7,6 +7,8 @@ const VARIANT_CLASSES = {
     "bg-[#E11D48] hover:bg-[#BE123C] dark:bg-rose-600 dark:hover:bg-rose-500 text-white border border-[#BE123C]/80 dark:border-rose-400/70 shadow-[0_6px_16px_-3px_rgba(225,29,72,0.32)]",
   zalo:
     "bg-[#0068FF] hover:bg-[#0051CA] dark:bg-blue-600 dark:hover:bg-blue-500 text-white border border-blue-600/80 dark:border-blue-400/70 shadow-[0_6px_16px_-3px_rgba(0,104,255,0.28)]",
+  cobalt:
+    "bg-[#0051CA] hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 text-white border border-blue-700/80 dark:border-blue-400/70 shadow-[0_6px_16px_-3px_rgba(0,81,202,0.28)]",
   secondary:
     "bg-rose-50/90 hover:bg-rose-100/90 text-[#B80035] border border-rose-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-rose-300 dark:border-rose-500/40 shadow-xs",
   "secondary-dark":
@@ -81,7 +83,7 @@ export default function AppButton({
 
   const sizeClass =
     size === "compact"
-      ? "min-h-[44px] h-auto py-2 px-1.5 sm:px-3 rounded-xl font-semibold leading-snug text-[11px] sm:text-xs gap-1 sm:gap-1.5"
+      ? "min-h-[44px] h-auto py-2 px-2 sm:px-3 rounded-xl font-semibold leading-snug text-xs sm:text-sm gap-1 sm:gap-1.5"
       : "min-h-[46px] h-auto py-2.5 px-4 rounded-xl font-semibold leading-snug text-sm gap-2";
 
   return (
@@ -89,7 +91,7 @@ export default function AppButton({
       type={type}
       disabled={isDisabled}
       onClick={typeof onClick === "function" ? handleClick : undefined}
-      className={`${sizeClass} inline-flex items-center justify-center cursor-pointer active:scale-[0.98] transition-transform duration-150 disabled:opacity-55 disabled:cursor-not-allowed ${
+      className={`${sizeClass} inline-flex items-center justify-center cursor-pointer active:scale-[0.98] transition-[transform,background-color,border-color,color] duration-150 disabled:opacity-55 disabled:cursor-not-allowed ${
         fullWidth ? "w-full" : ""
       } ${variantClass} ${className}`}
       {...rest}

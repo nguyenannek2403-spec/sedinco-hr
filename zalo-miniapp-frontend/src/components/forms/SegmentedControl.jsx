@@ -27,7 +27,7 @@ export default function SegmentedControl({
             aria-selected={active}
             data-testid={opt.testId}
             onClick={() => onChange?.(opt.value)}
-            className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`min-h-[44px] px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
               active
                 ? "bg-[#E11D48] text-white shadow-sm"
                 : "text-slate-600 dark:text-slate-300 hover:text-[#111C2D] dark:hover:text-white"
@@ -37,7 +37,7 @@ export default function SegmentedControl({
             <span>{opt.label}</span>
             {opt.count !== undefined && (
               <span
-                className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                className={`px-1.5 py-0.5 rounded-full text-[11px] font-black leading-none ${
                   active
                     ? "bg-white/20 text-white"
                     : "bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200"

@@ -101,6 +101,7 @@ export default function PeriodLockModal({
       open={true}
       onClose={onClose}
       disableClose={isSubmitting}
+      variant="dialog"
       title={isLockAction ? "Chốt công kỳ lương" : "Mở lại kỳ công đã chốt"}
       subtitle={`Tháng ${month}/${year}`}
       icon={
@@ -244,7 +245,7 @@ export default function PeriodLockModal({
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="Ghi rõ lý do hoặc căn cứ mở lại kỳ công đã chốt..."
-                className="w-full px-3.5 py-3 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold text-sm focus:outline-none focus:border-amber-600 dark:focus:border-amber-400"
+                className="w-full px-3.5 py-3 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold text-base sm:text-sm focus:outline-none focus:border-amber-600 dark:focus:border-amber-400"
                 required
               />
             </div>

@@ -85,9 +85,26 @@ export default function DesktopDashboard({
   });
   const [settingsSubTab, setSettingsSubTab] = useState("company");
   const [isSettingsPickerOpen, setIsSettingsPickerOpen] = useState(false);
-  const [isMobileSettingsSheet, setIsMobileSettingsSheet] = useState(false);
+  const [isMobileSettingsSheet, setIsMobileSettingsSheet] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
   const settingsDropdownRef = useRef(null);
   const [focusTarget, setFocusTarget] = useState(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
+    const mql = window.matchMedia("(max-width: 767px)");
+    const syncViewportMode = (e) => {
+      setIsMobileSettingsSheet(Boolean(e?.matches ?? mql.matches));
+    };
+    syncViewportMode(mql);
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", syncViewportMode);
+      return () => mql.removeEventListener("change", syncViewportMode);
+    }
+    mql.addListener(syncViewportMode);
+    return () => mql.removeListener(syncViewportMode);
+  }, []);
 
   useEffect(() => {
     if (!isSettingsPickerOpen || isMobileSettingsSheet) return undefined;
@@ -396,7 +413,7 @@ export default function DesktopDashboard({
             {/* 1. Nhân sự */}
             {effectiveTab === "employees" && (
               <EmployeeManagementTab
-                key={`employees-${refreshTick}`}
+                refreshSignal={refreshTick}
                 currentUser={currentUser}
                 activeRole={resolvedRole}
                 dynamicPerms={effectiveDynamicPerms}
@@ -412,7 +429,8 @@ export default function DesktopDashboard({
             {/* 2. Ma Trận Chấm Công Toàn Công Ty */}
             {effectiveTab === "matrix" && (
               <AttendanceMatrixTable
-                key={`matrix-${selectedMonth}-${selectedYear}-${refreshTick}`}
+                key={`matrix-${selectedMonth}-${selectedYear}`}
+                refreshSignal={refreshTick}
                 currentUser={currentUser}
                 activeRole={resolvedRole}
                 userRole={resolvedRole}
@@ -445,7 +463,8 @@ export default function DesktopDashboard({
             {/* 4. Bảng Lương (Admin & Kế toán truy cập trực tiếp) */}
             {effectiveTab === "payroll" && (
               <PayrollGridTable
-                key={`payroll-${selectedMonth}-${selectedYear}-${refreshTick}`}
+                key={`payroll-${selectedMonth}-${selectedYear}`}
+                refreshSignal={refreshTick}
                 currentUser={currentUser}
                 activeRole={resolvedRole}
                 userRole={resolvedRole}
@@ -523,9 +542,9 @@ export default function DesktopDashboard({
                       onOpenFixCheckoutRequest={(record) => setFixCheckoutInfo(record)}
                     />
                     <WorkerHistoryTab
-                      key={`acc-history-${refreshTick}`}
                       currentUser={currentUser}
                       showToast={showToast}
+                      refreshSignal={refreshTick}
                       onOpenPayslip={(m, y) =>
                         setPersonalPayslipModal({
                           open: true,
@@ -621,7 +640,7 @@ export default function DesktopDashboard({
                               className={`w-full min-h-[54px] px-3.5 py-2.5 rounded-xl flex items-start justify-between gap-3 text-left transition cursor-pointer ${
                                 isSelected
                                   ? "bg-[#FFE4E6]/70 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800/70"
-                                  : "hover:bg-slate-50 dark:hover:bg-slate-800/80 border border-transparent"
+                                  : "hover:bg-[#F0F3FF] dark:hover:bg-slate-800/80 border border-transparent"
                               }`}
                             >
                               <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -688,7 +707,7 @@ export default function DesktopDashboard({
                               className={`w-full min-h-[56px] p-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition active:scale-[0.99] cursor-pointer ${
                                 isSelected
                                   ? "bg-[#FFE4E6]/80 dark:bg-rose-950/60 border-rose-300 dark:border-rose-700"
-                                  : "bg-white dark:bg-slate-800/90 border-slate-200/80 dark:border-slate-700 hover:bg-slate-50"
+                                  : "bg-white dark:bg-slate-800/90 border-slate-200/80 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
                               }`}
                             >
                               <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -785,7 +804,7 @@ export default function DesktopDashboard({
                             onClick={() => adminAvatarPicker.openGallery()}
                             aria-label="Đổi ảnh đại diện quản trị"
                             title="Đổi ảnh đại diện"
-                            className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#E11D48] hover:bg-[#BE123C] text-white border-2 border-white dark:border-slate-900 shadow-sm flex items-center justify-center cursor-pointer disabled:opacity-60"
+                            className="absolute -bottom-1.5 -right-1.5 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-[#E11D48] hover:bg-[#BE123C] text-white border-2 border-white dark:border-slate-900 shadow-sm flex items-center justify-center cursor-pointer disabled:opacity-60 transition-colors"
                           >
                             {adminAvatarSaving || adminAvatarPicker.isPreparing ? (
                               <Loader2 className="w-4 h-4 animate-spin" />
@@ -795,7 +814,7 @@ export default function DesktopDashboard({
                           </button>
                         </div>
                         {adminAvatarPicker.stagedMedia ? (
-                          <div className="flex flex-col gap-1 w-full">
+                          <div className="flex flex-col gap-1.5 w-full">
                             <button
                               type="button"
                               disabled={adminAvatarSaving}
@@ -822,9 +841,9 @@ export default function DesktopDashboard({
                                   setAdminAvatarSaving(false);
                                 }
                               }}
-                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] text-white text-[11px] font-bold shadow-xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                              className="min-h-[44px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60 whitespace-nowrap transition-colors"
                             >
-                              {adminAvatarSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                              {adminAvatarSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                               <span>Lưu ảnh đại diện</span>
                             </button>
                             <button
@@ -832,9 +851,9 @@ export default function DesktopDashboard({
                               disabled={adminAvatarSaving}
                               data-testid="admin-avatar-cancel-btn"
                               onClick={() => adminAvatarPicker.clearStagedMedia()}
-                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                              className="min-h-[44px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50 transition-colors"
                             >
-                              <X className="w-3 h-3" />
+                              <X className="w-3.5 h-3.5" />
                               <span>Hủy</span>
                             </button>
                           </div>
@@ -857,7 +876,7 @@ export default function DesktopDashboard({
                                 setAdminAvatarSaving(false);
                               }
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/60 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 hover:text-rose-700 dark:text-slate-300 dark:hover:text-rose-300 cursor-pointer disabled:opacity-50"
+                            className="min-h-[44px] inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/60 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 hover:text-rose-700 dark:text-slate-300 dark:hover:text-rose-300 cursor-pointer disabled:opacity-50 transition-colors"
                           >
                             <Trash2 className="w-3 h-3" />
                             <span>Xóa ảnh</span>

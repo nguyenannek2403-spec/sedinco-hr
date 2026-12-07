@@ -958,6 +958,7 @@ export default function RequestsManagementTab({
       {/* Modal Chi tiết toàn bộ đơn từ của nhân viên + Full Timestamps GMT+7 */}
       <AppModal
         open={Boolean(selectedEmployee)}
+        variant="dialog"
         onClose={() => setSelectedEmpMaNv(null)}
         maxWidthClass="sm:max-w-2xl"
         icon={
@@ -1194,6 +1195,7 @@ export default function RequestsManagementTab({
       {/* Modal nhập lý do từ chối (tùy chọn) */}
       <AppModal
         open={Boolean(rejectDialogReq)}
+        variant="dialog"
         onClose={() => !actionLoadingId && setRejectDialogReq(null)}
         disableClose={Boolean(actionLoadingId)}
         nested={true}
@@ -1240,7 +1242,7 @@ export default function RequestsManagementTab({
             value={rejectReasonInput}
             onChange={(e) => setRejectReasonInput(e.target.value)}
             placeholder="Ví dụ: Đã hết hạn mức phép hoặc thiếu minh chứng chấm công..."
-            className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-800 border-2 border-slate-300 dark:border-slate-600 text-sm text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-rose-500"
+            className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-800 border-2 border-slate-300 dark:border-slate-600 text-base sm:text-sm text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-rose-500"
           />
         </div>
       </AppModal>

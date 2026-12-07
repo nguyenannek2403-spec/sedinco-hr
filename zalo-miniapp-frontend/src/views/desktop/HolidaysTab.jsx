@@ -25,19 +25,19 @@ const MULTIPLIER_PRESETS = [
 ];
 
 const COMPACT_INPUT_CLASS =
-  "w-full h-[40px] min-h-[40px] px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[14px] font-medium text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#E11D48] dark:focus:border-rose-400 focus:outline-none";
+  "w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-base sm:text-[14px] font-medium text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#E11D48] dark:focus:border-rose-400 focus:outline-none";
 
 const INPUT_PAIRED_BTN_BASE =
-  "w-fit h-[40px] min-h-[40px] px-3.5 text-[13.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60 shrink-0";
+  "w-fit min-h-[44px] px-3.5 py-2 text-[13.5px] font-semibold rounded-xl whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 shrink-0";
 
 const ROW_ACTION_BTN_BASE =
-  "w-fit h-[32px] min-h-[32px] px-2.5 text-[12.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer disabled:opacity-60 shrink-0";
+  "w-fit min-h-[40px] py-1.5 px-2.5 text-[12.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-60 shrink-0";
 
 const LABEL_CLASS =
-  "block text-[12.5px] font-semibold text-slate-700 dark:text-slate-200 mb-1 whitespace-normal break-words overflow-visible leading-snug";
+  "block text-xs sm:text-[13px] font-semibold text-slate-700 dark:text-slate-200 mb-1 whitespace-normal break-words overflow-visible leading-snug";
 
 const HELPER_TEXT_CLASS =
-  "text-[12px] text-slate-500 dark:text-slate-400 whitespace-normal break-words overflow-visible leading-snug mt-1";
+  "text-xs text-slate-600 dark:text-slate-300 whitespace-normal break-words overflow-visible leading-snug mt-1";
 
 function parseMultiplierInput(raw) {
   if (raw === undefined || raw === null) return NaN;
@@ -421,7 +421,7 @@ export default function HolidaysTab({ showToast }) {
                         salary_multiplier: formatMultiplierValue(preset.value)
                       }))
                     }
-                    className={`w-fit h-[30px] min-h-[30px] px-3 text-[12.5px] font-semibold rounded-lg whitespace-nowrap shrink-0 border transition cursor-pointer ${
+                    className={`w-fit min-h-[40px] py-1.5 px-3 text-xs sm:text-[13px] font-semibold rounded-xl whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
                       isSelected
                         ? "bg-[#E11D48] text-white border-[#E11D48] shadow-xs"
                         : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-rose-400"
@@ -434,7 +434,7 @@ export default function HolidaysTab({ showToast }) {
             </div>
 
             {form.start_date && (
-              <div className="flex items-center gap-1.5 text-[12px] text-slate-500 dark:text-slate-400">
+              <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
                 <span>Đến ngày:</span>
                 <input
                   type="date"
@@ -442,7 +442,7 @@ export default function HolidaysTab({ showToast }) {
                   min={form.start_date}
                   value={form.end_date || form.start_date}
                   onChange={(e) => setForm((prev) => ({ ...prev, end_date: e.target.value }))}
-                  className="h-[32px] px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[12px] font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
+                  className="min-h-[44px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-base sm:text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
                 />
               </div>
             )}
@@ -512,12 +512,12 @@ export default function HolidaysTab({ showToast }) {
       >
         <div className="space-y-2.5">
           {/* Hàng lọc năm nhỏ gọn + bộ tìm nhanh */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
             <select
               aria-label="Lọc theo năm"
               value={selectedYear}
               onChange={(e) => setSelectedYear(e.target.value)}
-              className="w-fit h-[36px] min-h-[36px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[13px] font-semibold text-slate-800 dark:text-slate-100 focus:border-[#E11D48] focus:outline-none shrink-0"
+              className="w-fit min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-base sm:text-[13px] font-semibold text-slate-800 dark:text-slate-100 focus:border-[#E11D48] focus:outline-none shrink-0"
             >
               <option value="ALL">Tất cả năm</option>
               <option value="2026">Năm 2026</option>
@@ -527,14 +527,14 @@ export default function HolidaysTab({ showToast }) {
               <option value="2030">Năm 2030</option>
             </select>
 
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <div className="relative flex-1 min-w-[140px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm ngày lễ..."
-                className="w-full h-[36px] min-h-[36px] pl-8 pr-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[13px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#E11D48] focus:outline-none"
+                className="w-full min-h-[44px] pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-base sm:text-[13px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#E11D48] focus:outline-none"
               />
             </div>
 
@@ -543,7 +543,7 @@ export default function HolidaysTab({ showToast }) {
               onClick={fetchHolidays}
               disabled={loading}
               aria-label="Làm mới danh sách ngày lễ"
-              className="w-fit h-[36px] min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>

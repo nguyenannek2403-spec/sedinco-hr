@@ -206,7 +206,8 @@ export default function AttendanceMatrixTable({
   isLocked: propIsLocked,
   onShowToast,
   showToast,
-  onRecordAuditLog
+  onRecordAuditLog,
+  refreshSignal = 0
 }) {
   const effectiveRole = activeRole || userRole || "admin";
   const notify = onShowToast || showToast;
@@ -267,7 +268,7 @@ export default function AttendanceMatrixTable({
   useEffect(() => {
     setOptimisticOverrides({});
     fetchAttendanceFromApi();
-  }, [fetchAttendanceFromApi]);
+  }, [fetchAttendanceFromApi, refreshSignal]);
 
   const isLocked = propIsLocked !== undefined ? propIsLocked : internalLocked;
 
@@ -554,7 +555,7 @@ export default function AttendanceMatrixTable({
 
   return (
     <div className="space-y-4 mb-6">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_4px_20px_-2px_rgba(15,23,42,0.06)] overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_4px_20px_-2px_rgba(15,23,42,0.06)]">
         {/* Header Điều Khiển Tinh Gọn: MonthYearPicker + Bộ phận + Công chuẩn + Tìm kiếm */}
         <div className="p-3 sm:p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/90 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -571,7 +572,7 @@ export default function AttendanceMatrixTable({
                 data-testid="matrix-department-filter"
                 aria-label="Lọc theo bộ phận"
                 onChange={(e) => setSelectedDepartment(e.target.value)}
-                className="h-[44px] max-w-[210px] px-3 py-1.5 text-xs sm:text-sm font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[#E11D48] shadow-sm text-slate-800 dark:text-slate-100"
+                className="min-h-[44px] max-w-[210px] px-3 py-1.5 text-base sm:text-sm font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[#E11D48] shadow-sm text-slate-800 dark:text-slate-100"
               >
                 <option value="ALL">🏢 Tất cả bộ phận</option>
                 {availableDepartments.map((dept) => (
@@ -612,7 +613,7 @@ export default function AttendanceMatrixTable({
                   placeholder="Tìm tên nhân viên..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full h-[44px] pl-9 pr-3 py-1.5 text-xs sm:text-sm font-semibold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder-slate-400 border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[#E11D48] shadow-sm"
+                  className="w-full min-h-[44px] pl-9 pr-3 py-1.5 text-base sm:text-sm font-semibold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder-slate-400 border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[#E11D48] shadow-sm"
                 />
               </div>
 
@@ -736,6 +737,7 @@ export default function AttendanceMatrixTable({
             return (
               <AppModal
                 open={true}
+                variant="dialog"
                 onClose={() => setDetailEmpCode(null)}
                 icon={
                   <UserAvatar
@@ -901,7 +903,7 @@ export default function AttendanceMatrixTable({
                           {isFieldWorkDay && (
                             <span
                               data-testid={`att-cal-field-badge-${d}`}
-                              className="absolute top-0.5 left-0.5 px-1 py-0.2 rounded bg-amber-500 text-white text-[8px] font-black leading-tight"
+                              className="absolute top-0.5 left-0.5 px-1 py-0.5 rounded bg-amber-500 text-white text-[11px] font-black leading-none"
                             >
                               CT
                             </span>
@@ -909,7 +911,7 @@ export default function AttendanceMatrixTable({
                           {!isFieldWorkDay && detail?.duration_status === "AUTO_ACCOUNTANT" && (
                             <span
                               data-testid={`att-cal-auto-acc-badge-${d}`}
-                              className="absolute top-0.5 left-0.5 px-1 py-0.2 rounded bg-blue-600 text-white text-[8px] font-black leading-tight"
+                              className="absolute top-0.5 left-0.5 px-1 py-0.5 rounded bg-blue-600 text-white text-[11px] font-black leading-none"
                             >
                               TĐ
                             </span>
@@ -941,12 +943,12 @@ export default function AttendanceMatrixTable({
                             {d}
                           </div>
                           <div
-                            className={`w-full py-0.5 rounded-lg text-[11px] font-black text-center truncate px-0.5 ${badgeClass}`}
+                            className={`w-full py-0.5 rounded-lg text-xs font-black text-center truncate px-0.5 ${badgeClass}`}
                           >
                             {displayCode}
                           </div>
                           {(checkInShort || checkOutShort) && (
-                            <div className="text-[9px] font-mono font-semibold text-slate-500 dark:text-slate-400 leading-none truncate max-w-full">
+                            <div className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 leading-none truncate max-w-full">
                               {checkInShort || "--:--"}
                               {checkOutShort ? `-${checkOutShort}` : ""}
                             </div>
@@ -964,6 +966,7 @@ export default function AttendanceMatrixTable({
         {editingCell && (
           <AppModal
             open={true}
+            variant="dialog"
             nested={true}
             onClose={() => setEditingCell(null)}
             title={`Sửa công ngày ${editingCell.dayNum}/${month}`}
@@ -1356,10 +1359,10 @@ export default function AttendanceMatrixTable({
                             setSelectedStatus("");
                           }
                         }}
-                        className={`min-h-[38px] rounded-xl border text-xs font-extrabold transition cursor-pointer ${
+                        className={`min-h-[44px] rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
                           activeChip
                             ? "bg-indigo-600 text-white border-indigo-700 shadow-xs"
-                            : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                            : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
                         }`}
                       >
                         {h}h
@@ -1368,7 +1371,7 @@ export default function AttendanceMatrixTable({
                   })}
                 </div>
 
-                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   Ngày thường có tăng ca → chọn <strong>Đủ 1 công</strong> + nhập số giờ OT; Chủ nhật đi làm thêm → chỉ cần nhập số giờ OT (công ngày = 0).
                 </p>
               </div>

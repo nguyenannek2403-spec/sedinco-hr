@@ -21,6 +21,7 @@ export default function ConfirmDialog({
   inputDefaultValue = "",
   inputRequired = false,
   loading = false,
+  nested = false,
   onConfirm,
   onCancel,
 }) {
@@ -72,6 +73,9 @@ export default function ConfirmDialog({
     <AppModal
       open={Boolean(open)}
       onClose={onCancel}
+      variant="dialog"
+      align="center"
+      nested={nested}
       disableClose={loading}
       closeOnBackdrop={!loading}
       title={title}
@@ -123,7 +127,7 @@ export default function ConfirmDialog({
                 if (validationError) setValidationError("");
               }}
               placeholder={inputPlaceholder}
-              className="w-full p-3 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#E11D48] focus:bg-white dark:focus:bg-slate-800"
+              className="w-full p-3 text-base sm:text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#E11D48] focus:bg-white dark:focus:bg-slate-800"
             />
             {validationError && (
               <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{validationError}</p>

@@ -292,6 +292,7 @@ export default function BankCardModal({
       open={open}
       onClose={onClose}
       disableClose={saving || decodingQr}
+      variant="dialog"
       title="Thẻ ngân hàng nhận lương"
       subtitle={currentUser?.ho_ten ? `${currentUser.ho_ten} • ${currentUser.ma_nv}` : "Tài khoản cá nhân"}
       maxWidthClass="sm:max-w-lg"
@@ -336,7 +337,7 @@ export default function BankCardModal({
               <h4 className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-slate-100">
                 Cách 1: Chọn ảnh QR ngân hàng để điền nhanh
               </h4>
-              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
                 Hỗ trợ cả STK &amp; Nickname chữ cái. Hệ thống <strong>không lưu ảnh QR</strong>.
               </p>
             </div>
@@ -456,7 +457,7 @@ export default function BankCardModal({
                   setLookupFeedback(null);
                 }}
                 placeholder="VD: 1012345678 hoặc ANNGUYEN88"
-                className="flex-1 min-w-0 min-h-[46px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-sm font-mono font-bold text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-[#0051CA]"
+                className="flex-1 min-w-0 min-h-[46px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-base sm:text-sm font-mono font-bold text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-[#0051CA]"
               />
               <button
                 type="button"
@@ -486,7 +487,7 @@ export default function BankCardModal({
               </button>
             </div>
             {bankAccountNumber && !isAccountValid && (
-              <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300 font-semibold">
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-300 font-semibold">
                 Nhập tối thiểu 3 ký tự chữ cái hoặc chữ số (không chứa khoảng trắng).
               </p>
             )}
@@ -514,7 +515,7 @@ export default function BankCardModal({
               placeholder={
                 lookingUpBank ? "Đang tự động lấy tên chủ thẻ..." : "VD: NGUYEN VAN AN"
               }
-              className="w-full min-h-[46px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-sm font-bold uppercase text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-[#0051CA]"
+              className="w-full min-h-[46px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-base sm:text-sm font-bold uppercase text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-[#0051CA]"
             />
 
             {lookingUpBank && (
@@ -548,7 +549,7 @@ export default function BankCardModal({
             )}
 
             {!isFormComplete && !lookingUpBank && (
-              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
                 Vui lòng chọn Ngân hàng, nhập STK/Nickname và đúng Tên chủ tài khoản để mở khóa nút Lưu.
               </p>
             )}

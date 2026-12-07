@@ -11,7 +11,7 @@ module.exports = {
         "sedinco-crimson": "#E11D48",
         "sedinco-crimson-hover": "#BE123C",
         "sedinco-crimson-deep": "#B80035",
-        "sedinco-crimson-tint": "#FFDADA",
+        "sedinco-crimson-tint": "#FFE4E6",
         "sedinco-zalo": "#0068FF",
         "sedinco-green": "#16A34A",
         "sedinco-canvas": "#F9F9FF",

@@ -31,9 +31,11 @@ export default function MonthYearPicker({
       if (e.key === "Escape") setOpen(false);
     };
     document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("touchstart", handleOutside, { passive: true });
     document.addEventListener("keydown", handleKey);
     return () => {
       document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("touchstart", handleOutside);
       document.removeEventListener("keydown", handleKey);
     };
   }, [open]);
@@ -72,13 +74,13 @@ export default function MonthYearPicker({
 
   return (
     <div ref={containerRef} className={`relative inline-flex ${className}`}>
-      <div className="inline-flex items-center bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl px-1 py-0.5 shadow-sm">
+      <div className="inline-flex items-center bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl p-0.5 shadow-sm">
         <button
           type="button"
           onClick={() => handleStep(-1)}
           title="Tháng trước"
           aria-label="Tháng trước"
-          className="min-w-[40px] min-h-[40px] p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 cursor-pointer flex items-center justify-center transition"
+          className="min-w-[44px] min-h-[44px] p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 cursor-pointer flex items-center justify-center transition-colors"
         >
           <ChevronLeft size={18} />
         </button>
@@ -89,7 +91,7 @@ export default function MonthYearPicker({
           aria-expanded={open}
           onClick={() => setOpen((prev) => !prev)}
           title="Chọn nhanh tháng và năm"
-          className="min-h-[40px] px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700/80 flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white cursor-pointer whitespace-nowrap transition"
+          className="min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700/80 flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white cursor-pointer whitespace-nowrap transition-colors"
         >
           <Calendar size={15} className="text-[#E11D48] dark:text-rose-400 shrink-0" />
           <span>Tháng {paddedMonth}/{numericYear}</span>
@@ -101,7 +103,7 @@ export default function MonthYearPicker({
           onClick={() => handleStep(1)}
           title="Tháng sau"
           aria-label="Tháng sau"
-          className="min-w-[40px] min-h-[40px] p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 cursor-pointer flex items-center justify-center transition"
+          className="min-w-[44px] min-h-[44px] p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 cursor-pointer flex items-center justify-center transition-colors"
         >
           <ChevronRight size={18} />
         </button>
@@ -117,7 +119,7 @@ export default function MonthYearPicker({
               type="button"
               onClick={() => setPickerYear((y) => y - 1)}
               aria-label="Năm trước"
-              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
             >
               <ChevronLeft size={16} />
             </button>
@@ -128,7 +130,7 @@ export default function MonthYearPicker({
               type="button"
               onClick={() => setPickerYear((y) => y + 1)}
               aria-label="Năm sau"
-              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
             >
               <ChevronRight size={16} />
             </button>
@@ -144,7 +146,7 @@ export default function MonthYearPicker({
                   type="button"
                   data-testid={`${testIdPrefix}-m-${m}`}
                   onClick={() => handleSelectMonth(m)}
-                  className={`min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
                     isSelected
                       ? "bg-[#E11D48] text-white shadow-sm dark:bg-rose-600"
                       : isNow
@@ -162,7 +164,7 @@ export default function MonthYearPicker({
             type="button"
             data-testid={`${testIdPrefix}-today-btn`}
             onClick={handleJumpToday}
-            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F0F3FF] hover:bg-blue-100/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#0051CA] dark:text-blue-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition"
+            className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#F0F3FF] hover:bg-blue-100/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#0051CA] dark:text-blue-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
           >
             <RotateCcw size={13} />
             <span>

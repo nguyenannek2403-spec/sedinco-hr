@@ -94,19 +94,19 @@ const toNum = (val, fallback) => {
 };
 
 const COMPACT_BTN_BASE =
-  "w-fit h-[36px] min-h-[36px] px-3.5 text-[13.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60 shrink-0";
+  "w-fit min-h-[44px] py-2 px-3.5 text-[13.5px] font-semibold rounded-xl whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 shrink-0";
 
 const INPUT_PAIRED_BTN_BASE =
-  "w-fit h-[40px] min-h-[40px] px-3.5 text-[13.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60 shrink-0";
+  "w-fit min-h-[44px] py-2 px-3.5 text-[13.5px] font-semibold rounded-xl whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 shrink-0";
 
 const COMPACT_INPUT_CLASS =
-  "w-full h-[40px] min-h-[40px] px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[14px] font-medium text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#E11D48] dark:focus:border-rose-400 focus:outline-none";
+  "w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-base sm:text-[14px] font-medium text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#E11D48] dark:focus:border-rose-400 focus:outline-none";
 
 const LABEL_CLASS =
-  "block text-[12.5px] font-semibold text-slate-700 dark:text-slate-200 mb-1 whitespace-normal break-words overflow-visible leading-snug";
+  "block text-xs sm:text-[13px] font-semibold text-slate-700 dark:text-slate-200 mb-1 whitespace-normal break-words overflow-visible leading-snug";
 
 const HELPER_TEXT_CLASS =
-  "text-[12px] text-slate-500 dark:text-slate-400 whitespace-normal break-words overflow-visible leading-snug mt-1";
+  "text-xs text-slate-600 dark:text-slate-300 whitespace-normal break-words overflow-visible leading-snug mt-1";
 
 /**
  * InputWithSuffix — Ô nhập liệu chuẩn cao 40px có hậu tố đơn vị nằm cố định bên phải trong ô
@@ -1296,9 +1296,9 @@ export default function CompanySettingsTab({ showToast }) {
               value={config.announcement_text || ""}
               onChange={(e) => updateField("announcement_text", e.target.value)}
               placeholder="Nhập nội dung thông báo..."
-              className="w-full p-2.5 pb-6 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[14px] text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:border-[#E11D48] focus:outline-none"
+              className="w-full p-2.5 pb-7 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-base sm:text-[14px] text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:border-[#E11D48] focus:outline-none"
             />
-            <span className="pointer-events-none select-none absolute bottom-2 right-2.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+            <span className="pointer-events-none select-none absolute bottom-2 right-2.5 text-xs font-medium text-slate-500 dark:text-slate-400">
               {(config.announcement_text || "").length} ký tự
             </span>
           </div>
@@ -1717,7 +1717,7 @@ export default function CompanySettingsTab({ showToast }) {
                               setEditingDeptId(null);
                               setEditingDeptName("");
                             }}
-                            className={`${COMPACT_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200`}
+                            className={`${COMPACT_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200`}
                           >
                             <X className="w-3.5 h-3.5 shrink-0" />
                             <span>Hủy</span>
@@ -2066,6 +2066,7 @@ export default function CompanySettingsTab({ showToast }) {
       {/* Modal QR Động Chấm công Chi nhánh */}
       <AppModal
         open={qrModalState.open}
+        variant="dialog"
         onClose={() => setQrModalState((prev) => ({ ...prev, open: false }))}
         title="Mã QR Chấm Công Động"
         subtitle={qrModalState.branch?.name || "Điểm chấm công Sedinco"}
@@ -2075,7 +2076,7 @@ export default function CompanySettingsTab({ showToast }) {
             <button
               type="button"
               onClick={() => setQrModalState((prev) => ({ ...prev, open: false }))}
-              className={`${COMPACT_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200`}
+              className={`${COMPACT_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200`}
             >
               Đóng
             </button>
@@ -2103,11 +2104,13 @@ export default function CompanySettingsTab({ showToast }) {
           ) : (
             <>
               {qrModalState.qrDataUrl && (
-                <img
-                  src={qrModalState.qrDataUrl}
-                  alt="Mã QR chấm công động"
-                  className="w-56 h-56 mx-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white p-2"
-                />
+                <div className="inline-block p-2 rounded-2xl border border-slate-200 bg-white dark:bg-white qr-preserve-light mx-auto">
+                  <img
+                    src={qrModalState.qrDataUrl}
+                    alt="Mã QR chấm công động"
+                    className="w-56 h-56 object-contain"
+                  />
+                </div>
               )}
               <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1 bg-slate-50 dark:bg-slate-800/80 rounded-xl p-3 border border-slate-200 dark:border-slate-700">
                 <div>
@@ -2116,7 +2119,7 @@ export default function CompanySettingsTab({ showToast }) {
                     {qrModalState.session?.expires_at_vn}
                   </strong>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="text-xs text-slate-600 dark:text-slate-300">
                   Múi giờ: {qrModalState.session?.timezone || "Asia/Ho_Chi_Minh"} • Dùng 1 lần chống quét lại
                 </div>
               </div>

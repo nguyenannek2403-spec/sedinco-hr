@@ -137,12 +137,16 @@ export function useAdaptiveViewport() {
         if (focusScrollTimer) clearTimeout(focusScrollTimer);
         focusScrollTimer = window.setTimeout(() => {
           scheduleSync();
-          try {
-            target.scrollIntoView({ block: "center", behavior: "smooth" });
-          } catch {
-            // Bỏ qua nếu WebView không hỗ trợ options object
+          const curW = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+          // Chỉ cuộn ô nhập liệu khi dùng thiết bị hẹp / có bàn phím ảo mở, tránh nhảy cuộn trên Desktop
+          if (curW < 768 || lastKeyboardOpen) {
+            try {
+              target.scrollIntoView({ block: "nearest", behavior: "auto" });
+            } catch {
+              // Bỏ qua nếu WebView không hỗ trợ options object
+            }
           }
-        }, 160);
+        }, 180);
       }
     };
 

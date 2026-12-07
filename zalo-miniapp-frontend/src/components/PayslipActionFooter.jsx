@@ -57,7 +57,7 @@ export default function PayslipActionFooter({
       return (
         <div
           data-testid="payslip-admin-footer"
-          className="flex items-center gap-3 w-full"
+          className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3 w-full"
         >
           <AppButton
             data-testid="payslip-admin-send-report-btn"
@@ -66,20 +66,18 @@ export default function PayslipActionFooter({
             loading={sendingReport}
             disabled={resolving || sendingReport}
             onClick={() => payload && onSendReport(payload)}
-            className="basis-[45%] shrink-0 min-h-[46px] !px-2.5 sm:!px-4 rounded-xl font-semibold text-xs sm:text-sm whitespace-nowrap"
+            className="flex-1 sm:flex-none sm:basis-[45%] min-w-[132px] shrink-0 min-h-[46px] !px-3 sm:!px-4 rounded-xl font-semibold text-xs sm:text-sm sm:whitespace-nowrap"
           >
             Gửi báo cáo
           </AppButton>
 
           <AppButton
             data-testid="payslip-admin-transfer-btn"
-            variant={isEmployeePaid ? "success" : "primary"}
+            variant={isEmployeePaid ? "success" : "cobalt"}
             icon={isEmployeePaid ? CheckCircle2 : Send}
             disabled={resolving || sendingReport}
             onClick={() => payload && onOpenTransfer(payload)}
-            className={`flex-1 min-w-0 min-h-[46px] !px-2.5 sm:!px-4 rounded-xl font-semibold text-xs sm:text-sm whitespace-nowrap ${
-              isEmployeePaid ? "" : "bg-[#0051CA] hover:bg-blue-700 border-[#0051CA]"
-            }`}
+            className="flex-1 min-w-[140px] min-h-[46px] !px-3 sm:!px-4 rounded-xl font-semibold text-xs sm:text-sm sm:whitespace-nowrap"
           >
             {isEmployeePaid ? "✓ Đã chuyển" : "Chuyển khoản"}
           </AppButton>
@@ -90,14 +88,14 @@ export default function PayslipActionFooter({
     return (
       <div
         data-testid="payslip-admin-footer"
-        className="flex items-center gap-3 w-full"
+        className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3 w-full"
       >
         <AppButton
           data-testid="payslip-close-btn"
           variant="secondary"
           disabled={resolving}
           onClick={onClose}
-          className="basis-[45%] shrink-0 min-h-[46px] rounded-xl font-semibold text-xs sm:text-sm whitespace-nowrap"
+          className="flex-1 sm:flex-none sm:basis-[45%] min-w-[110px] shrink-0 min-h-[46px] rounded-xl font-semibold text-xs sm:text-sm sm:whitespace-nowrap"
         >
           Đóng
         </AppButton>
@@ -105,13 +103,11 @@ export default function PayslipActionFooter({
         {showTransferBtn ? (
           <AppButton
             data-testid="payslip-admin-transfer-btn"
-            variant={isEmployeePaid ? "success" : "primary"}
+            variant={isEmployeePaid ? "success" : "cobalt"}
             icon={isEmployeePaid ? CheckCircle2 : Send}
             disabled={resolving}
             onClick={() => payload && onOpenTransfer(payload)}
-            className={`flex-1 min-w-0 min-h-[46px] rounded-xl font-semibold text-xs sm:text-sm whitespace-nowrap ${
-              isEmployeePaid ? "" : "bg-[#0051CA] hover:bg-blue-700 border-[#0051CA]"
-            }`}
+            className="flex-1 min-w-[140px] min-h-[46px] rounded-xl font-semibold text-xs sm:text-sm sm:whitespace-nowrap"
           >
             {isEmployeePaid ? "✓ Đã chuyển" : "💸 Chuyển khoản"}
           </AppButton>
@@ -121,7 +117,7 @@ export default function PayslipActionFooter({
             variant="warning"
             disabled={resolving}
             onClick={() => payload && onOpenAdjustment(payload)}
-            className="flex-1 min-w-0 min-h-[46px] rounded-xl font-semibold text-xs sm:text-sm whitespace-nowrap"
+            className="flex-1 min-w-[120px] min-h-[46px] rounded-xl font-semibold text-xs sm:text-sm sm:whitespace-nowrap"
           >
             Điều chỉnh
           </AppButton>
@@ -132,7 +128,7 @@ export default function PayslipActionFooter({
             icon={Download}
             disabled={!item || resolving}
             onClick={onExportSlip}
-            className="flex-1 min-w-0 min-h-[46px] rounded-xl font-semibold text-xs sm:text-sm whitespace-nowrap"
+            className="flex-1 min-w-[120px] min-h-[46px] rounded-xl font-semibold text-xs sm:text-sm sm:whitespace-nowrap"
           >
             Xuất Excel
           </AppButton>
@@ -221,7 +217,7 @@ export default function PayslipActionFooter({
     return (
       <div
         data-testid="payslip-worker-footer"
-        className="flex items-center gap-3 w-full"
+        className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3 w-full"
       >
         <AppButton
           data-testid="payslip-worker-dispute-btn"
@@ -230,7 +226,7 @@ export default function PayslipActionFooter({
           icon={AlertTriangle}
           disabled={submitting}
           onClick={onToggleDispute}
-          className="shrink-0 min-h-[46px] px-3 sm:px-4 text-xs sm:text-sm whitespace-nowrap"
+          className="flex-1 sm:flex-none min-w-[120px] shrink-0 min-h-[46px] px-3 sm:px-4 text-xs sm:text-sm sm:whitespace-nowrap"
         >
           Báo sai sót
         </AppButton>
@@ -242,7 +238,7 @@ export default function PayslipActionFooter({
           loading={submitting}
           loadingText="Đang lưu..."
           onClick={onConfirmSalary}
-          className="flex-1 min-w-0 min-h-[46px] px-3 sm:px-4 text-xs sm:text-sm whitespace-nowrap"
+          className="flex-1 min-w-[155px] min-h-[46px] px-3 sm:px-4 text-xs sm:text-sm sm:whitespace-nowrap"
         >
           Xác nhận đọc báo cáo
         </AppButton>

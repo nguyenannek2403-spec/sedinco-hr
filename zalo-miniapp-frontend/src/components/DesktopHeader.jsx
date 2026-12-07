@@ -178,7 +178,7 @@ export default function DesktopHeader({
               onClick={handleTogglePanel}
               aria-label="Trung tâm cảnh báo và thông báo"
               title="Trung tâm Thông báo & Cảnh báo"
-              className={`relative min-w-[40px] min-h-[40px] px-2 py-1.5 rounded-full border inline-flex items-center justify-center gap-1 text-xs font-extrabold transition cursor-pointer ${
+              className={`relative min-w-[44px] min-h-[44px] px-2.5 py-1.5 rounded-xl border inline-flex items-center justify-center gap-1 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
                 unreadCriticalCount > 0
                   ? "bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/70 dark:hover:bg-rose-900/70 border-rose-300 dark:border-rose-500/60 text-[#B80035] dark:text-rose-200"
                   : totalBellCount > 0
@@ -198,7 +198,7 @@ export default function DesktopHeader({
               {totalBellCount > 0 && (
                 <span
                   data-testid="desktop-bell-badge"
-                  className={`min-w-[16px] h-[16px] px-1 rounded-full text-white text-[11px] font-extrabold flex items-center justify-center ${
+                  className={`min-w-[18px] h-[18px] px-1 rounded-full text-white text-[11px] leading-none font-extrabold flex items-center justify-center ${
                     unreadCriticalCount > 0 ? "bg-[#E11D48]" : "bg-amber-600"
                   }`}
                 >
@@ -218,7 +218,7 @@ export default function DesktopHeader({
                 }}
                 aria-label="Làm mới dữ liệu"
                 title="Tải lại dữ liệu mới nhất"
-                className="hidden sm:inline-flex min-w-[40px] min-h-[40px] p-2 rounded-full bg-[#F0F3FF] hover:bg-slate-200/70 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-[#111C2D] dark:text-slate-200 items-center justify-center cursor-pointer transition-colors"
+                className="hidden sm:inline-flex min-w-[44px] min-h-[44px] p-2 rounded-xl bg-[#F0F3FF] hover:bg-slate-200/70 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-[#111C2D] dark:text-slate-200 items-center justify-center cursor-pointer transition-colors"
               >
                 <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin text-[#E11D48] dark:text-rose-400" : ""}`} />
               </button>
@@ -229,7 +229,7 @@ export default function DesktopHeader({
                 type="button"
                 onClick={onChangePasswordRequest}
                 title="Đổi tài khoản đăng nhập (SĐT) & Mật khẩu"
-                className="hidden md:inline-flex min-w-[40px] min-h-[40px] px-3 py-1.5 rounded-full bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-[#111C2D] dark:text-slate-200 items-center justify-center gap-1.5 text-xs font-bold cursor-pointer transition-colors whitespace-nowrap"
+                className="hidden md:inline-flex min-w-[44px] min-h-[44px] px-3 py-1.5 rounded-xl bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-[#111C2D] dark:text-slate-200 items-center justify-center gap-1.5 text-xs sm:text-sm font-bold cursor-pointer transition-colors whitespace-nowrap"
               >
                 <KeyRound className="w-3.5 h-3.5 text-[#E11D48] dark:text-rose-400 shrink-0" />
                 <span className="hidden xl:inline">Mật khẩu</span>
@@ -242,7 +242,7 @@ export default function DesktopHeader({
                 onClick={onLogout}
                 title="Đăng xuất khỏi hệ thống"
                 aria-label="Đăng xuất"
-                className="hidden sm:inline-flex min-w-[40px] min-h-[40px] px-2.5 py-1.5 rounded-full bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-700 hover:text-[#E11D48] dark:text-slate-200 dark:hover:text-rose-300 text-xs font-bold items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                className="hidden sm:inline-flex min-w-[44px] min-h-[44px] px-2.5 py-1.5 rounded-xl bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-700 hover:text-[#E11D48] dark:text-slate-200 dark:hover:text-rose-300 text-xs sm:text-sm font-bold items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <LogOut className="w-4 h-4 shrink-0" />
                 <span className="hidden md:inline">Đăng xuất</span>

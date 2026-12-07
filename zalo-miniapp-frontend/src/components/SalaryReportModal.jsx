@@ -95,6 +95,7 @@ export default function SalaryReportModal({
     <AppModal
       open={Boolean(open && item)}
       onClose={onClose}
+      variant="dialog"
       nested={true}
       maxWidthClass="sm:max-w-md"
       icon={
@@ -132,7 +133,7 @@ export default function SalaryReportModal({
         </div>
 
         {/* Tóm tắt phiếu lương */}
-        <div className="rounded-2xl bg-[#F4F6FA] dark:bg-slate-800/85 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs">
+        <div className="rounded-2xl bg-[#F0F3FF] dark:bg-slate-800/85 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="text-slate-500 dark:text-slate-400 font-semibold">Họ và tên</span>
             <span className="font-extrabold text-[#111C2D] dark:text-white text-right">
@@ -190,8 +191,8 @@ export default function SalaryReportModal({
           )}
         </div>
 
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center flex items-center justify-center gap-1">
-          <Send className="w-3 h-3 shrink-0" />
+        <p className="text-xs text-slate-600 dark:text-slate-300 text-center flex items-center justify-center gap-1">
+          <Send className="w-3.5 h-3.5 shrink-0" />
           <span>File Excel gồm Phiếu lương chi tiết &amp; Bảng chấm công từng ngày</span>
         </p>
       </div>

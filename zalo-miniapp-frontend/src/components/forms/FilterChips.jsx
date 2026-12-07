@@ -23,7 +23,7 @@ export default function FilterChips({
             aria-pressed={active}
             data-testid={opt.testId}
             onClick={() => onChange?.(opt.value)}
-            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold whitespace-nowrap inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+            className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-extrabold whitespace-nowrap inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
               active
                 ? "bg-[#E11D48] text-white border-[#E11D48] shadow-xs"
                 : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700"
@@ -32,7 +32,7 @@ export default function FilterChips({
             <span>{opt.label}</span>
             {opt.count !== undefined && (
               <span
-                className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                className={`px-1.5 py-0.5 rounded-full text-[11px] font-black leading-none ${
                   active
                     ? "bg-white/25 text-white"
                     : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300"

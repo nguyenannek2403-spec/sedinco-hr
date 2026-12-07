@@ -342,6 +342,7 @@ export default function BankTransferModal({
       open={open}
       onClose={onClose}
       disableClose={confirming || quickSaving}
+      variant="dialog"
       nested={true}
       maxWidthClass="sm:max-w-lg"
       icon={
@@ -440,7 +441,7 @@ export default function BankTransferModal({
                   Đang tạo mã VietQR...
                 </div>
               ) : qrDataUrl ? (
-                <div className="p-2.5 rounded-2xl bg-white border border-slate-200 shadow-xs">
+                <div className="p-2.5 rounded-2xl bg-white dark:bg-white qr-preserve-light border border-slate-200 shadow-xs">
                   <img
                     src={qrDataUrl}
                     alt={`VietQR chuyển lương ${maNv}`}
@@ -455,7 +456,7 @@ export default function BankTransferModal({
                 </div>
               )}
 
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
                 Quét bằng ứng dụng Ngân hàng / ZaloPay / MoMo để điền sẵn STK/Nickname, số tiền &amp; nội dung
               </p>
             </div>
@@ -498,7 +499,7 @@ export default function BankTransferModal({
                   type="button"
                   data-testid="copy-bank-acct-btn"
                   onClick={() => handleCopy(effectiveBank.bank_account_number, "số tài khoản")}
-                  className="min-h-[44px] px-3 py-2 rounded-xl bg-[#F4F6FA] dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-bold text-[#111C2D] dark:text-slate-100 inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-[#F0F3FF] dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-bold text-[#111C2D] dark:text-slate-100 inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
                 >
                   <Copy className="w-3.5 h-3.5" />
                   <span>Copy STK</span>
@@ -516,7 +517,7 @@ export default function BankTransferModal({
                   <button
                     type="button"
                     onClick={() => handleCopy(transferNote, "nội dung chuyển khoản")}
-                    className="min-h-[42px] px-3 py-1.5 rounded-lg bg-[#F4F6FA] dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-bold text-[#111C2D] dark:text-slate-100 inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
+                    className="min-h-[44px] px-3 py-1.5 rounded-lg bg-[#F0F3FF] dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-bold text-[#111C2D] dark:text-slate-100 inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
                   >
                     <Copy className="w-3 h-3" />
                     <span>Copy</span>
@@ -530,7 +531,7 @@ export default function BankTransferModal({
                   maxLength={75}
                   onChange={(e) => setTransferNoteInput(e.target.value)}
                   placeholder={defaultTransferNote}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#F4F6FA] dark:bg-slate-900 border border-slate-200 dark:border-slate-600 font-mono text-xs sm:text-sm font-bold text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-[#0051CA]"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#F0F3FF] dark:bg-slate-900 border border-slate-200 dark:border-slate-600 font-mono text-base sm:text-sm font-bold text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-[#0051CA]"
                 />
                 <span data-testid="transfer-description-text" className="sr-only">
                   {transferNote}
@@ -564,7 +565,7 @@ export default function BankTransferModal({
                     data-testid="admin-sender-bank-select"
                     value={selectedSenderApp}
                     onChange={(e) => handleSelectSenderApp(e.target.value)}
-                    className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs sm:text-sm font-bold text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-[#0051CA] cursor-pointer"
+                    className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-base sm:text-sm font-bold text-[#111C2D] dark:text-slate-100 focus:outline-none focus:border-[#0051CA] cursor-pointer"
                   >
                     {SENDER_BANK_APPS.map((b) => (
                       <option key={b.appId} value={b.appId}>
@@ -577,7 +578,7 @@ export default function BankTransferModal({
 
               <div className="grid grid-cols-1 gap-2">
                 <AppButton
-                  variant="primary"
+                  variant="cobalt"
                   fullWidth
                   icon={ExternalLink}
                   loading={openingBankApp}
@@ -585,7 +586,7 @@ export default function BankTransferModal({
                   data-testid="open-bank-app-btn"
                   data-deeplink={bankDeepLink}
                   onClick={handleOpenBankApp}
-                  className="min-h-[46px] rounded-xl font-extrabold bg-[#0051CA] hover:bg-blue-700 border-[#0051CA] text-xs sm:text-sm"
+                  className="min-h-[46px] rounded-xl font-extrabold text-xs sm:text-sm"
                 >
                   📲 Mở App Ngân hàng chuyển tiền
                 </AppButton>
@@ -666,7 +667,7 @@ export default function BankTransferModal({
                       )
                     }
                     placeholder="VD: 3141000998877 hoặc ANNGUYEN88"
-                    className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-sm font-mono font-bold text-[#111C2D] dark:text-slate-100"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-base sm:text-sm font-mono font-bold text-[#111C2D] dark:text-slate-100"
                   />
                 </div>
 
@@ -682,7 +683,7 @@ export default function BankTransferModal({
                     onChange={(e) => setQuickAcctName(e.target.value.toUpperCase())}
                     onBlur={() => setQuickAcctName((prev) => toUpperUnaccentedName(prev))}
                     placeholder="VD: NGUYEN VAN A"
-                    className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-sm font-bold uppercase text-[#111C2D] dark:text-slate-100"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-base sm:text-sm font-bold uppercase text-[#111C2D] dark:text-slate-100"
                   />
                 </div>
 

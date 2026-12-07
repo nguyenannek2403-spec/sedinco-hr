@@ -181,7 +181,8 @@ export default function EmployeeManagementTab({
   focusTarget = null,
   onRefreshAlerts,
   activeRole,
-  dynamicPerms = {}
+  dynamicPerms = {},
+  refreshSignal = 0
 }) {
   const effectiveRole = activeRole || currentUser?.role || ROLES.ADMIN;
   const isAdmin = effectiveRole === ROLES.ADMIN;
@@ -300,7 +301,7 @@ export default function EmployeeManagementTab({
 
   useEffect(() => {
     fetchEmployees();
-  }, [fetchEmployees]);
+  }, [fetchEmployees, refreshSignal]);
 
   useEffect(() => {
     setForm((prev) =>
@@ -920,7 +921,7 @@ export default function EmployeeManagementTab({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Tìm họ tên, mã NV, SĐT..."
-            className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#E11D48]"
+            className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#E11D48]"
           />
         </div>
 
@@ -956,9 +957,14 @@ export default function EmployeeManagementTab({
           <SkeletonList rows={4} label="Đang tải danh sách nhân sự..." />
         </div>
       ) : error ? (
-        <div className="bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 rounded-2xl p-6 text-center text-rose-700 dark:text-rose-200 text-sm flex items-center justify-center gap-2">
-          <AlertCircle className="w-5 h-5 shrink-0" />
-          <span>{error}</span>
+        <div className="bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 rounded-2xl p-5 text-center text-rose-700 dark:text-rose-200 text-sm flex flex-wrap items-center justify-center gap-3">
+          <div className="inline-flex items-center gap-2 font-semibold">
+            <AlertCircle className="w-5 h-5 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <AppButton variant="danger" size="compact" onClick={fetchEmployees}>
+            Thử lại
+          </AppButton>
         </div>
       ) : filtered.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
@@ -990,13 +996,13 @@ export default function EmployeeManagementTab({
                         {emp.ho_ten}
                       </span>
                       {emp.role === "accountant" && (
-                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-800 text-[10px] font-extrabold text-indigo-700 dark:text-indigo-300 shrink-0">
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-800 text-xs font-extrabold text-indigo-700 dark:text-indigo-300 shrink-0">
                           Kế toán
                         </span>
                       )}
                       {isEmpLocked && (
-                        <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-[10px] font-extrabold text-rose-700 dark:text-rose-300 inline-flex items-center gap-1 shrink-0">
-                          <Lock className="w-2.5 h-2.5" />
+                        <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-xs font-extrabold text-rose-700 dark:text-rose-300 inline-flex items-center gap-1 shrink-0">
+                          <Lock className="w-3 h-3" />
                           <span>Đang khóa</span>
                         </span>
                       )}
@@ -1014,7 +1020,7 @@ export default function EmployeeManagementTab({
                         <span>{empPhone || "Chưa có SĐT"}</span>
                       </span>
 
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#F0F3FF] dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold text-[#111C2D] dark:text-slate-200 max-w-full">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#F0F3FF] dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-xs font-bold text-[#111C2D] dark:text-slate-200 max-w-full">
                         <Building2 className="w-3 h-3 text-[#0051CA] dark:text-blue-400 shrink-0" />
                         <span className="truncate">{empDept}</span>
                       </span>
@@ -1029,7 +1035,7 @@ export default function EmployeeManagementTab({
                   aria-label={`Xem chi tiết nhân viên ${emp.ho_ten}`}
                   title="Xem hồ sơ chi tiết nhân viên"
                   data-testid={`employee-detail-btn-${emp.ma_nv}`}
-                  className="min-h-[42px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-[#F0F3FF] hover:bg-[#E11D48] dark:bg-slate-800 dark:hover:bg-rose-600 border border-slate-200/90 dark:border-slate-700 hover:border-[#E11D48] text-xs font-extrabold text-[#111C2D] hover:text-white dark:text-slate-100 dark:hover:text-white inline-flex items-center justify-center whitespace-nowrap transition active:scale-95 cursor-pointer shrink-0 shadow-2xs"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#F0F3FF] hover:bg-[#E11D48] dark:bg-slate-800 dark:hover:bg-rose-600 border border-slate-200/90 dark:border-slate-700 hover:border-[#E11D48] text-xs font-extrabold text-[#111C2D] hover:text-white dark:text-slate-100 dark:hover:text-white inline-flex items-center justify-center whitespace-nowrap transition-colors active:scale-95 cursor-pointer shrink-0 shadow-2xs"
                 >
                   Chi tiết
                 </button>
@@ -1064,6 +1070,7 @@ export default function EmployeeManagementTab({
       {/* Modal Tài Khoản Mới Tạo (Mật khẩu tạm 1 lần) */}
       <AppModal
         open={Boolean(createdCreds)}
+        variant="dialog"
         onClose={() => setCreatedCreds(null)}
         maxWidthClass="max-w-sm"
         title="Tài khoản mới tạo"
@@ -1095,6 +1102,7 @@ export default function EmployeeManagementTab({
       {/* Modal Thêm Nhân Viên Mới */}
       <AppModal
         open={isAddModalOpen}
+        variant="dialog"
         onClose={() => !isSubmitting && setIsAddModalOpen(false)}
         disableClose={isSubmitting}
         maxWidthClass="max-w-md"
@@ -1546,7 +1554,7 @@ export default function EmployeeManagementTab({
                           disabled={!canManageShift || (!isAdmin && currentUser?.ma_nv === detailEmp.ma_nv)}
                           value={detailForm.custom_start_time || ""}
                           onChange={(e) => setDetailForm((p) => ({ ...p, custom_start_time: e.target.value }))}
-                          className="w-32 sm:w-36 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-2 text-base font-bold text-slate-900 dark:text-white text-center"
+                          className="w-full max-w-[144px] min-h-[44px] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-2 text-base font-bold text-slate-900 dark:text-white text-center"
                         />
                       </FormRow>
                       <FormRow label="Giờ tan ca riêng">
@@ -1555,7 +1563,7 @@ export default function EmployeeManagementTab({
                           disabled={!canManageShift || (!isAdmin && currentUser?.ma_nv === detailEmp.ma_nv)}
                           value={detailForm.custom_end_time || ""}
                           onChange={(e) => setDetailForm((p) => ({ ...p, custom_end_time: e.target.value }))}
-                          className="w-32 sm:w-36 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-2 text-base font-bold text-slate-900 dark:text-white text-center"
+                          className="w-full max-w-[144px] min-h-[44px] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-2 text-base font-bold text-slate-900 dark:text-white text-center"
                         />
                       </FormRow>
                     </div>
@@ -1788,14 +1796,14 @@ export default function EmployeeManagementTab({
                                   <div className="font-bold text-sm text-slate-900 dark:text-white whitespace-normal break-words">
                                     {cleanName}
                                   </div>
-                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-normal break-words">
+                                  <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                                     {actionLabel}
                                     {seenTime ? ` • ${formatViDateTime(seenTime)}` : ""}
                                     {!isOnline && dev.logged_out_at ? " • Đã đăng xuất" : ""}
                                     {dev.ip_address ? ` • IP: ${dev.ip_address}` : ""}
                                   </div>
                                   {isSharedWarn && (
-                                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-200/80 dark:bg-rose-500/30 text-rose-900 dark:text-rose-200 text-[11px] font-bold whitespace-normal break-words">
+                                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-200/80 dark:bg-rose-500/30 text-rose-900 dark:text-rose-200 text-xs font-bold whitespace-normal break-words">
                                       <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                                       <span>
                                         Dùng chung thiết bị với: {dev.shared_with_name || dev.shared_with_user_label || "Nhân sự khác"}
@@ -1806,7 +1814,7 @@ export default function EmployeeManagementTab({
                               </div>
 
                               <span
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 ${
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
                                   isOnline
                                     ? "bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
                                     : "bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400"

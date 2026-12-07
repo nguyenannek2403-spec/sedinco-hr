@@ -55,7 +55,7 @@ export function UnifiedAppHeader({
               onClick={onAvatarClick}
               aria-label="Hồ sơ tài khoản"
               title={avatarUser.ho_ten || avatarUser.ma_nv || "Tài khoản"}
-              className="min-w-[40px] min-h-[40px] p-1 rounded-full border border-slate-200/80 dark:border-slate-700 bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              className="min-w-[44px] min-h-[44px] p-1 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
             >
               <UserAvatar
                 name={avatarUser.ho_ten || avatarUser.username || avatarUser.ma_nv || "NV"}
@@ -75,11 +75,11 @@ export function UnifiedAppHeader({
         )}
 
         <div className="min-w-0 flex-1">
-          <h2 className="text-xs sm:text-sm md:text-base font-extrabold tracking-tight text-[#111C2D] dark:text-white truncate leading-tight">
+          <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-[#111C2D] dark:text-white truncate leading-tight">
             {title}
           </h2>
           {subtitle && (
-            <div className="text-[11px] font-bold text-[#B80035] dark:text-rose-300 truncate leading-tight">
+            <div className="text-xs font-bold text-[#B80035] dark:text-rose-300 truncate leading-tight">
               {subtitle}
             </div>
           )}
@@ -162,7 +162,7 @@ export function UnifiedBottomNav({
               data-tab={item.id}
               data-active={isActive ? "true" : "false"}
               onClick={() => typeof onSelectTab === "function" && onSelectTab(item.id)}
-              className={`relative min-h-[48px] flex flex-col items-center justify-center py-1 px-0.5 rounded-2xl border transition-all cursor-pointer min-w-0 ${
+              className={`relative min-h-[48px] flex flex-col items-center justify-center py-1 px-0.5 rounded-2xl border transition-colors cursor-pointer min-w-0 ${
                 isActive
                   ? "text-[#B80035] dark:text-rose-300 bg-[#FFE4E6] dark:bg-rose-950/80 border-[#E11D48]/50 dark:border-rose-500/60 font-extrabold"
                   : "text-slate-600 dark:text-slate-400 hover:text-[#111C2D] dark:hover:text-slate-200 border-transparent font-semibold"
@@ -171,12 +171,12 @@ export function UnifiedBottomNav({
               <div className="relative">
                 <Icon className={`w-5 h-5 shrink-0 ${isActive ? "stroke-[2.5]" : "stroke-[2]"}`} />
                 {badgeCount > 0 && (
-                  <span className="absolute -top-1 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-[#E11D48] text-white text-[10px] font-extrabold flex items-center justify-center">
+                  <span className="absolute -top-1 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E11D48] text-white text-[11px] leading-none font-extrabold flex items-center justify-center">
                     {badgeCount > 99 ? "99+" : badgeCount}
                   </span>
                 )}
               </div>
-              <span className="text-[11px] sm:text-xs mt-0.5 leading-tight max-w-full truncate">
+              <span className="text-xs mt-0.5 leading-tight max-w-full truncate">
                 {item.shortLabel || item.label}
               </span>
             </button>

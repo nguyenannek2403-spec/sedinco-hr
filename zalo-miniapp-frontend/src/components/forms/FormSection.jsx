@@ -26,7 +26,7 @@ export default function FormSection({
                 </h4>
               )}
               {subtitle && (
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">{subtitle}</p>
               )}
             </div>
           </div>

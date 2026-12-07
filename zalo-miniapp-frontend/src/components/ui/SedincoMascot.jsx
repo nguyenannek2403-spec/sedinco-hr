@@ -14,23 +14,27 @@ export function getAttendanceAnimationState({
 } = {}) {
   const effectiveCode = String(todayEffective?.effective_code || "").toUpperCase();
   const isAdminAdjusted = Boolean(todayEffective?.is_admin_adjusted);
+  const workCredit = Number(todayEffective?.work_credit ?? 1);
+  const hasCheckedIn = Boolean(todayRecord && todayRecord.check_in_time);
+  const hasCheckedOut = Boolean(todayRecord && todayRecord.check_out_time);
 
-  if (effectiveCode === "NONE" || effectiveCode === "KL") {
+  if (effectiveCode === "NONE") {
+    return "ready";
+  }
+
+  if ((effectiveCode === "KL" || effectiveCode === "KP") && !hasCheckedIn && !hasCheckedOut) {
     return "ready";
   }
 
   if (
     (effectiveCode === "1" && isAdminAdjusted) ||
-    effectiveCode === "P" ||
+    (effectiveCode === "P" && workCredit >= 1) ||
     effectiveCode === "L" ||
     effectiveCode === "OT" ||
     effectiveCode === "1+OT"
   ) {
     return "completed";
   }
-
-  const hasCheckedIn = Boolean(todayRecord && todayRecord.check_in_time);
-  const hasCheckedOut = Boolean(todayRecord && todayRecord.check_out_time);
 
   if (hasCheckedOut || lastCheckAction === "out") {
     return "completed";
@@ -91,7 +95,7 @@ const STATE_META = {
     arrowClass:
       "bg-emerald-50 dark:bg-slate-800 border-r-2 border-b-2 border-[#16A34A] dark:border-emerald-400",
     captionClass:
-      "bg-emerald-50 dark:bg-emerald-950/70 border-emerald-300 dark:border-emerald-700 text-[#16A34A] dark:text-emerald-200",
+      "bg-emerald-50 dark:bg-emerald-950/70 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200",
     stickerClass:
       "bg-white dark:bg-slate-800 border-2 border-[#16A34A] dark:border-emerald-400 text-[#111C2D] dark:text-white shadow-lg"
   }

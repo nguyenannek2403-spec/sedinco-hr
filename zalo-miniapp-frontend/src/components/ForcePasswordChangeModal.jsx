@@ -153,6 +153,7 @@ export default function ForcePasswordChangeModal({
             closeOnBackdrop={Boolean(canClose)}
             disableClose={!canClose || loading}
             showCloseX={Boolean(canClose)}
+            variant="dialog"
             title={canClose ? 'Tài Khoản & Bảo Mật' : 'Đổi Mật Khẩu Mới'}
             subtitle={currentUser?.ho_ten || 'Cài đặt bảo mật tài khoản'}
             maxWidthClass="max-w-md"
@@ -178,7 +179,7 @@ export default function ForcePasswordChangeModal({
                                     onSkip();
                                 }
                             }}
-                            className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                            className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                         >
                             Bỏ qua, đổi sau
                         </button>
@@ -253,7 +254,7 @@ export default function ForcePasswordChangeModal({
                                     value={phone}
                                     onChange={(e) => setPhone(e.target.value)}
                                     placeholder="VD: 0905123456"
-                                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-sm font-semibold text-[#111C2D] dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#E11D48]"
+                                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-base sm:text-sm font-semibold text-[#111C2D] dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#E11D48]"
                                 />
                             </div>
                         </div>
@@ -280,7 +281,7 @@ export default function ForcePasswordChangeModal({
                                 type="button"
                                 data-testid="toggle-show-password-btn"
                                 onClick={() => setShowPasswords((v) => !v)}
-                                className="px-2 py-1 rounded-lg text-[11px] font-bold text-[#0051CA] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                className="min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs font-bold text-[#0051CA] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
                             >
                                 {showPasswords ? <EyeOff size={14} /> : <Eye size={14} />}
                                 <span>{showPasswords ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}</span>

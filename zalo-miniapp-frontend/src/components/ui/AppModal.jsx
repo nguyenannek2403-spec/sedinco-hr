@@ -60,6 +60,7 @@ export default function AppModal({
   const baseZ = nested ? 80 : 70;
   const { zIndex: stackZIndex, isTopModal } = useModalStack(visible, baseZ);
   const dialogCardRef = useRef(null);
+  const previousFocusRef = useRef(null);
 
   const zMatch = String(zIndexClass || "").match(/z-\[(\d+)\]/);
   const minExplicitZ = zMatch ? Number(zMatch[1]) : 0;
@@ -81,12 +82,65 @@ export default function AppModal({
     }
   }, [disableClose, isTopModal, onBack, onClose]);
 
+  // Lưu và khôi phục phần tử đang focus + chuyển focus vào hộp thoại an toàn (không kích hoạt bàn phím/cuộn)
   useEffect(() => {
-    if (!visible || !isTopModal || disableClose) return undefined;
+    if (visible) {
+      if (typeof document !== "undefined" && !previousFocusRef.current) {
+        previousFocusRef.current = document.activeElement;
+      }
+      return undefined;
+    }
+    const prevEl = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (prevEl && prevEl.isConnected && typeof prevEl.focus === "function") {
+      try {
+        prevEl.focus({ preventScroll: true });
+      } catch {
+        // ignore focus errors
+      }
+    }
+    return undefined;
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible || !isTopModal || typeof document === "undefined") return undefined;
+    const panelEl = dialogCardRef.current;
+    if (panelEl && !panelEl.contains(document.activeElement)) {
+      try {
+        panelEl.focus({ preventScroll: true });
+      } catch {
+        // ignore
+      }
+    }
+
     const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !disableClose) {
         e.stopPropagation();
         handleSafeClose();
+        return;
+      }
+      if (e.key === "Tab" && panelEl) {
+        const focusables = Array.from(
+          panelEl.querySelectorAll(
+            'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          panelEl.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || document.activeElement === panelEl) {
+            e.preventDefault();
+            last.focus({ preventScroll: true });
+          }
+        } else if (document.activeElement === last) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -98,22 +152,6 @@ export default function AppModal({
       dialogCardRef.current.inert = Boolean(visible && !isTopModal);
     }
   }, [visible, isTopModal]);
-
-  const handleBodyFocusCapture = useCallback((e) => {
-    const target = e.target;
-    if (
-      target &&
-      (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")
-    ) {
-      setTimeout(() => {
-        try {
-          target.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        } catch {
-          // ignore on legacy webviews
-        }
-      }, 140);
-    }
-  }, []);
 
   if (!visible || typeof document === "undefined") return null;
 
@@ -148,6 +186,9 @@ export default function AppModal({
         ? `w-full ${maxWidthClass} ${maxHeightClass} rounded-2xl sm:rounded-3xl border`
         : `w-full ${maxWidthClass} ${maxHeightClass} rounded-t-3xl sm:rounded-3xl border-t sm:border`;
 
+  const panelEnterAnimClass =
+    isFullScreen || isBottomSheet ? "animate-sheet-up sm:animate-fade-in" : "animate-fade-in";
+
   const panelStyle =
     isFullScreen || isDrawer || maxHeightClass
       ? undefined
@@ -159,7 +200,7 @@ export default function AppModal({
   return createPortal(
     <div
       data-modal-root="true"
-      className={`fixed inset-0 bg-slate-900/65 dark:bg-black/75 backdrop-blur-sm flex ${backdropAlignClass} animate-fade-in`}
+      className={`fixed inset-0 bg-slate-900/65 dark:bg-black/75 backdrop-blur-sm flex ${backdropAlignClass} animate-fade-in-backdrop`}
       style={backdropStyle}
       onClick={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) {
@@ -173,11 +214,12 @@ export default function AppModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
+        tabIndex={-1}
         data-testid={testId}
         data-overlay-variant={resolvedVariant}
         onClick={(e) => e.stopPropagation()}
         style={panelStyle}
-        className={`bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-all ${panelShapeClass} ${
+        className={`bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-colors duration-150 focus:outline-none ${panelEnterAnimClass} ${panelShapeClass} ${
           !isTopModal ? "pointer-events-none select-none" : ""
         } ${panelClassName}`}
       >
@@ -210,7 +252,7 @@ export default function AppModal({
                     data-testid="modal-back-btn"
                     aria-label={hasMultiStepBack ? "Quay lại bước trước" : "Đóng hộp thoại"}
                     title={hasMultiStepBack ? "Quay lại bước trước" : "Quay lại / Đóng"}
-                    className="inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 text-xs font-extrabold text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 active:scale-95 transition cursor-pointer shrink-0 disabled:opacity-50 shadow-sm"
+                    className="inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 text-xs sm:text-sm font-extrabold text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 active:scale-95 transition cursor-pointer shrink-0 disabled:opacity-50 shadow-sm"
                   >
                     <ArrowLeft className="w-4 h-4 shrink-0 text-[#E11D48] dark:text-rose-400" />
                     <span>{hasMultiStepBack ? "Trở về" : "Quay lại"}</span>
@@ -223,13 +265,13 @@ export default function AppModal({
                   {title && (
                     <h3
                       id={titleId}
-                      className="font-extrabold text-sm sm:text-base text-[#111C2D] dark:text-white leading-snug break-words line-clamp-2"
+                      className="font-extrabold text-base sm:text-lg text-[#111C2D] dark:text-white leading-snug break-words line-clamp-2"
                     >
                       {title}
                     </h3>
                   )}
                   {subtitle && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug break-words line-clamp-2">
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5 leading-snug break-words line-clamp-2">
                       {subtitle}
                     </p>
                   )}
@@ -271,9 +313,8 @@ export default function AppModal({
 
         {/* Vùng nội dung cuộn mượt độc lập */}
         <div
-          onFocusCapture={handleBodyFocusCapture}
           className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y modal-scroll-area ${
-            !showHeader && isFullScreen ? "pt-[calc(var(--safe-area-top)+8px)]" : ""
+            !showHeader && isFullScreen ? "pt-[calc(var(--safe-area-top)+8px)] sm:pt-4" : ""
           } ${
             footer === null
               ? "pb-[max(var(--safe-area-bottom),12px)]"

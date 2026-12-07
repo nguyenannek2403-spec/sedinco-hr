@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   Calendar,
@@ -106,17 +106,85 @@ export default function DesktopSidebar({
   const menuItems = getAllowedDesktopMenuItems(effectiveRole, dynamicPerms);
 
   const { zIndex, isTopModal } = useModalStack(resolvedMobileOpen, 60);
+  const drawerRef = useRef(null);
+  const previousFocusRef = useRef(null);
 
   useEffect(() => {
-    if (!resolvedMobileOpen || !isTopModal) return undefined;
+    if (resolvedMobileOpen) {
+      previousFocusRef.current = typeof document !== "undefined" ? document.activeElement : null;
+      const rafId =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(() => {
+              const drawer = drawerRef.current;
+              if (!drawer) return;
+              const active = typeof document !== "undefined" ? document.activeElement : null;
+              if (!active || !drawer.contains(active)) {
+                drawer.focus({ preventScroll: true });
+              }
+            })
+          : null;
+      return () => {
+        if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(rafId);
+        }
+      };
+    }
+    const prevEl = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (prevEl && prevEl.isConnected && typeof prevEl.focus === "function") {
+      try {
+        prevEl.focus({ preventScroll: true });
+      } catch {
+        // ignore focus errors
+      }
+    }
+    return undefined;
+  }, [resolvedMobileOpen]);
+
+  useEffect(() => {
+    if (!resolvedMobileOpen || !isTopModal || typeof window === "undefined") return undefined;
     const handleKeyDown = (e) => {
       if (e.key === "Escape" && typeof handleCloseMobile === "function") {
+        e.preventDefault();
         handleCloseMobile();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const drawer = drawerRef.current;
+      if (!drawer) return;
+      const focusable = Array.from(
+        drawer.querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.getClientRects().length > 0 || el.offsetParent !== null);
+      if (focusable.length === 0) {
+        e.preventDefault();
+        drawer.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!drawer.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus({ preventScroll: true });
+      } else if (e.shiftKey && (active === first || active === drawer)) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [resolvedMobileOpen, isTopModal, handleCloseMobile]);
+
+  useEffect(() => {
+    if (drawerRef.current) {
+      drawerRef.current.inert = Boolean(resolvedMobileOpen && !isTopModal);
+    }
+  }, [resolvedMobileOpen, isTopModal]);
 
   const handleSelect = (tabId) => {
     if (typeof handleSelectFn === "function") {
@@ -172,7 +240,7 @@ export default function DesktopSidebar({
               data-tab={item.id}
               data-active={isActive ? "true" : "false"}
               onClick={() => handleSelect(item.id)}
-              className={`w-full min-h-[48px] flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-all cursor-pointer ${
+              className={`w-full min-h-[48px] flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors duration-150 cursor-pointer ${
                 isActive
                   ? "bg-[#E11D48] text-white shadow-[0_8px_20px_-4px_rgba(225,29,72,0.35)] dark:bg-rose-600"
                   : "text-slate-700 dark:text-slate-300 hover:bg-[#F0F3FF] dark:hover:bg-slate-800 hover:text-[#111C2D] dark:hover:text-white"
@@ -191,7 +259,7 @@ export default function DesktopSidebar({
           type="button"
           data-tab="profile"
           onClick={() => handleSelect("profile")}
-          className={`w-full min-h-[48px] flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-all cursor-pointer ${
+          className={`w-full min-h-[48px] flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors duration-150 cursor-pointer ${
             resolvedTab === "profile"
               ? "bg-[#E11D48] text-white shadow-md dark:bg-rose-600"
               : "bg-white dark:bg-slate-800 text-[#111C2D] dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 hover:border-rose-300"
@@ -248,11 +316,15 @@ export default function DesktopSidebar({
             className={`lg:hidden fixed inset-0 flex ${isDark ? "dark" : ""}`}
           >
             <div
-              className="fixed inset-0 bg-slate-950/60 transition-opacity"
+              className="fixed inset-0 bg-slate-950/60 animate-fade-in-backdrop"
               aria-hidden="true"
               onClick={handleCloseMobile}
             />
-            <div className="relative z-10 h-full max-w-[85vw] flex">
+            <div
+              ref={drawerRef}
+              tabIndex={-1}
+              className="relative z-10 h-full max-w-[85vw] flex outline-none"
+            >
               {renderDrawerContent()}
             </div>
           </div>,

@@ -721,7 +721,7 @@ export default function MediaStorageManagementTab({ showToast }) {
                       status: ""
                     })
                   }
-                  className="w-fit h-[34px] min-h-[34px] px-3 text-[12.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center justify-center gap-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 self-end"
+                  className="w-fit min-h-[44px] py-2 px-3.5 text-xs sm:text-[13px] font-semibold rounded-xl whitespace-nowrap inline-flex items-center justify-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 self-end transition-colors"
                 >
                   <RotateCcw className="w-3 h-3 shrink-0" />
                   <span>Đặt lại</span>
@@ -829,7 +829,7 @@ export default function MediaStorageManagementTab({ showToast }) {
                   type="button"
                   disabled={(assetsData.page || 1) <= 1 || assetsLoading}
                   onClick={() => loadData((assetsData.page || 1) - 1)}
-                  className={`${ROW_ACTION_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200`}
+                  className={`${ROW_ACTION_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200`}
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span>Trước</span>
@@ -838,7 +838,7 @@ export default function MediaStorageManagementTab({ showToast }) {
                   type="button"
                   disabled={(assetsData.page || 1) >= totalPages || assetsLoading}
                   onClick={() => loadData((assetsData.page || 1) + 1)}
-                  className={`${ROW_ACTION_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200`}
+                  className={`${ROW_ACTION_BTN_BASE} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200`}
                 >
                   <span>Sau</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -852,13 +852,14 @@ export default function MediaStorageManagementTab({ showToast }) {
       {/* Modal Preview Tài Nguyên */}
       <AppModal
         open={Boolean(previewAsset)}
+        variant="dialog"
         onClose={() => setPreviewAsset(null)}
         title={previewAsset?.original_filename || "Xem tài nguyên Media"}
         subtitle={`${previewAsset?.asset_folder || ""} (${formatBytes(previewAsset?.bytes)})`}
         maxWidthClass="max-w-lg"
       >
         {previewAsset && (
-          <div className="space-y-3">
+          <div className="p-4 sm:p-5 space-y-3">
             <SecureMediaPreview
               src={previewAsset.preview_url}
               mimeType={previewAsset.mime_type}

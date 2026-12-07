@@ -15,6 +15,7 @@ export default function CompanyLogo({
 }) {
   const isLarge = size === "large";
   const isSmall = size === "small";
+  const isCompact = size === "compact";
   const isHorizontal = layout === "horizontal";
   const resolvedLogoSrc =
     logoUrl && typeof logoUrl === "string" && (logoUrl.startsWith("https://res.cloudinary.com/") || logoUrl.startsWith("data:image/"))
@@ -25,15 +26,17 @@ export default function CompanyLogo({
     <div
       className={`flex select-none ${
         isHorizontal
-          ? "flex-row items-center gap-3 text-left"
+          ? "flex-row items-center gap-2.5 sm:gap-3 text-left"
           : `flex-col items-center justify-center text-center ${isLarge ? "gap-3" : "gap-2"}`
       }`}
     >
       {/* Khung Biểu tượng Logo SEDINCO chính thức */}
       <div
-        className={`relative shrink-0 rounded-2xl bg-white dark:bg-slate-800 flex items-center justify-center overflow-hidden transition-all duration-300 shadow-xl border border-slate-200/80 dark:border-slate-700 ${
+        className={`relative shrink-0 rounded-2xl bg-white dark:bg-slate-800 flex items-center justify-center overflow-hidden transition-colors duration-200 shadow-xl border border-slate-200/80 dark:border-slate-700 ${
           isLarge
             ? "w-24 h-24 md:w-28 md:h-28 rounded-3xl p-2.5 shadow-2xl shadow-rose-500/20 ring-4 ring-rose-100/70 dark:ring-slate-700/40"
+            : isCompact
+            ? "w-9 h-9 sm:w-10 sm:h-10 rounded-xl p-1 shadow-sm"
             : isSmall
             ? "w-10 h-10 rounded-xl p-1 shadow-md"
             : "w-16 h-16 rounded-2xl p-1.5 shadow-lg shadow-rose-500/15"
@@ -51,7 +54,13 @@ export default function CompanyLogo({
           <h1
             className={`font-extrabold tracking-tight uppercase leading-tight ${
               theme === "dark" ? "text-white" : "text-[#111C2D] dark:text-white"
-            } ${isLarge ? "text-2xl md:text-3xl tracking-wide mt-1" : isSmall ? "text-sm" : "text-base"}`}
+            } ${
+              isLarge
+                ? "text-2xl md:text-3xl tracking-wide mt-1"
+                : isCompact || isSmall
+                ? "text-sm sm:text-base"
+                : "text-base sm:text-lg"
+            }`}
           >
             SEDINCO <span className="text-[#E11D48] dark:text-rose-400">HR</span>
           </h1>

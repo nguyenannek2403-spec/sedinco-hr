@@ -10,12 +10,6 @@ import AppModal from "../ui/AppModal";
  */
 export default function FullScreenSheet({
   maxWidthClass = "max-w-2xl",
-  headerSafeStyle = {
-    paddingTop: "calc(var(--safe-area-top) + 8px)"
-  },
-  footerSafeStyle = {
-    paddingBottom: "max(var(--safe-area-bottom), 12px)"
-  },
   ...props
 }) {
   return (
@@ -23,8 +17,6 @@ export default function FullScreenSheet({
       variant="fullscreen"
       fullScreenSheet
       maxWidthClass={maxWidthClass}
-      headerSafeStyle={headerSafeStyle}
-      footerSafeStyle={footerSafeStyle}
       {...props}
     />
   );

@@ -8,7 +8,8 @@ import {
   ShieldAlert,
   HardHat,
   Building2,
-  Settings
+  Settings,
+  Loader2
 } from "lucide-react";
 import { safeGet } from "../utils/api";
 import { formatViWorkday } from "../utils/viNumberFormat";
@@ -53,6 +54,7 @@ function formatModeBadgeLabel(mode) {
 export default function OneTouchCheckIn({
   currentUser,
   todayAttendance = null,
+  todayEffective = null,
   onCheckInSuccess,
   onOpenFixCheckoutRequest,
   isLockedPeriod = false,
@@ -80,7 +82,8 @@ export default function OneTouchCheckIn({
   const [fraudDetails, setFraudDetails] = useState("");
   const [isDebounceLocked, setIsDebounceLocked] = useState(false);
   const [liveTodayRecord, setLiveTodayRecord] = useState(todayAttendance);
-  const [liveTodayEffective, setLiveTodayEffective] = useState(null);
+  const [liveTodayEffective, setLiveTodayEffective] = useState(todayEffective);
+  const [initialStatusLoading, setInitialStatusLoading] = useState(!todayAttendance && !todayEffective);
   const [forgottenCheckout, setForgottenCheckout] = useState(null);
   const [attendanceSummary, setAttendanceSummary] = useState({
     on_time_count: 0,
@@ -209,7 +212,10 @@ export default function OneTouchCheckIn({
         setLastCheckAction(null);
         setServerTimeResult("");
       }
-    } catch (e) {}
+    } catch (e) {
+    } finally {
+      setInitialStatusLoading(false);
+    }
   }, [evaluateFriendlyLocation]);
 
   useEffect(() => {
@@ -674,14 +680,21 @@ export default function OneTouchCheckIn({
         data-effective-code={effectiveCode || (hasCheckedOut ? "DONE" : hasCheckedIn ? "IN_SHIFT" : "NONE")}
         className="w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_6px_20px_-4px_rgba(17,28,45,0.06)] overflow-hidden"
       >
-        {effectiveCode === "1" && isAdminAdjusted ? (
+        {initialStatusLoading && !effectiveCode && !hasCheckedIn && !hasCheckedOut ? (
+          <div className="p-3.5 bg-[#F0F3FF]/70 dark:bg-slate-800/60 flex items-center gap-2.5">
+            <Loader2 className="w-4 h-4 animate-spin text-[#0051CA] dark:text-sky-300 shrink-0" />
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Đang đồng bộ trạng thái chấm công hôm nay...
+            </span>
+          </div>
+        ) : effectiveCode === "1" && isAdminAdjusted ? (
           <div className="p-3.5 bg-emerald-50/85 dark:bg-emerald-950/50 space-y-1">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs">
                 <CheckCircle2 size={18} />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-[#16A34A] dark:text-emerald-300 leading-snug">
+                <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 leading-snug">
                   ✓ Bạn đã đủ công của ngày hôm nay
                 </div>
                 <p className="text-xs font-medium text-emerald-900 dark:text-emerald-100 mt-0.5 leading-snug">
@@ -690,7 +703,7 @@ export default function OneTouchCheckIn({
               </div>
             </div>
           </div>
-        ) : effectiveCode === "P" ? (
+        ) : effectiveCode === "P" && Number(liveTodayEffective?.work_credit ?? 1) >= 1 ? (
           <div className="p-3.5 bg-sky-50/85 dark:bg-sky-950/45 space-y-1">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-full bg-[#0051CA] text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
@@ -706,7 +719,7 @@ export default function OneTouchCheckIn({
               </div>
             </div>
           </div>
-        ) : effectiveCode === "KL" && isAdminAdjusted ? (
+        ) : (effectiveCode === "KL" || effectiveCode === "KP") && isAdminAdjusted ? (
           <div className="p-3.5 bg-amber-50/85 dark:bg-amber-950/40 space-y-1">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-full bg-slate-700 text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
@@ -729,7 +742,7 @@ export default function OneTouchCheckIn({
                 🎉
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-[#16A34A] dark:text-emerald-300 leading-snug">
+                <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 leading-snug">
                   🎉 Hôm nay là ngày Nghỉ lễ (Hưởng nguyên lương)
                 </div>
                 <p className="text-xs font-medium text-emerald-900 dark:text-emerald-100 mt-0.5 leading-snug">
@@ -768,7 +781,7 @@ export default function OneTouchCheckIn({
                 <CheckCircle2 size={18} />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-[#16A34A] dark:text-emerald-300 uppercase tracking-tight leading-snug">
+                <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 uppercase tracking-tight leading-snug">
                   ✓ ĐÃ HOÀN TẤT CHẤM CÔNG HÔM NAY
                 </div>
                 <div
@@ -777,19 +790,24 @@ export default function OneTouchCheckIn({
                 >
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                     <span>Vào: {checkInTimeShort || "--:--"}</span>
-                    <span className="text-[10px] font-extrabold text-slate-500 dark:text-slate-400">
+                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
                       ({checkInModeLabel})
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                     <span>Ra: {checkOutTimeShort || "--:--"}</span>
-                    <span className="text-[10px] font-extrabold text-slate-500 dark:text-slate-400">
+                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
                       ({checkOutModeLabel})
                     </span>
                   </span>
                 </div>
               </div>
             </div>
+            {(effectiveCode === "P" || effectiveCode === "KP_HALF") && (
+              <div className="text-xs font-bold text-[#0051CA] dark:text-sky-300">
+                📋 Kết hợp đơn {effectiveCode === "P" ? "nghỉ phép nửa ngày (có lương)" : "nghỉ không lương nửa ngày"}
+              </div>
+            )}
             {todaySessionSummary && (
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-600/50 text-emerald-800 dark:text-emerald-200 text-xs font-bold">
                 <span>Công thực tế hôm nay: {todaySessionSummary}</span>
@@ -810,12 +828,12 @@ export default function OneTouchCheckIn({
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs sm:text-sm font-extrabold text-[#16A34A] dark:text-emerald-300 uppercase tracking-tight leading-snug whitespace-normal break-words">
+                  <span className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 uppercase tracking-tight leading-snug whitespace-normal break-words">
                     {checkInTimeShort ? `✓ ĐÃ VÀO CA LÚC ${checkInTimeShort}` : "ĐANG LÀM VIỆC"}
                   </span>
                   <span
                     data-testid="checked-in-mode-badge"
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${
+                    className={`px-2 py-0.5 rounded-full text-xs font-extrabold ${
                       checkInModeLabel === "Đi công trình"
                         ? "bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
                         : "bg-sky-100 dark:bg-sky-950/80 text-[#0051CA] dark:text-sky-200 border border-sky-300 dark:border-sky-700"
@@ -826,7 +844,7 @@ export default function OneTouchCheckIn({
                   {isWorkingInProgress && (
                     <span
                       data-testid="checkin-working-status-badge"
-                      className="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
+                      className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
                     >
                       Đang làm việc
                     </span>
@@ -834,16 +852,39 @@ export default function OneTouchCheckIn({
                 </div>
                 <p className="text-xs font-medium text-[#111C2D] dark:text-slate-200 leading-relaxed break-words mt-0.5">
                   Đang trong ca làm việc tại{" "}
-                  <strong className="text-[#16A34A] dark:text-emerald-300">
+                  <strong className="text-emerald-800 dark:text-emerald-300">
                     {effectiveToday?.matched_location_name || effectiveToday?.location_name || checkInModeLabel}
                   </strong>
                   . Bấm <strong>Chấm công Ra (Tan ca)</strong> bên dưới khi kết thúc ca.
                 </p>
+                {(effectiveCode === "P" || effectiveCode === "KP_HALF") && (
+                  <p className="text-xs font-bold text-[#0051CA] dark:text-sky-300 mt-1 leading-snug">
+                    📋 Hôm nay nghỉ {effectiveCode === "P" ? "phép có lương" : "không lương"} nửa ngày — Hãy bấm Chấm công Ra khi xong ca.
+                  </p>
+                )}
                 {effectiveToday?.field_note && (
                   <p className="text-xs font-semibold text-amber-800 dark:text-amber-200 mt-0.5">
                     📍 Ghi chú: {effectiveToday.field_note}
                   </p>
                 )}
+              </div>
+            </div>
+          </div>
+        ) : effectiveCode === "P" || effectiveCode === "KP_HALF" ? (
+          <div className="p-3.5 bg-sky-50/85 dark:bg-sky-950/45 space-y-1">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-full bg-[#0051CA] text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
+                📋
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs sm:text-sm font-extrabold text-[#0051CA] dark:text-sky-200 leading-snug">
+                  {effectiveCode === "P"
+                    ? "📋 Hôm nay bạn nghỉ phép có lương nửa ngày (0,5 công)"
+                    : "📋 Hôm nay bạn nghỉ không lương nửa ngày"}
+                </div>
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                  Vẫn cần bấm Chấm công Vào &amp; Chấm công Ra cho ca làm việc còn lại.
+                </p>
               </div>
             </div>
           </div>
@@ -930,7 +971,7 @@ export default function OneTouchCheckIn({
               data-testid="mode-btn-office"
               disabled={isActionBusy}
               onClick={() => setIsFieldWorkMode(false)}
-              className={`flex-1 min-h-[42px] px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              className={`flex-1 min-h-[44px] px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 !isFieldWorkMode
                   ? "bg-white dark:bg-slate-800 text-[#111C2D] dark:text-white shadow-xs border border-slate-200/80 dark:border-slate-700"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -944,9 +985,9 @@ export default function OneTouchCheckIn({
               data-testid="mode-btn-fieldwork"
               disabled={isActionBusy}
               onClick={() => setIsFieldWorkMode(true)}
-              className={`flex-1 min-h-[42px] px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              className={`flex-1 min-h-[44px] px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 isFieldWorkMode
-                  ? "bg-amber-500 text-white shadow-xs border border-amber-600"
+                  ? "bg-amber-700 text-white shadow-xs border border-amber-800"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
               }`}
             >
@@ -964,7 +1005,7 @@ export default function OneTouchCheckIn({
               onChange={(e) => setFieldNote(e.target.value)}
               placeholder="Ghi chú công trình (không bắt buộc)"
               maxLength={200}
-              className="w-full min-h-[44px] bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-600/60 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-amber-500"
+              className="w-full min-h-[44px] bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-600/60 rounded-xl px-3.5 py-2 text-base sm:text-sm font-medium text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-amber-500"
             />
           )}
 
@@ -979,7 +1020,7 @@ export default function OneTouchCheckIn({
               className={`min-h-[58px] w-full rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-left transition-transform duration-150 ${
                 checkInBtnEnabled
                   ? isFieldWorkMode
-                    ? "bg-amber-600 bg-gradient-to-r from-amber-500 to-orange-600 text-white border border-amber-500 shadow-lg shadow-amber-500/25 cursor-pointer active:scale-[0.98]"
+                    ? "bg-amber-700 bg-gradient-to-r from-amber-700 to-orange-700 text-white border border-amber-800 shadow-lg shadow-amber-500/25 cursor-pointer active:scale-[0.98]"
                     : "bg-[#16A34A] hover:bg-[#15803D] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white border border-emerald-700/80 shadow-[0_8px_20px_-4px_rgba(22,163,74,0.3)] cursor-pointer active:scale-[0.98]"
                   : "bg-[#E7EEFF] dark:bg-slate-800 border border-slate-300/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 opacity-50 cursor-not-allowed"
               }`}
@@ -996,7 +1037,7 @@ export default function OneTouchCheckIn({
                       ? "CHẤM CÔNG VÀO (ĐI CÔNG TRÌNH)"
                       : "CHẤM CÔNG VÀO (VÀO CA)"}
                   </div>
-                  <div className="text-xs font-semibold mt-0.5 leading-snug text-emerald-50">
+                  <div className="text-xs font-semibold mt-0.5 leading-snug text-white/95">
                     {isFieldWorkMode
                       ? "Chấm công GPS tại công trình bất kỳ (không cần đăng ký trước)"
                       : `Bắt đầu ca làm việc tại văn phòng (${effStart})`}
@@ -1018,7 +1059,7 @@ export default function OneTouchCheckIn({
               className={`min-h-[58px] w-full rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-left transition-transform duration-150 ${
                 checkOutBtnEnabled
                   ? isFieldWorkMode
-                    ? "bg-amber-600 bg-gradient-to-r from-amber-500 to-orange-600 text-white border border-amber-500 shadow-lg shadow-amber-500/25 cursor-pointer active:scale-[0.98]"
+                    ? "bg-amber-700 bg-gradient-to-r from-amber-700 to-orange-700 text-white border border-amber-800 shadow-lg shadow-amber-500/25 cursor-pointer active:scale-[0.98]"
                     : "sedinco-crimson-gradient hover:bg-[#BE123C] dark:bg-rose-600 dark:hover:bg-rose-500 text-white border border-[#BE123C]/80 shadow-[0_8px_20px_-4px_rgba(225,29,72,0.35)] cursor-pointer active:scale-[0.98]"
                   : "bg-[#E7EEFF] dark:bg-slate-800 border border-slate-300/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 opacity-50 cursor-not-allowed"
               }`}
@@ -1035,7 +1076,7 @@ export default function OneTouchCheckIn({
                       ? "CHẤM CÔNG RA (TAN CA CÔNG TRÌNH)"
                       : "CHẤM CÔNG RA (TAN CA)"}
                   </div>
-                  <div className="text-xs font-semibold mt-0.5 leading-snug text-rose-100">
+                  <div className="text-xs font-semibold mt-0.5 leading-snug text-white/95">
                     {isFieldWorkMode
                       ? "Chốt giờ tan ca từ công trình bất kỳ bằng GPS"
                       : `Bấm để chốt giờ tan ca tại văn phòng (${effEnd})`}
@@ -1048,7 +1089,7 @@ export default function OneTouchCheckIn({
 
           {/* Dòng trạng thái vị trí & kết nối mạng gọn nhẹ */}
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
               {isFieldWorkMode
                 ? "📍 Đi công trình: Cho phép chấm công GPS tự do mọi nơi"
                 : locationFriendlyBadge?.text || "📍 Chấm công theo vị trí chi nhánh"}

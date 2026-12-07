@@ -245,9 +245,9 @@ export default function WorkerDashboard({
           {activeTab === "history" && (
             <div className="p-3.5">
               <WorkerHistoryTab
-                key={`worker-history-${refreshTick}`}
                 currentUser={currentUser}
                 showToast={showToast}
+                refreshSignal={refreshTick}
                 onOpenPayslip={openPayslip}
                 onOpenPeriodPayslip={openPayslip}
               />
@@ -308,7 +308,8 @@ export default function WorkerDashboard({
       {/* Stacked Payslip & Daily Attendance Modal (Stitch Screen 5) */}
       {payslipModal.open && (
         <SalarySlipModal
-          key={`worker-payslip-${payslipModal.month}-${payslipModal.year}-${refreshTick}`}
+          key={`worker-payslip-${payslipModal.month}-${payslipModal.year}`}
+          refreshKey={refreshTick}
           month={payslipModal.month}
           year={payslipModal.year}
           targetMaNv={currentUser?.ma_nv}

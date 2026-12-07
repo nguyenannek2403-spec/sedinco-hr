@@ -148,7 +148,7 @@ export function FontScaleSelector({ className = "" }) {
         aria-label="Cỡ chữ"
         value={String(fontScale)}
         onChange={(e) => setFontScale(Number(e.target.value))}
-        className="min-h-[40px] max-w-[200px] px-3 py-1.5 rounded-xl bg-[#F0F3FF] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-[#111C2D] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#E11D48] cursor-pointer"
+        className="min-h-[44px] max-w-[200px] px-3 py-1.5 rounded-xl bg-[#F0F3FF] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-bold text-[#111C2D] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#E11D48] cursor-pointer"
       >
         {FONT_SCALE_OPTIONS.map((opt) => (
           <option key={opt.value} value={String(opt.value)}>

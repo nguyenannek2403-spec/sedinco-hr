@@ -1084,8 +1084,8 @@ export default function SmartLeaveRequestModal({
                       {card.title}
                     </div>
                     <div
-                      className={`text-[11px] leading-snug mt-0.5 whitespace-normal break-words ${
-                        isSelected ? "text-rose-100" : "text-slate-500 dark:text-slate-400"
+                      className={`text-xs leading-snug mt-0.5 whitespace-normal break-words ${
+                        isSelected ? "text-white/95" : "text-slate-600 dark:text-slate-400"
                       }`}
                     >
                       {isPaidExhausted ? `Hết lượt T${selMonth}` : card.subtitle}
@@ -1149,7 +1149,7 @@ export default function SmartLeaveRequestModal({
                     setStartDate(e.target.value);
                     setEndDate(e.target.value);
                   }}
-                  className="w-36 min-h-[44px] px-2.5 py-1.5 rounded-lg border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm font-semibold focus:outline-none focus:border-emerald-600"
+                  className="w-36 max-w-full min-h-[44px] px-2.5 py-1.5 rounded-lg border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold focus:outline-none focus:border-emerald-600"
                 />
               </FormRow>
             </div>
@@ -1324,7 +1324,7 @@ export default function SmartLeaveRequestModal({
 
               <div className="grid grid-cols-1 min-[340px]:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Ngày bắt đầu
                   </label>
                   <input
@@ -1340,12 +1340,12 @@ export default function SmartLeaveRequestModal({
                         setEndDate(nextStart);
                       }
                     }}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#111C2D] dark:text-slate-100 text-sm font-bold focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#111C2D] dark:text-slate-100 text-base sm:text-sm font-bold focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Giờ : Phút bắt đầu
                   </label>
                   <input
@@ -1353,7 +1353,7 @@ export default function SmartLeaveRequestModal({
                     data-testid="req-start-time-input"
                     value={startTime}
                     onChange={(e) => handleManualTimeChange("start", e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#111C2D] dark:text-slate-100 text-sm font-bold focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#111C2D] dark:text-slate-100 text-base sm:text-sm font-bold focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400"
                     required
                   />
                 </div>
@@ -1378,7 +1378,7 @@ export default function SmartLeaveRequestModal({
 
               <div className="grid grid-cols-1 min-[340px]:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Ngày kết thúc
                   </label>
                   <input
@@ -1390,12 +1390,12 @@ export default function SmartLeaveRequestModal({
                       setErrorMessage("");
                       setEndDate(e.target.value);
                     }}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#111C2D] dark:text-slate-100 text-sm font-bold focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#111C2D] dark:text-slate-100 text-base sm:text-sm font-bold focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Giờ : Phút kết thúc
                   </label>
                   <input
@@ -1403,7 +1403,7 @@ export default function SmartLeaveRequestModal({
                     data-testid="req-end-time-input"
                     value={endTime}
                     onChange={(e) => handleManualTimeChange("end", e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#111C2D] dark:text-slate-100 text-sm font-bold focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#111C2D] dark:text-slate-100 text-base sm:text-sm font-bold focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400"
                     required
                   />
                 </div>
@@ -1552,7 +1552,7 @@ export default function SmartLeaveRequestModal({
                   ? "Ví dụ: Đưa con đi khám / Xe hỏng trên đường đi làm..."
                   : "Ghi rõ lý do xin nghỉ, bổ sung công hoặc công việc tăng ca để quản lý xét duyệt..."
             }
-            className="w-full px-3.5 py-2.5 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400 leading-relaxed"
+            className="w-full px-3.5 py-2.5 rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-base sm:text-sm focus:outline-none focus:border-[#E11D48] dark:focus:border-rose-400 leading-relaxed"
           />
         </div>
 

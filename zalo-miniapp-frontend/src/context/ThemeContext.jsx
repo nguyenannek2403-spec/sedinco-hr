@@ -165,7 +165,7 @@ export function ThemeToggleButton({ className = "", compact = false }) {
       data-testid="theme-toggle-btn"
       aria-label={isDark ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối"}
       title={isDark ? "Đang bật chế độ Tối — Bấm để chuyển Sáng" : "Đang bật chế độ Sáng — Bấm để chuyển Tối"}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-xl border font-bold transition-all active:scale-95 min-w-[44px] min-h-[44px] ${
+      className={`inline-flex items-center justify-center gap-1.5 rounded-xl border font-bold transition-colors duration-150 min-w-[44px] min-h-[44px] ${
         compact ? "p-[8px] sm:px-3 sm:py-2 text-xs" : "px-3 py-2 text-xs sm:text-sm"
       } ${
         isDark

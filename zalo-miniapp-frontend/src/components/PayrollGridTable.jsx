@@ -42,7 +42,8 @@ export default function PayrollGridTable({
   activeRole,
   userRole,
   dynamicPerms = {},
-  focusTarget = null
+  focusTarget = null,
+  refreshSignal = 0
 }) {
   const effectiveRole = activeRole || userRole || "admin";
   const isAccountant = effectiveRole === "accountant";
@@ -361,7 +362,7 @@ export default function PayrollGridTable({
 
   useEffect(() => {
     fetchPayrollFromApi();
-  }, [fetchPayrollFromApi]);
+  }, [fetchPayrollFromApi, refreshSignal]);
 
   const handleOpenAdjustmentModal = (item) => {
     const targetMonth = Number(item?.thang || month);
@@ -522,7 +523,7 @@ export default function PayrollGridTable({
   return (
     <div className="space-y-4 pb-8">
       {/* Khung Bảng Lương Tinh Gọn: Tìm kiếm, Kỳ lương, Chốt kỳ & Hành động */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_4px_20px_-2px_rgba(15,23,42,0.06)] overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_4px_20px_-2px_rgba(15,23,42,0.06)]">
         {/* Header Tìm Kiếm & Tác Vụ Siêu Gọn */}
         <div className="p-3.5 sm:p-4 border-b border-slate-100 dark:border-slate-800 space-y-3">
           <div className="relative w-full sm:max-w-md min-w-0">
@@ -534,8 +535,8 @@ export default function PayrollGridTable({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               aria-label="Tìm kiếm nhân viên theo họ tên hoặc mã nhân viên"
-              className={`w-full min-h-[44px] pl-10 py-2 text-sm bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-400 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-[#E11D48] dark:focus:border-rose-400 transition ${
-                searchQuery ? "pr-10" : "pr-3.5"
+              className={`w-full min-h-[44px] pl-10 py-2 text-base sm:text-sm bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-400 border border-slate-200 dark:border-slate-700 rounded-xl outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-[#E11D48] dark:focus:border-rose-400 transition-colors ${
+                searchQuery ? "pr-11" : "pr-3.5"
               }`}
             />
             {searchQuery && (
@@ -545,9 +546,9 @@ export default function PayrollGridTable({
                 onClick={() => setSearchQuery("")}
                 aria-label="Xóa từ khóa tìm kiếm"
                 title="Xóa tìm kiếm"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 dark:hover:text-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
+                className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 dark:hover:text-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
               >
-                <X size={15} />
+                <X size={16} />
               </button>
             )}
           </div>
@@ -566,7 +567,7 @@ export default function PayrollGridTable({
               value={selectedDepartment}
               data-testid="payroll-department-filter"
               onChange={(e) => setSelectedDepartment(e.target.value)}
-              className="w-full sm:w-auto max-w-full min-h-[44px] px-3 py-2 text-xs sm:text-sm font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[#E11D48] dark:focus:border-rose-400 shadow-sm text-slate-800 dark:text-slate-100"
+              className="w-full sm:w-auto max-w-full min-h-[44px] px-3 py-2 text-base sm:text-sm font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl outline-none focus:border-[#E11D48] dark:focus:border-rose-400 shadow-sm text-slate-800 dark:text-slate-100"
             >
               <option value="ALL">🏢 Tất cả bộ phận</option>
               {availableDepartments.map((dept) => (
@@ -983,7 +984,7 @@ export default function PayrollGridTable({
                           </span>
                         </div>
                         {(carryOverDebt > 0 || (safeRawNet < 0 && safeNetSalary >= 0)) && (
-                          <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-300 whitespace-normal break-words leading-snug">
+                          <div className="text-xs font-semibold text-rose-600 dark:text-rose-300 whitespace-normal break-words leading-snug">
                             Thực lĩnh gốc: {formatSignedCurrency(safeRawNet)} • Treo nợ kỳ sau:{" "}
                             {formatViCurrency(carryOverDebt || Math.abs(safeRawNet))}
                           </div>
@@ -1024,14 +1025,12 @@ export default function PayrollGridTable({
 
                       {canManagePayment && (
                         <AppButton
-                          variant={empPaid ? "success" : "primary"}
+                          variant={empPaid ? "success" : "cobalt"}
                           size="compact"
                           icon={empPaid ? CheckCircle2 : Send}
                           data-testid={`payroll-transfer-btn-${empId}`}
                           onClick={() => handleRequestTransfer(item)}
-                          className={`flex-auto min-w-0 whitespace-nowrap ${
-                            empPaid ? "" : "bg-[#0051CA] hover:bg-blue-700 border-[#0051CA]"
-                          }`}
+                          className="flex-auto min-w-0 whitespace-nowrap"
                         >
                           {empPaid ? "Đã chuyển" : "Chuyển khoản"}
                         </AppButton>
@@ -1166,6 +1165,7 @@ export default function PayrollGridTable({
         open={Boolean(adjustItem)}
         onClose={() => !adjSaving && setAdjustItem(null)}
         disableClose={adjSaving}
+        variant="dialog"
         nested={true}
         title="Điều chỉnh thưởng / phạt"
         subtitle={
@@ -1218,7 +1218,7 @@ export default function PayrollGridTable({
                   inputMode="numeric"
                   value={formatViNumber(adjForm.bonus_amount, 0)}
                   onChange={(e) => setAdjForm((f) => ({ ...f, bonus_amount: Math.max(0, Math.round(parseViNumberInput(e.target.value))) }))}
-                  className="w-36 min-h-[44px] px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-semibold text-emerald-700 dark:text-emerald-300 text-right focus:outline-none focus:border-emerald-600"
+                  className="w-32 sm:w-36 max-w-full min-h-[44px] px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-base sm:text-sm font-semibold text-emerald-700 dark:text-emerald-300 text-right focus:outline-none focus:border-emerald-600"
                 />
               </FormRow>
               <FormRow label="Khấu trừ phạt (VNĐ)">
@@ -1228,7 +1228,7 @@ export default function PayrollGridTable({
                   inputMode="numeric"
                   value={formatViNumber(adjForm.penalty_amount, 0)}
                   onChange={(e) => setAdjForm((f) => ({ ...f, penalty_amount: Math.max(0, Math.round(parseViNumberInput(e.target.value))) }))}
-                  className="w-36 min-h-[44px] px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-semibold text-rose-700 dark:text-rose-300 text-right focus:outline-none focus:border-rose-500"
+                  className="w-32 sm:w-36 max-w-full min-h-[44px] px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-base sm:text-sm font-semibold text-rose-700 dark:text-rose-300 text-right focus:outline-none focus:border-rose-500"
                 />
               </FormRow>
               <FormRow label="Tạm ứng đã trừ (VNĐ)">
@@ -1238,7 +1238,7 @@ export default function PayrollGridTable({
                   inputMode="numeric"
                   value={formatViNumber(adjForm.advance_deduction, 0)}
                   onChange={(e) => setAdjForm((f) => ({ ...f, advance_deduction: Math.max(0, Math.round(parseViNumberInput(e.target.value))) }))}
-                  className="w-36 min-h-[44px] px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-semibold text-amber-800 dark:text-amber-300 text-right focus:outline-none focus:border-amber-500"
+                  className="w-32 sm:w-36 max-w-full min-h-[44px] px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-base sm:text-sm font-semibold text-amber-800 dark:text-amber-300 text-right focus:outline-none focus:border-amber-500"
                 />
               </FormRow>
             </div>
@@ -1250,7 +1250,7 @@ export default function PayrollGridTable({
                 value={adjForm.adjustment_note}
                 onChange={(e) => setAdjForm((f) => ({ ...f, adjustment_note: e.target.value }))}
                 placeholder="Ví dụ: Thưởng hoàn thành vượt tiến độ công trình..."
-                className="w-full px-3 py-2 border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#E11D48] leading-relaxed"
+                className="w-full px-3 py-2 border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 rounded-xl text-base sm:text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#E11D48] leading-relaxed"
               />
             </div>
           </form>
@@ -1310,6 +1310,7 @@ export default function PayrollGridTable({
         <AppModal
           open={Boolean(unconfirmedWarnItem)}
           onClose={() => setUnconfirmedWarnItem(null)}
+          variant="dialog"
           nested={true}
           maxWidthClass="sm:max-w-md"
           icon={

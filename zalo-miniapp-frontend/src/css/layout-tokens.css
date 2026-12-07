@@ -47,9 +47,9 @@
   --z-bottom-nav: 45;
   --z-drawer: 60;
   --z-modal: 70;
-  --z-nested-modal: 75;
-  --z-confirm: 80;
-  --z-toast: 90;
+  --z-nested-modal: 80;
+  --z-confirm: 85;
+  --z-toast: 95;
   --z-fatal: 100;
 
   /* 7. Spacing Scale chuẩn (4px - 40px) */
@@ -70,13 +70,13 @@
   --radius-2xl: 24px;
   --radius-full: 9999px;
 
-  /* 9. Typography Scale Tokens (tương thích font-scale 100% -> 200%) */
+  /* 9. Typography Scale Tokens (chuẩn ~16px body / >= 14px secondary, scale 100% -> 200%) */
   --font-display: 1.75rem;
   --font-h1: 1.5rem;
   --font-h2: 1.25rem;
   --font-h3: 1.125rem;
-  --font-body: 0.9375rem;
-  --font-secondary: 0.8125rem;
+  --font-body: 1rem;
+  --font-secondary: 0.875rem;
   --font-caption: 0.75rem;
 
   /* 10. Sedinco Pulse Brand & Semantic Color Tokens (Light Mode Default) */
@@ -87,11 +87,17 @@
   --brand-zalo: #0068FF;
   --brand-cobalt: #0051CA;
 
-  /* 4-Level Surface Architecture */
+  /* 4-Level Surface Architecture (Unified Light) */
   --surface-canvas: #F9F9FF;
   --surface-panel: #F0F3FF;
   --surface-card: #FFFFFF;
   --surface-elevated: #FFFFFF;
+  --surface-0: #F1F5F9;
+  --surface-1: #FFFFFF;
+  --surface-2: #E8EEF6;
+  --surface-3: #FFFFFF;
+  --surface-base: #F1F5F9;
+  --surface-muted: #F0F3FF;
 
   /* Text Hierarchy */
   --text-primary: #111C2D;
@@ -127,6 +133,12 @@ body.dark {
   --surface-panel: #111827;
   --surface-card: #161F33;
   --surface-elevated: #1E293B;
+  --surface-0: #0B1120;
+  --surface-1: #111827;
+  --surface-2: #1E293B;
+  --surface-3: #1E293B;
+  --surface-base: #0B1120;
+  --surface-muted: #1E293B;
 
   --text-primary: #F8FAFC;
   --text-secondary: #CBD5E1;
