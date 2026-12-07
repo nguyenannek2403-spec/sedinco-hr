@@ -18,7 +18,7 @@ set -e
 DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-3306}"
 DB_USER="${DB_USER:-root}"
-DB_PASSWORD="${DB_PASSWORD:-123456}"
+DB_PASSWORD="${DB_PASSWORD:-}"
 DB_NAME="${DB_NAME:-sedinco_hr_test}"
 
 # Thư mục lưu trữ sao lưu

@@ -168,6 +168,14 @@ export async function executeSmartAttendanceFlow({
   });
 }
 
+export async function fetchDynamicBranchQr({ branchId = "loc_hq_1", ttlSeconds = 90 } = {}) {
+  const res = await safePost("/attendance/qr-session", {
+    branch_id: branchId || "loc_hq_1",
+    ttl_seconds: ttlSeconds
+  });
+  return res?.data || res;
+}
+
 export async function fetchTodayAndMonthlyStatus(month, year) {
   const [todayRes, attRes, compRes] = await Promise.all([
     safeGet("/attendance/today").catch(() => null),
@@ -182,6 +190,7 @@ export const attendanceService = {
   setAttendanceKeepScreen,
   triggerAttendanceHaptic,
   executeSmartAttendanceFlow,
+  fetchDynamicBranchQr,
   fetchTodayAndMonthlyStatus
 };
 

@@ -12,6 +12,12 @@
     "miniapp:deploy": "npm --prefix zalo-miniapp-frontend run deploy",
     "deploy": "npm --prefix zalo-miniapp-frontend run deploy",
     "login": "npm --prefix zalo-miniapp-frontend run login",
-    "build": "cd zalo-miniapp-frontend && npm install && npx vite build && mkdir -p ../dist && cp -r www/* ../dist/ && rm -f ../dist/_redirects"
+    "build": "cd zalo-miniapp-frontend && npm install && npx vite build && mkdir -p ../dist && cp -r www/* ../dist/ && rm -f ../dist/_redirects",
+    "test": "npm run test:unit && npm run test:api && npm run test:e2e && npm run test:security",
+    "test:unit": "NODE_ENV=test node tests/unit/domainEngines.test.js && NODE_ENV=test node tests/unit/auditRegressionUnit.test.js",
+    "test:api": "NODE_ENV=test node tests/api/apiCatalog.test.js",
+    "test:e2e": "NODE_ENV=test node tests/e2e/crossModuleFlows.test.js",
+    "test:security": "NODE_ENV=test node tests/security/redTeamSuite.test.js && NODE_ENV=test node tests/security/auditRegressionApi.test.js && NODE_ENV=test node tests/security/phase1RemediationApi.test.js",
+    "test:bench": "NODE_ENV=test node tests/performance/loadAndQueryBench.test.js"
   }
 }

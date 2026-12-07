@@ -262,7 +262,7 @@ export default function OneTouchCheckIn({
   const effectiveToday = isDeletedOrClearedToday ? null : (liveTodayRecord || todayAttendance);
   const isAdminAdjusted = Boolean(liveTodayEffective?.is_admin_adjusted);
   const isDayLockedByEffective = Boolean(
-    effectiveCode === "P" ||
+    (effectiveCode === "P" && Number(liveTodayEffective?.work_credit ?? 1) >= 1) ||
       (effectiveCode === "KL" && isAdminAdjusted) ||
       effectiveCode === "L" ||
       effectiveCode === "OT" ||

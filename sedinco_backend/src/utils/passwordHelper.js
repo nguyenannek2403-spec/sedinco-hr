@@ -35,7 +35,7 @@ function isBcryptHash(str) {
 }
 
 function comparePassword(inputPassword, storedHashOrPlain) {
-    if (!inputPassword || !storedHashOrPlain) return false;
+    if (typeof inputPassword !== 'string' || !inputPassword || !storedHashOrPlain) return false;
 
     if (isBcryptHash(storedHashOrPlain)) {
         return bcrypt.compareSync(inputPassword, storedHashOrPlain);
@@ -45,7 +45,7 @@ function comparePassword(inputPassword, storedHashOrPlain) {
 }
 
 async function comparePasswordAsync(inputPassword, storedHashOrPlain) {
-    if (!inputPassword || !storedHashOrPlain) return false;
+    if (typeof inputPassword !== 'string' || !inputPassword || !storedHashOrPlain) return false;
 
     if (isBcryptHash(storedHashOrPlain)) {
         try {

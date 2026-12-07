@@ -59,6 +59,15 @@ export function useResolvedMediaSrc(mediaRef) {
  * SecureMediaPreview — Trình xem an toàn cho cả ảnh, PDF và video từ Cloudinary (public/private authenticated)
  * và dữ liệu inline cũ mà không làm lộ token JWT trong URL DOM.
  */
+export function isSafeMediaUrl(url) {
+  if (typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/^(https?:\/\/|blob:|\/api\/media\/)/i.test(trimmed)) return true;
+  if (/^data:(image\/(?!svg\+xml)|video\/|application\/pdf)/i.test(trimmed)) return true;
+  return false;
+}
+
 export default function SecureMediaPreview({
   src,
   alt = "Tài liệu minh chứng",
@@ -81,7 +90,7 @@ export default function SecureMediaPreview({
     );
   }
 
-  if (error || !resolvedSrc) {
+  if (error || !resolvedSrc || !isSafeMediaUrl(resolvedSrc)) {
     return (
       <div className="px-3 py-2.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/50 flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300">
         <Lock className="w-4 h-4 shrink-0" />

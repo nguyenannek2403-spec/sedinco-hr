@@ -120,18 +120,9 @@ export function ThemeProvider({ children }) {
   }, [setTheme]);
 
   const toggleTheme = useCallback(() => {
-    setThemeState((prev) => {
-      const next = prev === "dark" ? "light" : "dark";
-      applyThemeToDom(next);
-      try {
-        zmpAdapter.setStorage(THEME_STORAGE_KEY, next).catch(() => {});
-      } catch (e) {}
-      if (getAuthToken()) {
-        safePut("/account/theme", { theme_preference: next }).catch(() => {});
-      }
-      return next;
-    });
-  }, []);
+    const next = themeRef.current === "dark" ? "light" : "dark";
+    setTheme(next, { persistRemote: true });
+  }, [setTheme]);
 
   const syncThemeFromUser = useCallback((user) => {
     if (!user || !user.theme_preference) return;

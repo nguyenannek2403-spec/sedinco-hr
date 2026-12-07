@@ -21,6 +21,7 @@ const path = require('path');
 const crypto = require('crypto');
 const mysql = require('../sedinco_backend/node_modules/mysql2/promise');
 const bcrypt = require('../sedinco_backend/node_modules/bcryptjs');
+const { assertDestructiveDbAllowed } = require('./lib/dbSafetyGuard');
 
 // Nạp cấu hình môi trường
 require('../sedinco_backend/node_modules/dotenv').config({
@@ -96,8 +97,12 @@ async function run() {
     const warnings = [];
     const validRecords = [];
 
+    if (!isDryRun) {
+        assertDestructiveDbAllowed(DB_NAME, DB_HOST);
+    }
+
     // Kết nối CSDL để kiểm tra trùng trong DB
-    const pool = await mysql.createPool({
+    const poolCfg = {
         host: DB_HOST,
         port: DB_PORT,
         database: DB_NAME,
@@ -105,7 +110,11 @@ async function run() {
         password: DB_PASS,
         waitForConnections: true,
         connectionLimit: 5
-    });
+    };
+    if (process.env.DB_SSL === 'true') {
+        poolCfg.ssl = { rejectUnauthorized: false };
+    }
+    const pool = await mysql.createPool(poolCfg);
 
     const [existingRows] = await pool.query('SELECT ma_nv FROM employees');
     const existingDbMaNv = new Set(existingRows.map(r => r.ma_nv));
@@ -215,7 +224,7 @@ async function run() {
             INSERT INTO employees (
                 ma_nv, ho_ten, chuc_danh, role, dien_thoai, email, luong_cb,
                 password, status, must_change_password
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1)
             ON DUPLICATE KEY UPDATE
                 ho_ten = VALUES(ho_ten),
                 chuc_danh = VALUES(chuc_danh),

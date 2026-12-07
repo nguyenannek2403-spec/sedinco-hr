@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { query } = require('../config/db');
-const { SAFE_EMPLOYEE_FIELDS, resolveUserRole, logAuditEvent, invalidateUserCache } = require('../middlewares/authMiddleware');
+const { SAFE_EMPLOYEE_FIELDS, resolveUserRole, logAuditEvent, invalidateUserCache, getAccountantPermissions } = require('../middlewares/authMiddleware');
 const { sanitizeBankCardInput } = require('../utils/bankValidator');
 const { sanitizeAvatarInput } = require('../utils/avatarValidator');
 const { hashPassword, validatePasswordPolicy } = require('../utils/passwordHelper');
@@ -274,41 +274,15 @@ async function fetchCurrentMonthPaidLeaveUsageMap(maNvs = []) {
     if (!Array.isArray(maNvs) || maNvs.length === 0) {
         return { monthlyQuota, usageByEmp };
     }
-    const { getVietnamDateString } = require('../utils/timeHelper');
-    const vnToday = getVietnamDateString(new Date());
-    const [yStr, mStr] = vnToday.split('-');
-    const year = Number(yStr);
-    const month = Number(mStr);
-    const ph = maNvs.map(() => '?').join(',');
-    const [logRows, reqRows] = await Promise.all([
-        query(
-            `SELECT employee_id, DATE_FORMAT(record_date, '%Y-%m-%d') as d
-             FROM attendance_logs
-             WHERE employee_id IN (${ph}) AND MONTH(record_date) = ? AND YEAR(record_date) = ? AND status = 'P'`,
-            [...maNvs, month, year]
-        ).catch(() => []),
-        query(
-            `SELECT employee_id, request_type, DATE_FORMAT(request_date, '%Y-%m-%d') as d
-             FROM requests
-             WHERE employee_id IN (${ph}) AND MONTH(request_date) = ? AND YEAR(request_date) = ? AND status = 'approved'`,
-            [...maNvs, month, year]
-        ).catch(() => [])
-    ]);
-    const dateSets = new Map();
-    const addDate = (empId, d) => {
-        if (!empId || !d) return;
-        if (!dateSets.has(empId)) dateSets.set(empId, new Set());
-        dateSets.get(empId).add(d);
-    };
-    for (const r of logRows || []) addDate(r.employee_id, r.d);
-    for (const r of reqRows || []) {
-        const lower = String(r.request_type || '').trim().toLowerCase();
-        const isPaid = (lower === 'p' || lower === 'paid_leave' || lower === 'nghi_phep' || lower === 'leave' || lower === 'leave_annual' || lower.includes('phép') || lower.includes('có lương'))
-            && !lower.includes('không lương') && !lower.includes('unpaid') && lower !== 'kp';
-        if (isPaid) addDate(r.employee_id, r.d);
-    }
-    for (const [empId, set] of dateSets.entries()) {
-        usageByEmp.set(empId, set.size);
+    const { getVietnamDateParts } = require('../utils/timeHelper');
+    const vnNow = getVietnamDateParts(new Date());
+    const requestService = require('./requestService');
+    const fullMap = await requestService.getPaidLeaveUsageMap(maNvs).catch(() => new Map());
+    for (const empId of maNvs) {
+        const entry = fullMap.get(`${empId}|${vnNow.year}-${vnNow.month}`);
+        if (entry && Number.isFinite(Number(entry.approvedCount)) && entry.approvedCount > 0) {
+            usageByEmp.set(empId, entry.approvedCount);
+        }
     }
     return { monthlyQuota, usageByEmp };
 }
@@ -480,7 +454,10 @@ class EmployeeService {
         await ensureAllowanceSchema();
         const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim() : '';
         const isActorAdmin = Boolean(current_user && current_user.role === 'admin');
-        const targetRows = await query('SELECT ma_nv, role, avatar_url FROM employees WHERE ma_nv = ? LIMIT 1', [id]);
+        const targetRows = await query(
+            'SELECT ma_nv, role, avatar_url, login_username, phone, dien_thoai, shift_type, annual_leave_quota, custom_start_time, custom_end_time FROM employees WHERE ma_nv = ? LIMIT 1',
+            [id]
+        );
         if (!targetRows || targetRows.length === 0) {
             const err = new Error('Không tìm thấy nhân viên!');
             err.statusCode = 404;
@@ -495,13 +472,14 @@ class EmployeeService {
             throw err;
         }
 
+        const isSelfEdit = Boolean(current_user && actorId && actorId.toUpperCase() === String(id).trim().toUpperCase());
         const restrictedSelfFields = [
             'luong_cb', 'phu_cap_an_trua', 'phu_cap_xang_xe', 'phu_cap_nha_o',
             'thuong_htcv', 'phu_cap_trach_nhiem', 'phu_cap_tiep_khach', 'custom_allowances',
             'has_insurance', 'annual_leave_quota', 'status', 'is_locked', 'role',
             'keep_logs', 'shift_type', 'custom_start_time', 'custom_end_time', 'ngay_chinh_thuc'
         ];
-        if (current_user && !isActorAdmin && actorId && actorId === String(id).trim()) {
+        if (isSelfEdit && !isActorAdmin) {
             const hasRestrictedChange = restrictedSelfFields.some((f) => data && data[f] !== undefined);
             if (hasRestrictedChange) {
                 const err = new Error('Theo nguyên tắc kiểm soát nội bộ, bạn không thể tự điều chỉnh lương, phụ cấp hoặc trạng thái tài khoản của chính mình!');
@@ -509,6 +487,12 @@ class EmployeeService {
                 err.code = 'FORBIDDEN_SELF_PRIVILEGE_EDIT';
                 throw err;
             }
+        }
+        if (isSelfEdit && data && data.new_password !== undefined && data.new_password !== null && data.new_password !== '') {
+            const err = new Error('Để tự đổi mật khẩu của chính mình, vui lòng sử dụng chức năng Đổi mật khẩu và xác thực mật khẩu hiện tại!');
+            err.statusCode = 403;
+            err.code = 'OLD_PASSWORD_REQUIRED';
+            throw err;
         }
 
         const {
@@ -526,6 +510,19 @@ class EmployeeService {
             ? normalizePhone(phone)
             : (dien_thoai !== undefined ? normalizePhone(dien_thoai) : undefined);
         const cleanUsername = login_username !== undefined ? normalizeUsername(login_username) : undefined;
+
+        if (isSelfEdit && cleanUsername !== undefined) {
+            const existingEffectiveUsername = normalizeUsername(
+                existingTarget.login_username || existingTarget.phone || existingTarget.ma_nv
+            );
+            const nextEffectiveUsername = cleanUsername || normalizeUsername(id);
+            if (nextEffectiveUsername !== existingEffectiveUsername) {
+                const err = new Error('Để tự đổi tên đăng nhập của chính mình, vui lòng sử dụng màn Đổi thông tin tài khoản và xác thực mật khẩu hiện tại!');
+                err.statusCode = 403;
+                err.code = 'FORBIDDEN_SELF_PRIVILEGE_EDIT';
+                throw err;
+            }
+        }
 
         if (cleanPhone !== undefined || cleanUsername !== undefined) {
             await assertUniqueLoginIdentity({
@@ -580,9 +577,36 @@ class EmployeeService {
                 : await departmentService.getDefaultDepartmentName();
             addField('department', cleanDeptVal);
         }
-        if ((current_user && current_user.role === 'admin') && role !== undefined && ['worker', 'accountant', 'admin'].includes(role)) {
-            addField('role', role);
-            shouldBumpTokenVersion = true;
+        if (role !== undefined && role !== null && String(role).trim() !== '') {
+            const normalizedRole = String(role).trim().toLowerCase();
+            if (!['worker', 'accountant', 'admin'].includes(normalizedRole)) {
+                const err = new Error('Vai trò không hợp lệ! Chỉ chấp nhận worker, accountant hoặc admin.');
+                err.statusCode = 400;
+                err.code = 'INVALID_ROLE';
+                throw err;
+            }
+            if (current_user && !isActorAdmin) {
+                if (normalizedRole !== String(existingTarget.role || 'worker').trim().toLowerCase()) {
+                    const err = new Error('Chỉ Quản trị viên mới có quyền thay đổi vai trò nhân sự!');
+                    err.statusCode = 403;
+                    err.code = 'FORBIDDEN';
+                    throw err;
+                }
+            } else if (current_user && isActorAdmin) {
+                addField('role', normalizedRole);
+                shouldBumpTokenVersion = true;
+            }
+        }
+        if (status !== undefined || is_locked !== undefined) {
+            if (current_user && !isActorAdmin) {
+                const perms = await getAccountantPermissions().catch(() => ({}));
+                if (!perms?.employee_status_manage) {
+                    const err = new Error('Bạn không có quyền khóa/mở khóa hoặc thay đổi trạng thái nhân sự!');
+                    err.statusCode = 403;
+                    err.code = 'FORBIDDEN';
+                    throw err;
+                }
+            }
         }
         if (status !== undefined) {
             addField('status', status);
@@ -591,6 +615,20 @@ class EmployeeService {
         if (is_locked !== undefined) {
             addField('is_locked', is_locked ? 1 : 0);
             shouldBumpTokenVersion = true;
+        }
+        const hasShiftMutationField =
+            (shift_type !== undefined && shift_type !== null) ||
+            (annual_leave_quota !== undefined && annual_leave_quota !== null && annual_leave_quota !== '') ||
+            custom_start_time !== undefined ||
+            custom_end_time !== undefined;
+        if (hasShiftMutationField && current_user && !isActorAdmin) {
+            const perms = await getAccountantPermissions().catch(() => ({}));
+            if (!perms?.shift_manage) {
+                const err = new Error('Bạn không có quyền cấu hình ca làm việc hoặc hạn mức phép của nhân sự!');
+                err.statusCode = 403;
+                err.code = 'FORBIDDEN';
+                throw err;
+            }
         }
         if (shift_type !== undefined && shift_type !== null) {
             const cleanShift = String(shift_type).trim().toUpperCase();
@@ -613,17 +651,30 @@ class EmployeeService {
         if ((current_user && current_user.role === 'admin') && keep_logs !== undefined) {
             addField('keep_logs', keep_logs ? 1 : 0);
         }
-        if ((current_user && current_user.role === 'admin') && new_password && String(new_password).trim().length > 0) {
-            const cleanPw = String(new_password).trim();
-            const policyCheck = validatePasswordPolicy(cleanPw, id);
-            if (!policyCheck.valid) {
-                const err = new Error(policyCheck.message);
+        if (new_password !== undefined && new_password !== null && new_password !== '') {
+            if (current_user && !isActorAdmin) {
+                const err = new Error('Chỉ Quản trị viên mới có quyền đặt lại mật khẩu nhân viên!');
+                err.statusCode = 403;
+                err.code = 'FORBIDDEN';
+                throw err;
+            }
+            if (typeof new_password !== 'string') {
+                const err = new Error('Mật khẩu mới phải là chuỗi ký tự hợp lệ!');
                 err.statusCode = 400;
                 throw err;
             }
-            addField('password', hashPassword(cleanPw));
-            addField('must_change_password', 1);
-            shouldBumpTokenVersion = true;
+            const cleanPw = new_password.trim();
+            if (cleanPw.length > 0) {
+                const policyCheck = validatePasswordPolicy(cleanPw, id);
+                if (!policyCheck.valid) {
+                    const err = new Error(policyCheck.message);
+                    err.statusCode = 400;
+                    throw err;
+                }
+                addField('password', hashPassword(cleanPw));
+                addField('must_change_password', 1);
+                shouldBumpTokenVersion = true;
+            }
         }
         if (shouldBumpTokenVersion) {
             setClauses.push('token_version = COALESCE(token_version, 1) + 1');
@@ -825,7 +876,7 @@ class EmployeeService {
         const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim() : '';
         const isActorAdmin = Boolean(current_user && current_user.role === 'admin');
         if (current_user && !isActorAdmin) {
-            if (actorId && actorId === String(ma_nv).trim()) {
+            if (actorId && actorId.toUpperCase() === String(ma_nv).trim().toUpperCase()) {
                 const err = new Error('Bạn không thể tự khóa hoặc mở khóa tài khoản của chính mình!');
                 err.statusCode = 403;
                 err.code = 'FORBIDDEN';
@@ -871,9 +922,14 @@ class EmployeeService {
     }
 
     async updateEmployeeRole(ma_nv, role, current_user = null) {
-        const validRole = ['worker', 'accountant', 'admin'].includes(role) 
-            ? role 
-            : (role === 'employee' ? 'worker' : 'worker');
+        const cleanRole = String(role || '').trim().toLowerCase();
+        if (!['worker', 'accountant', 'admin', 'employee'].includes(cleanRole)) {
+            const err = new Error('Vai trò phân quyền không hợp lệ! Chỉ chấp nhận worker, accountant hoặc admin.');
+            err.statusCode = 400;
+            err.code = 'INVALID_ROLE';
+            throw err;
+        }
+        const validRole = cleanRole === 'employee' ? 'worker' : cleanRole;
 
         const updRes = await query(
             'UPDATE employees SET role = ?, token_version = COALESCE(token_version, 1) + 1 WHERE ma_nv = ?',
@@ -902,7 +958,19 @@ class EmployeeService {
     async updateEmployeeShift(ma_nv, { shift_type = null, annual_leave_quota = null, custom_start_time, custom_end_time } = {}, current_user = null) {
         const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim() : '';
         const isActorAdmin = Boolean(current_user && current_user.role === 'admin');
-        if (current_user && !isActorAdmin && actorId && actorId === String(ma_nv).trim()) {
+        const targetRows = await query('SELECT ma_nv, role FROM employees WHERE ma_nv = ? LIMIT 1', [ma_nv]);
+        if (!targetRows || targetRows.length === 0) {
+            const err = new Error('Không tìm thấy nhân viên!');
+            err.statusCode = 404;
+            throw err;
+        }
+        if (current_user && !isActorAdmin && targetRows[0].role === 'admin') {
+            const err = new Error('Bạn không có quyền chỉnh sửa cấu hình của tài khoản Quản trị viên!');
+            err.statusCode = 403;
+            err.code = 'FORBIDDEN';
+            throw err;
+        }
+        if (current_user && !isActorAdmin && actorId && actorId.toUpperCase() === String(ma_nv).trim().toUpperCase()) {
             const err = new Error('Theo nguyên tắc kiểm soát nội bộ, bạn không thể tự điều chỉnh ca làm việc hoặc phép năm của chính mình!');
             err.statusCode = 403;
             err.code = 'FORBIDDEN_SELF_PRIVILEGE_EDIT';
@@ -975,7 +1043,7 @@ class EmployeeService {
     async deleteEmployee(id, current_user = null) {
         const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim() : '';
         const isActorAdmin = Boolean(current_user && current_user.role === 'admin');
-        if (current_user && actorId && actorId === String(id).trim()) {
+        if (current_user && actorId && actorId.toUpperCase() === String(id).trim().toUpperCase()) {
             const err = new Error('Bạn không thể tự xóa hồ sơ của chính mình!');
             err.statusCode = 403;
             err.code = 'FORBIDDEN';

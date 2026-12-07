@@ -21,7 +21,9 @@ function getCassoCredentials() {
 
 let cachedToken = null;
 let cachedTokenExpiresAt = 0;
+let cachedTokenEpoch = 0;
 let inFlightTokenPromise = null;
+let inFlightTokenEpoch = 0;
 let tokenFetchCount = 0;
 
 function invalidateTokenCache() {
@@ -55,17 +57,35 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_M
     }
 }
 
-async function getOAuthToken({ forceRefresh = false, fetchImpl = global.fetch } = {}) {
+async function getOAuthToken({ forceRefresh = false, failedEpoch = null, fetchImpl = global.fetch } = {}) {
     if (!forceRefresh && cachedToken && Date.now() < cachedTokenExpiresAt) {
-        return { token: cachedToken, fromCache: true };
+        return { token: cachedToken, epoch: cachedTokenEpoch, fromCache: true };
+    }
+    if (
+        forceRefresh &&
+        failedEpoch !== null &&
+        cachedToken &&
+        cachedTokenEpoch > failedEpoch &&
+        Date.now() < cachedTokenExpiresAt
+    ) {
+        return { token: cachedToken, epoch: cachedTokenEpoch, fromCache: true };
+    }
+    if (inFlightTokenPromise) {
+        try {
+            const token = await inFlightTokenPromise;
+            if (!forceRefresh || failedEpoch === null || inFlightTokenEpoch > failedEpoch) {
+                return { token, epoch: cachedTokenEpoch, fromCache: true };
+            }
+        } catch {
+            // Fall through to retry fresh fetch if prior in-flight promise failed
+        }
     }
     if (forceRefresh) {
         invalidateTokenCache();
     }
-    if (!forceRefresh && inFlightTokenPromise) {
-        const token = await inFlightTokenPromise;
-        return { token, fromCache: true };
-    }
+
+    const targetEpoch = cachedTokenEpoch + 1;
+    inFlightTokenEpoch = targetEpoch;
 
     const fetchPromise = (async () => {
         const { app_id, app_secret } = getCassoCredentials();
@@ -94,6 +114,7 @@ async function getOAuthToken({ forceRefresh = false, fetchImpl = global.fetch } 
         }
         cachedToken = String(accessToken);
         cachedTokenExpiresAt = Date.now() + TOKEN_TTL_MS;
+        cachedTokenEpoch = targetEpoch;
         tokenFetchCount += 1;
         return cachedToken;
     })();
@@ -101,7 +122,7 @@ async function getOAuthToken({ forceRefresh = false, fetchImpl = global.fetch } 
     inFlightTokenPromise = fetchPromise;
     try {
         const token = await fetchPromise;
-        return { token, fromCache: false };
+        return { token, epoch: cachedTokenEpoch, fromCache: false };
     } finally {
         if (inFlightTokenPromise === fetchPromise) {
             inFlightTokenPromise = null;
@@ -151,13 +172,13 @@ async function lookupBankAccount({ bin, accountNumber }, options = {}) {
     }
 
     try {
-        let { token } = await getOAuthToken({ forceRefresh: false, fetchImpl });
+        let { token, epoch } = await getOAuthToken({ forceRefresh: false, fetchImpl });
         let res = await callCassoLookup(token, cleanBin, cleanAccount, fetchImpl);
 
-        // Nếu token hết hạn sớm (HTTP 401): xóa cache, lấy token mới 1 lần rồi thử lại
+        // Nếu token hết hạn sớm (HTTP 401): dùng single-flight refresh theo failedEpoch để các request đồng thời không nhân bản OAuth call
         if (res.status === 401) {
-            invalidateTokenCache();
-            ({ token } = await getOAuthToken({ forceRefresh: true, fetchImpl }));
+            const failedEpoch = epoch;
+            ({ token } = await getOAuthToken({ forceRefresh: true, failedEpoch, fetchImpl }));
             res = await callCassoLookup(token, cleanBin, cleanAccount, fetchImpl);
         }
 
@@ -195,6 +216,13 @@ async function lookupBankAccount({ bin, accountNumber }, options = {}) {
             message: 'Không tìm thấy thông tin tài khoản này, vui lòng kiểm tra lại số tài khoản hoặc nhập tên bằng tay.'
         };
     } catch (_err) {
+        if (_err && _err.code === 'CASSO_NOT_CONFIGURED') {
+            return {
+                success: false,
+                code: 'CASSO_NOT_CONFIGURED',
+                message: 'Tính năng tra cứu tự động Casso chưa được cấu hình trên máy chủ, vui lòng nhập họ tên chủ thẻ bằng tay.'
+            };
+        }
         return {
             success: false,
             code: 'NETWORK_ERROR',

@@ -15,6 +15,7 @@
 
 const mysql = require('../sedinco_backend/node_modules/mysql2/promise');
 const path = require('path');
+const { assertDestructiveDbAllowed } = require('./lib/dbSafetyGuard');
 
 require('../sedinco_backend/node_modules/dotenv').config({
     path: process.env.NODE_ENV === 'test'
@@ -26,7 +27,8 @@ const DB_HOST = process.env.DB_HOST || '127.0.0.1';
 const DB_PORT = process.env.DB_PORT || 3306;
 const DB_NAME = process.env.DB_NAME || 'sedinco_hr_test';
 const DB_USER = process.env.DB_USER || 'root';
-const DB_PASS = process.env.DB_PASSWORD || '123456';
+const DB_PASS = process.env.DB_PASSWORD || '';
+const DB_SSL = process.env.DB_SSL === 'true';
 
 const args = process.argv.slice(2);
 function getArg(name) {
@@ -90,13 +92,19 @@ Ví dụ:
         throw new Error(`Bán kính cho phép (${radius}m) không hợp lý. Giá trị hợp lý cho Pilot là từ 50m đến 2000m.`);
     }
 
-    const conn = await mysql.createConnection({
+    assertDestructiveDbAllowed(DB_NAME, DB_HOST);
+
+    const connCfg = {
         host: DB_HOST,
         port: DB_PORT,
         database: DB_NAME,
         user: DB_USER,
         password: DB_PASS
-    });
+    };
+    if (DB_SSL) {
+        connCfg.ssl = { rejectUnauthorized: false };
+    }
+    const conn = await mysql.createConnection(connCfg);
 
     const [rows] = await conn.query('SELECT id, latitude, longitude, radius_meters FROM company_settings LIMIT 1');
     if (rows.length === 0) {

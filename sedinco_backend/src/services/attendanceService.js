@@ -145,9 +145,10 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
         : null;
     const otHours = Number(todayLog.ot_hours) || 0;
     const isAdminFlag = durStatus.startsWith('ADMIN_ADJUSTED') || Boolean(todayLog.proxy_by);
+    const isApprovedUnpaid = ['APPROVED_UNPAID_LEAVE', 'APPROVED_SICK_LEAVE', 'APPROVED_UNPAID_HALF'].includes(durStatus);
 
-    // V65: Ngày hôm nay chưa kết thúc — nếu bản ghi có status '0' / 'KL' tự động mà chưa chấm công và không phải Admin chỉnh tay -> giữ trạng thái trung tính NONE
-    if (['KL', 'KP', '0', 'V', 'ABSENT'].includes(rawStatus) && !isAdminFlag && !todayLog.check_in_time) {
+    // V65: Ngày hôm nay chưa kết thúc — nếu bản ghi có status '0' / 'KL' tự động mà chưa chấm công và không phải Admin chỉnh tay hay đơn nghỉ đã duyệt -> giữ trạng thái trung tính NONE
+    if (['KL', 'KP', '0', 'V', 'ABSENT'].includes(rawStatus) && !isAdminFlag && !isApprovedUnpaid && !todayLog.check_in_time) {
         return {
             date: todayStr,
             effective_code: 'NONE',
@@ -225,12 +226,18 @@ function computeTodayEffectiveStatus({ todayStr, todayLog = null, holidays = [] 
         work_credit = credit !== null ? credit : 1;
         note = work_credit === 0.5 ? 'Nghỉ phép có lương (0,5 công)' : 'Nghỉ phép có lương (1 công)';
     } else if (['KL', 'KP', '0', 'V', 'ABSENT'].includes(rawStatus)) {
-        if (isAdminFlag || ['KL', 'KP', 'V', 'ABSENT'].includes(rawStatus)) {
+        if (durStatus === 'APPROVED_UNPAID_HALF' && Number(credit || 0) === 0) {
+            effective_code = 'KP_HALF';
+            label = 'Nghỉ không lương nửa ca';
+            is_admin_adjusted = false;
+            work_credit = 0;
+            note = 'Nghỉ không lương nửa ca — có thể chấm công ca còn lại';
+        } else if (isAdminFlag || isApprovedUnpaid || ['KL', 'KP', 'V', 'ABSENT'].includes(rawStatus)) {
             effective_code = 'KL';
             label = 'Nghỉ không lương';
-            is_admin_adjusted = true;
+            is_admin_adjusted = isAdminFlag || isApprovedUnpaid || !todayLog.check_in_time;
             work_credit = 0;
-            note = 'Nghỉ không lương (0 công)';
+            note = isApprovedUnpaid ? 'Nghỉ không lương đã duyệt (0 công)' : 'Nghỉ không lương (0 công)';
         } else {
             effective_code = todayLog.check_out_time ? 'COMPLETED' : 'NONE';
             label = todayLog.check_out_time ? 'Chưa đủ công' : 'Chưa chấm công hôm nay';
@@ -1789,29 +1796,45 @@ class AttendanceService {
         return false;
     }
 
-    async getPeriodLockStatus(month, year) {
+    async getPeriodLockStatus(month, year, currentUser = null) {
         if (!month || !year) return { is_locked: false, low_trust_count: 0, low_trust_logs: [] };
         const res = await query(
             'SELECT month, year, is_locked, locked_by, locked_at, reason FROM period_locks WHERE month = ? AND year = ? LIMIT 1',
             [month, year]
         );
 
-        const lowTrustRows = await query(
-            `SELECT employee_id, record_date, location_source, is_low_trust, suspicious_reason
-             FROM attendance_logs 
-             WHERE MONTH(record_date) = ? AND YEAR(record_date) = ? AND is_low_trust > 0`,
-            [month, year]
-        );
+        let canViewLowTrust = false;
+        if (!currentUser) {
+            canViewLowTrust = false;
+        } else {
+            const role = String(currentUser.role || '').toLowerCase();
+            if (role === 'admin') {
+                canViewLowTrust = true;
+            } else if (role === 'accountant') {
+                const perms = await getAccountantPermissions().catch(() => ({}));
+                canViewLowTrust = Boolean(perms?.attendance_view_all || perms?.attendance_lock);
+            }
+        }
 
-        const low_trust_logs = (lowTrustRows || []).map(r => ({
-            employee_id: r.employee_id,
-            record_date: r.record_date,
-            location_source: r.location_source,
-            is_low_trust: Number(r.is_low_trust),
-            reason: Number(r.is_low_trust) === 2 
-                ? 'Hạ cấp phương thức (từng có token Zalo nhưng gửi tọa độ raw)' 
-                : (r.suspicious_reason || 'Tọa độ GPS thô không có chữ ký xác thực vị trí')
-        }));
+        let low_trust_logs = [];
+        if (canViewLowTrust) {
+            const lowTrustRows = await query(
+                `SELECT employee_id, record_date, location_source, is_low_trust, suspicious_reason
+                 FROM attendance_logs
+                 WHERE MONTH(record_date) = ? AND YEAR(record_date) = ? AND is_low_trust > 0`,
+                [month, year]
+            );
+
+            low_trust_logs = (lowTrustRows || []).map(r => ({
+                employee_id: r.employee_id,
+                record_date: r.record_date,
+                location_source: r.location_source,
+                is_low_trust: Number(r.is_low_trust),
+                reason: Number(r.is_low_trust) === 2
+                    ? 'Hạ cấp phương thức (từng có token Zalo nhưng gửi tọa độ raw)'
+                    : (r.suspicious_reason || 'Tọa độ GPS thô không có chữ ký xác thực vị trí')
+            }));
+        }
 
         const base = {
             month: Number(month),
@@ -1827,9 +1850,9 @@ class AttendanceService {
                 month: Number(res[0].month),
                 year: Number(res[0].year),
                 is_locked: Boolean(res[0].is_locked),
-                locked_by: res[0].locked_by,
+                locked_by: canViewLowTrust ? res[0].locked_by : null,
                 locked_at: res[0].locked_at,
-                reason: res[0].reason
+                reason: canViewLowTrust ? res[0].reason : null
             };
         }
         return base;
@@ -1943,7 +1966,9 @@ class AttendanceService {
         // 1. Phân tách nhiệm vụ (SoD P0): Không vai trò nào (worker, accountant, admin) được tự sửa công của chính mình!
         if (current_user) {
             const userRole = current_user.role;
-            const isSelf = current_user.ma_nv === ma_nv;
+            const actorUpper = String(current_user.ma_nv || current_user.username || '').trim().toUpperCase();
+            const targetUpper = String(ma_nv || '').trim().toUpperCase();
+            const isSelf = Boolean(actorUpper && targetUpper && actorUpper === targetUpper);
 
             if (userRole === 'worker' && isDelete) {
                 const error = new Error('Bảo mật: Công nhân không thể tự ý xóa bản ghi chấm công của chính mình hoặc người khác!');
@@ -2396,7 +2421,7 @@ class AttendanceService {
                          ON DUPLICATE KEY UPDATE created_at = NOW(), actor_id = VALUES(actor_id)`,
                         [locTokenHash, ma_nv]
                     ).catch(() => {});
-                } else if (numLat === null || numLng === null) {
+                } else {
                     tokenVerificationError = {
                         code: locRes?.errorCode || 'INVALID_ZALO_LOCATION_TOKEN',
                         message:
@@ -2465,7 +2490,7 @@ class AttendanceService {
         } else if (alreadyCheckedOut) {
             blockReason = 'Bạn đã hoàn tất cả vào ca và tan ca hôm nay.';
             errorCode = 'ALREADY_CHECKED_OUT';
-        } else if (!isFieldWork && !matchedWifi && tokenVerificationError && (numLat === null || numLng === null)) {
+        } else if (tokenVerificationError) {
             blockReason = tokenVerificationError.message;
             errorCode = tokenVerificationError.code;
         } else if (!isFieldWork && !matchedBranch && !matchedWifi && numLat !== null && numLng !== null) {
@@ -2658,7 +2683,7 @@ class AttendanceService {
                 numLng = Number(proof.lng);
             }
             location_source = proof.source || 'token';
-            is_low_trust = 0;
+            is_low_trust = ['token', 'token_and_qr', 'qr_verified', 'wifi'].includes(location_source) ? 0 : 1;
         } else if (zalo_location_token) {
             const { verifyZaloLocationToken, isLocationTokenReplayed } = require('../utils/zaloAdapter');
             const cleanLocToken = String(zalo_location_token).trim();
@@ -2696,16 +2721,14 @@ class AttendanceService {
                      ON DUPLICATE KEY UPDATE created_at = NOW(), actor_id = VALUES(actor_id)`,
                     [locTokenHash, ma_nv]
                 ).catch(() => {});
-            } else if (numLat === null || numLng === null) {
-                if (!matchedWifiIp && !isFieldWorkReq) {
-                    const err = new Error(
-                        locResult?.message ||
-                            'Token định vị Zalo không hợp lệ, đã hết hạn hoặc bị chỉnh sửa. Vui lòng bấm Thử lại để lấy vị trí mới!'
-                    );
-                    err.statusCode = locResult?.errorCode === 'ZALO_GRAPH_TIMEOUT' ? 504 : 400;
-                    err.code = locResult?.errorCode || 'INVALID_ZALO_LOCATION_TOKEN';
-                    throw err;
-                }
+            } else {
+                const err = new Error(
+                    locResult?.message ||
+                        'Token định vị Zalo không hợp lệ, đã hết hạn hoặc bị chỉnh sửa. Vui lòng bấm Thử lại để lấy vị trí mới!'
+                );
+                err.statusCode = locResult?.errorCode === 'ZALO_GRAPH_TIMEOUT' ? 504 : 400;
+                err.code = locResult?.errorCode || 'INVALID_ZALO_LOCATION_TOKEN';
+                throw err;
             }
         }
 
@@ -4193,6 +4216,13 @@ class AttendanceService {
             this._dailySchedulerTimer.unref();
         }
         return this._dailySchedulerTimer;
+    }
+
+    stopDailyAttendanceSettlementScheduler() {
+        if (this._dailySchedulerTimer) {
+            clearInterval(this._dailySchedulerTimer);
+            this._dailySchedulerTimer = null;
+        }
     }
 }
 

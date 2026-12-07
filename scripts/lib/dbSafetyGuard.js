@@ -112,13 +112,14 @@ function assertDestructiveDbAllowed(targetDbName, targetHost = 'localhost') {
         );
     }
 
-    // Khi ở chế độ staging trên Cloud: kiểm tra đuôi host hợp lệ (mặc định .aivencloud.com)
+    // Khi ở chế độ staging trên Cloud: kiểm tra đuôi host hợp lệ (mặc định .aivencloud.com hoặc .tidbcloud.com)
     if (process.env.NODE_ENV === 'staging' && !isLocalHost) {
-        const allowedSuffix = process.env.STAGING_HOST_SUFFIX || '.aivencloud.com';
-        if (!targetHost.endsWith(allowedSuffix)) {
+        const rawSuffixes = process.env.STAGING_HOST_SUFFIX || '.aivencloud.com,.tidbcloud.com';
+        const allowedSuffixes = rawSuffixes.split(',').map((s) => s.trim()).filter(Boolean);
+        if (!allowedSuffixes.some((suffix) => targetHost.endsWith(suffix))) {
             throw new Error(
                 `[CHỐT CHẶN AN TOÀN G9] Thao tác bị TỪ CHỐI! ` +
-                `Máy chủ Staging "${formatHost(targetHost)}" không kết thúc bằng "${allowedSuffix}".`
+                `Máy chủ Staging "${formatHost(targetHost)}" không kết thúc bằng [${allowedSuffixes.join(', ')}].`
             );
         }
     }

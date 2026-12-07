@@ -75,7 +75,7 @@ export function useModalStack(isOpen = true, baseZIndex = 60) {
   const [modalId] = useState(() => Symbol("modal"));
   const [, setStackTick] = useState(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return undefined;
     stackListeners.add(setStackTick);
     return () => {

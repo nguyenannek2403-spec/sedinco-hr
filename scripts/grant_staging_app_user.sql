@@ -23,7 +23,7 @@ CREATE USER IF NOT EXISTS '${APP_USER}'@'${APP_HOST}' IDENTIFIED BY '${APP_PASSW
 -- 2. Thu hồi toàn bộ quyền trước khi cấp (Clean slate)
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${APP_USER}'@'${APP_HOST}';
 
--- 3. Cấp quyền DML (SELECT, INSERT, UPDATE, DELETE) trên 18 bảng nghiệp vụ thông thường
+-- 3. Cấp quyền DML (SELECT, INSERT, UPDATE, DELETE) trên 20 bảng nghiệp vụ thông thường
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`accountant_permissions` TO '${APP_USER}'@'${APP_HOST}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`admins`                 TO '${APP_USER}'@'${APP_HOST}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`attendance`             TO '${APP_USER}'@'${APP_HOST}';
@@ -41,6 +41,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`payroll_periods`        TO
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`period_locks`           TO '${APP_USER}'@'${APP_HOST}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`public_holidays`        TO '${APP_USER}'@'${APP_HOST}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`requests`               TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`user_device_logs`       TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`user_device_sessions`   TO '${APP_USER}'@'${APP_HOST}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`user_notifications`     TO '${APP_USER}'@'${APP_HOST}';
 
 -- 4. BẢO VỆ ĐẶC BIỆT BẢNG AUDIT_LOGS (BẢNG THỨ 19):

@@ -99,7 +99,7 @@ class AttendanceController {
     async getPeriodStatus(req, res, next) {
         try {
             const { month, year } = req.query;
-            const data = await attendanceService.getPeriodLockStatus(month, year);
+            const data = await attendanceService.getPeriodLockStatus(month, year, req.user || null);
             return res.json({ success: true, data });
         } catch (err) {
             next(err);

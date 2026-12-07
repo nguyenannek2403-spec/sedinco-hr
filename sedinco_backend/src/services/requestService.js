@@ -703,11 +703,6 @@ async function getMonthlyPaidLeaveUsage(queryFn, ma_nv, month, year, { lockRows 
 
     const approvedByDate = new Map();
     const pendingByDate = new Map();
-    for (const row of logRows || []) {
-        if (!row.d) continue;
-        const unit = Number(row.work_credit) === 0.5 ? 0.5 : 1;
-        mergeSlotEntry(approvedByDate, row.d, { unit, morning: true, afternoon: unit >= 1 });
-    }
     for (const r of reqRows || []) {
         if (excludeReqId && Number(r.id) === Number(excludeReqId)) continue;
         if (!isPaidLeaveRequestType(r.request_type)) continue;
@@ -719,6 +714,14 @@ async function getMonthlyPaidLeaveUsage(queryFn, ma_nv, month, year, { lockRows 
             } else if (st === 'pending') {
                 mergeSlotEntry(pendingByDate, item.iso, item);
             }
+        }
+    }
+    for (const row of logRows || []) {
+        if (!row.d) continue;
+        // Chỉ fallback log bảng công nếu ngày đó chưa có đơn phép đã duyệt chi tiết ca sáng/chiều
+        if (!approvedByDate.has(row.d)) {
+            const unit = Number(row.work_credit) === 0.5 ? 0.5 : 1;
+            mergeSlotEntry(approvedByDate, row.d, { unit, morning: true, afternoon: unit >= 1 });
         }
     }
 
@@ -758,16 +761,6 @@ async function buildPaidLeaveUsageMap(empIds = []) {
         return usageByKey.get(k);
     };
 
-    for (const row of paidLogs || []) {
-        if (!row.d) continue;
-        const unit = Number(row.work_credit) === 0.5 ? 0.5 : 1;
-        mergeSlotEntry(getEntry(row.employee_id, row.m, row.y).approvedByDate, row.d, {
-            unit,
-            morning: true,
-            afternoon: unit >= 1
-        });
-    }
-
     for (const row of paidReqs || []) {
         if (!isPaidLeaveRequestType(row.request_type)) continue;
         const startIso = extractIsoDateStr(row.start_datetime_str || row.request_date_iso);
@@ -791,6 +784,19 @@ async function buildPaidLeaveUsageMap(empIds = []) {
                     mergeSlotEntry(entry.pendingByDate, item.iso, item);
                 }
             }
+        }
+    }
+
+    for (const row of paidLogs || []) {
+        if (!row.d) continue;
+        const entry = getEntry(row.employee_id, row.m, row.y);
+        if (!entry.approvedByDate.has(row.d)) {
+            const unit = Number(row.work_credit) === 0.5 ? 0.5 : 1;
+            mergeSlotEntry(entry.approvedByDate, row.d, {
+                unit,
+                morning: true,
+                afternoon: unit >= 1
+            });
         }
     }
 
@@ -1700,10 +1706,15 @@ class RequestService {
 
             const row = results[0];
 
-            // 1. Ngăn chặn tự phê duyệt hoặc tự từ chối đơn của chính mình (Separation of Duties)
+            // 1. Ngăn chặn tự phê duyệt hoặc tự từ chối đơn của chính mình (Separation of Duties - case-insensitive)
+            const targetEmpUpper = String(row.employee_id || '').trim().toUpperCase();
+            const currentMaUpper = current_user?.ma_nv ? String(current_user.ma_nv).trim().toUpperCase() : '';
+            const actorUpper = actorId ? String(actorId).trim().toUpperCase() : '';
             const isSelfAction = Boolean(
-                (current_user?.ma_nv && current_user.ma_nv === row.employee_id) ||
-                (actorId && actorId === row.employee_id)
+                targetEmpUpper && (
+                    (currentMaUpper && currentMaUpper === targetEmpUpper) ||
+                    (actorUpper && actorUpper === targetEmpUpper)
+                )
             );
             if (isSelfAction) {
                 const error = new Error(
@@ -2084,6 +2095,10 @@ class RequestService {
                                             WHEN check_in_time IS NOT NULL AND check_out_time IS NOT NULL AND COALESCE(work_credit, 0) > 0 THEN work_credit
                                             ELSE 0
                                         END,
+                                        duration_status = CASE
+                                            WHEN check_in_time IS NOT NULL AND check_out_time IS NOT NULL AND COALESCE(work_credit, 0) > 0 THEN duration_status
+                                            ELSE 'APPROVED_UNPAID_HALF'
+                                        END,
                                         linked_request_ids = VALUES(linked_request_ids)`,
                                     [row.employee_id, dateIso, mergedLinks]
                                 );
@@ -2134,26 +2149,7 @@ class RequestService {
                     }
                 }
             } else if (normalizedStatus === 'rejected') {
-                if (reqCategory === 'LEAVE') {
-                    const typeLower = String(row.request_type || '').toLowerCase();
-                    const isHalfDay = (row.estimated_units !== null && Number(row.estimated_units) > 0 && Number(row.estimated_units) < 1) ||
-                        ['MORNING', 'AFTERNOON'].includes(String(row.shift_scope || '').toUpperCase()) ||
-                        typeLower.includes('nửa ngày') ||
-                        typeLower.includes('0.5') ||
-                        typeLower.includes('buổi');
-                    const absentStatus = isHalfDay ? '0.5' : 'V';
-                    for (const dateIso of impactedDates) {
-                        await txQuery(
-                            `INSERT INTO attendance_logs (employee_id, record_date, status)
-                             VALUES (?, ?, ?)
-                             ON DUPLICATE KEY UPDATE status = CASE
-                                WHEN check_in_time IS NOT NULL OR status IN ('1', '1/OT', 'OT', 'P', 'L') THEN status
-                                ELSE VALUES(status)
-                             END`,
-                            [row.employee_id, dateIso, absentStatus]
-                        );
-                    }
-                }
+                // Từ chối đơn nghỉ không tự ghi công phạt/vắng ('0.5' hoặc 'V') vào attendance_logs để giữ nguyên trạng thái thực tế và không khóa chấm công.
             }
 
             return {
@@ -2375,10 +2371,15 @@ class RequestService {
 
             const row = rows[0];
 
-            // Ngăn chặn tự phê duyệt hoặc tự từ chối đơn OT của chính mình (Separation of Duties)
+            // Ngăn chặn tự phê duyệt hoặc tự từ chối đơn OT của chính mình (Separation of Duties - case-insensitive)
+            const targetEmpUpper = String(row.employee_id || '').trim().toUpperCase();
+            const currentMaUpper = current_user?.ma_nv ? String(current_user.ma_nv).trim().toUpperCase() : '';
+            const actorUpper = actorId ? String(actorId).trim().toUpperCase() : '';
             const isSelfAction = Boolean(
-                (current_user?.ma_nv && current_user.ma_nv === row.employee_id) ||
-                (actorId && actorId === row.employee_id)
+                targetEmpUpper && (
+                    (currentMaUpper && currentMaUpper === targetEmpUpper) ||
+                    (actorUpper && actorUpper === targetEmpUpper)
+                )
             );
             if (isSelfAction) {
                 const error = new Error(
@@ -2471,6 +2472,9 @@ class RequestService {
                 ? `Đã duyệt nhanh ${approvedCount} đơn hợp lệ${skipped.length > 0 ? ` (bỏ qua ${skipped.length} đơn trùng, đã xử lý hoặc khóa sổ)` : ''}!`
                 : 'Không có đơn nào đủ điều kiện duyệt tự động!'
         };
+    }
+    async getPaidLeaveUsageMap(empIds = []) {
+        return buildPaidLeaveUsageMap(empIds);
     }
 }
 

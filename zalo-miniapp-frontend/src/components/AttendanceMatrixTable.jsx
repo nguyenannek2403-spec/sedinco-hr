@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Calendar,
   Search,
@@ -285,23 +285,31 @@ export default function AttendanceMatrixTable({
   const stdWorkdays = getMonthlyStandardWorkdays(month, year);
 
   const rawSourceList = Array.isArray(attendanceData) ? attendanceData : internalData;
-  const sourceList = (rawSourceList || []).map((emp) => {
-    const ov = optimisticOverrides[emp.ma_nv];
-    if (!ov) return emp;
-    return {
-      ...emp,
-      days: ov.days || emp.days,
-      dayDetails: ov.dayDetails || emp.dayDetails
-    };
-  });
+  const sourceList = useMemo(
+    () =>
+      (rawSourceList || []).map((emp) => {
+        const ov = optimisticOverrides[emp.ma_nv];
+        if (!ov) return emp;
+        return {
+          ...emp,
+          days: ov.days || emp.days,
+          dayDetails: ov.dayDetails || emp.dayDetails
+        };
+      }),
+    [rawSourceList, optimisticOverrides]
+  );
 
   const { departmentNames, defaultDepartmentName } = useDepartments();
 
-  const availableDepartments = Array.from(
-    new Set([
-      ...departmentNames,
-      ...(sourceList || []).map((item) => item.department).filter(Boolean)
-    ])
+  const availableDepartments = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...departmentNames,
+          ...(sourceList || []).map((item) => item.department).filter(Boolean)
+        ])
+      ),
+    [departmentNames, sourceList]
   );
 
   useEffect(() => {
@@ -315,18 +323,20 @@ export default function AttendanceMatrixTable({
   }, [selectedDepartment, availableDepartments]);
 
   // Lọc nhân sự theo từ khóa tìm kiếm + khối/bộ phận
-  const filteredData = (sourceList || []).filter((item) => {
-    if (item.role === "admin") return false;
+  const filteredData = useMemo(() => {
     const q = (debouncedSearch || "").toLowerCase();
-    const matchText =
-      !q ||
-      item.ho_ten?.toLowerCase().includes(q) ||
-      item.ma_nv?.toLowerCase().includes(q) ||
-      item.department?.toLowerCase().includes(q);
-    const empDept = item.department || defaultDepartmentName;
-    const matchDept = selectedDepartment === "ALL" || empDept === selectedDepartment;
-    return matchText && matchDept;
-  });
+    return (sourceList || []).filter((item) => {
+      if (item.role === "admin") return false;
+      const matchText =
+        !q ||
+        item.ho_ten?.toLowerCase().includes(q) ||
+        item.ma_nv?.toLowerCase().includes(q) ||
+        item.department?.toLowerCase().includes(q);
+      const empDept = item.department || defaultDepartmentName;
+      const matchDept = selectedDepartment === "ALL" || empDept === selectedDepartment;
+      return matchText && matchDept;
+    });
+  }, [sourceList, debouncedSearch, defaultDepartmentName, selectedDepartment]);
 
   const handleOpenEmployeeAttendance = useCallback((emp) => {
     if (!emp?.ma_nv) return;

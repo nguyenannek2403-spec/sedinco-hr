@@ -171,7 +171,11 @@ function idempotencyMiddleware(options = {}) {
             res.json = (body) => {
                 const status = res.statusCode || 200;
                 // Đảm bảo lưu vào DB xong mới trả về hoặc chạy song song an toàn
-                persistResult(status, body).finally(() => origJson(body));
+                persistResult(status, body).catch(() => {}).finally(() => {
+                    if (!res.headersSent) {
+                        origJson(body);
+                    }
+                });
                 return res;
             };
 

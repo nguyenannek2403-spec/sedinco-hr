@@ -253,6 +253,8 @@ export default function EmployeeManagementTab({
       return [];
     });
   }, []);
+
+  useEffect(() => () => clearStagedDetailMedia(), [clearStagedDetailMedia]);
   const [savingDetail, setSavingDetail] = useState(false);
   const [resolvingDevice, setResolvingDevice] = useState(false);
   const [detailDeviceState, setDetailDeviceState] = useState({ loading: false, data: null });
@@ -665,6 +667,7 @@ export default function EmployeeManagementTab({
           custom_end_time: detailForm.custom_end_time || null
         });
         if (shiftRes?.success) {
+          clearStagedDetailMedia();
           if (showToast) showToast(shiftRes.message || `Đã cập nhật ca làm việc cho ${detailEmp.ho_ten}!`, "success");
           setDetailEmp(null);
           setDetailForm(null);
@@ -806,6 +809,7 @@ export default function EmployeeManagementTab({
         try {
           const res = await safeDelete(`/employees/${emp.ma_nv}`);
           if (res?.success) {
+            clearStagedDetailMedia();
             if (showToast) showToast(res.message || `Đã xóa nhân viên ${emp.ma_nv}!`, "success");
             setDetailEmp(null);
             setDetailForm(null);
@@ -1289,6 +1293,7 @@ export default function EmployeeManagementTab({
         open={Boolean(detailEmp && detailForm)}
         onClose={() => {
           if (!savingDetail && !resolvingDevice) {
+            clearStagedDetailMedia();
             setDetailEmp(null);
             setDetailForm(null);
           }

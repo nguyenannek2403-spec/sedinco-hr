@@ -190,13 +190,15 @@ async function e2e(id, name, fn) {
                 token: adminToken,
                 body: { ma_nv: 'TEST_E2E_01', date: '2096-04-02', status: '1' }
             });
-            assert(editLocked.status >= 400, 'Locked period must block attendance update');
+            assert.strictEqual(editLocked.status, 400, `Locked period must block attendance update with 400, got ${editLocked.status}`);
+            assert.strictEqual(editLocked.body?.code, 'PERIOD_LOCKED');
 
             const reqLocked = await harness.request('POST', '/requests', {
                 token: wTok,
                 body: { request_type: 'kp', request_date: '2096-04-03', reason: '[TEST] During lock' }
             });
-            assert(reqLocked.status >= 400, 'Locked period must block new requests');
+            assert.strictEqual(reqLocked.status, 400, `Locked period must block new requests with 400, got ${reqLocked.status}`);
+            assert.strictEqual(reqLocked.body?.code, 'PERIOD_LOCKED');
 
             const ktUnlockDenied = await harness.request('POST', '/attendance/unlock-period', {
                 token: ktToken,

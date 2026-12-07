@@ -54,6 +54,23 @@ export default function DesktopHeader({
     fetchNotifications({ filterOverride: filter, offset: 0, append: false });
   }, [refreshSignal, effectiveTab]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handleSync = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        fetchNotifications({ filterOverride: filter, offset: 0, append: false });
+      }
+    };
+    window.addEventListener("sedinco:requests-updated", handleSync);
+    window.addEventListener("focus", handleSync);
+    document.addEventListener("visibilitychange", handleSync);
+    return () => {
+      window.removeEventListener("sedinco:requests-updated", handleSync);
+      window.removeEventListener("focus", handleSync);
+      document.removeEventListener("visibilitychange", handleSync);
+    };
+  }, [fetchNotifications, filter]);
+
   const handleTogglePanel = () => {
     const next = !showAlertPanel;
     setShowAlertPanel(next);

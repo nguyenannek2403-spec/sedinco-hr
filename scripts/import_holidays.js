@@ -138,13 +138,17 @@ async function importHolidays() {
         assertDestructiveDbAllowed(DB_NAME, DB_HOST);
     }
 
-    const conn = await mysql.createConnection({
+    const connCfg = {
         host: DB_HOST,
         port: DB_PORT,
         user: DB_USER,
         password: DB_PASSWORD,
         database: DB_NAME
-    });
+    };
+    if (DB_SSL) {
+        connCfg.ssl = { rejectUnauthorized: false };
+    }
+    const conn = await mysql.createConnection(connCfg);
 
     try {
         // 3. Đối soát trùng lặp với CSDL hiện có

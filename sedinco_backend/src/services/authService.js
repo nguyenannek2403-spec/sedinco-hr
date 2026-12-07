@@ -336,19 +336,20 @@ class AuthService {
 
     async employeeLogin(identifierInput, password, ip_address = '', { device_id = null, device_name = null, device_info = null, user_agent = '' } = {}) {
         const cleanId = String(identifierInput || '').trim();
-        if (!cleanId || !password) {
+        if (!cleanId || typeof password !== 'string' || !password) {
             return { success: false, statusCode: 400, message: GENERIC_LOGIN_ERROR };
         }
 
+        const lowerId = cleanId.toLowerCase();
         const normalizedIp = normalizeClientIp(ip_address);
-        const compositeKey = `composite:${cleanId}:${normalizedIp}`;
-        const rateLimitBlocked = await this._checkLoginRateLimits(cleanId, normalizedIp, 'unknown');
+        const compositeKey = `composite:${lowerId}:${normalizedIp}`;
+        const rateLimitBlocked = await this._checkLoginRateLimits(lowerId, normalizedIp, 'unknown');
         if (rateLimitBlocked) {
             return rateLimitBlocked;
         }
 
         const results = await query(
-            'SELECT * FROM employees WHERE ma_nv = ? OR LOWER(login_username) = LOWER(?) OR phone = ? OR dien_thoai = ? LIMIT 1',
+            'SELECT * FROM employees WHERE LOWER(ma_nv) = LOWER(?) OR LOWER(login_username) = LOWER(?) OR phone = ? OR dien_thoai = ? LIMIT 1',
             [cleanId, cleanId, cleanId, cleanId]
         );
         if (!results || results.length === 0) {
@@ -359,7 +360,7 @@ class AuthService {
             );
             if (adminRows && adminRows.length > 0) {
                 return await this.adminLogin(adminRows[0].username, password, ip_address, {
-                    skipPreCheck: adminRows[0].username === cleanId,
+                    skipPreCheck: adminRows[0].username.toLowerCase() === lowerId,
                     device_id,
                     device_name,
                     device_info,
@@ -367,7 +368,7 @@ class AuthService {
                 });
             }
 
-            await this._recordLoginFailure(cleanId, normalizedIp);
+            await this._recordLoginFailure(lowerId, normalizedIp);
 
             await logAuditEvent({
                 actor_id: cleanId,
@@ -383,11 +384,18 @@ class AuthService {
 
         const emp = results[0];
         const ma_nv = emp.ma_nv;
+        const canonicalLower = String(ma_nv).trim().toLowerCase();
+        if (canonicalLower !== lowerId) {
+            const canonicalRateBlocked = await this._checkLoginRateLimits(canonicalLower, normalizedIp, resolveUserRole(emp), { skipDelay: true });
+            if (canonicalRateBlocked) {
+                return canonicalRateBlocked;
+            }
+        }
 
         // So sánh mật khẩu trước khi kiểm tra trạng thái khóa (chống Account Enumeration qua mã 403)
         const storedPass = emp.password;
         if (!storedPass || !isBcryptHash(storedPass)) {
-            await this._recordLoginFailure(cleanId, normalizedIp);
+            await this._recordLoginFailure(canonicalLower, normalizedIp);
 
             await logAuditEvent({
                 actor_id: ma_nv,
@@ -404,7 +412,7 @@ class AuthService {
         const isMatch = await comparePasswordAsync(password, storedPass);
 
         if (!isMatch) {
-            await this._recordLoginFailure(cleanId, normalizedIp);
+            await this._recordLoginFailure(canonicalLower, normalizedIp);
 
             await logAuditEvent({
                 actor_id: ma_nv,
@@ -430,8 +438,8 @@ class AuthService {
 
         // ✅ Đăng nhập thành công → Reset rate limiter cho composite key & ghi nhận IP tin cậy
         await resetCompositeAttemptsDb(compositeKey);
-        if (ma_nv !== cleanId) {
-            await resetCompositeAttemptsDb(`composite:${ma_nv}:${normalizedIp}`).catch(() => {});
+        if (canonicalLower !== lowerId) {
+            await resetCompositeAttemptsDb(`composite:${canonicalLower}:${normalizedIp}`).catch(() => {});
         }
         await recordKnownLegitIp(ma_nv, normalizedIp);
         const role = resolveUserRole(emp);
@@ -516,15 +524,16 @@ class AuthService {
 
     async adminLogin(username, password, ip_address = '', { skipPreCheck = false, device_id = null, device_name = null, device_info = null, user_agent = '' } = {}) {
         const cleanAdminId = String(username || '').trim();
-        if (!cleanAdminId || !password) {
-            return { success: false, message: GENERIC_LOGIN_ERROR };
+        if (!cleanAdminId || typeof password !== 'string' || !password) {
+            return { success: false, statusCode: 400, message: GENERIC_LOGIN_ERROR };
         }
 
+        const lowerAdminId = cleanAdminId.toLowerCase();
         // Rate limit theo (admin username, IP), IP rộng & phân tán nhiều IP — dùng chung helper với employeeLogin
         const normalizedIp = normalizeClientIp(ip_address);
-        const adminAcctKey = `composite:${cleanAdminId}:${normalizedIp}`;
+        const adminAcctKey = `composite:${lowerAdminId}:${normalizedIp}`;
         if (!skipPreCheck) {
-            const rateLimitBlocked = await this._checkLoginRateLimits(cleanAdminId, normalizedIp, 'admin');
+            const rateLimitBlocked = await this._checkLoginRateLimits(lowerAdminId, normalizedIp, 'admin');
             if (rateLimitBlocked) {
                 return rateLimitBlocked;
             }
@@ -535,7 +544,7 @@ class AuthService {
             [cleanAdminId, cleanAdminId, cleanAdminId]
         );
         if (!results || results.length === 0) {
-            await this._recordLoginFailure(cleanAdminId, normalizedIp);
+            await this._recordLoginFailure(lowerAdminId, normalizedIp);
 
             await logAuditEvent({
                 actor_id: cleanAdminId,
@@ -550,9 +559,17 @@ class AuthService {
         }
 
         const admin = results[0];
+        const canonicalAdminLower = String(admin.username).trim().toLowerCase();
+        if (canonicalAdminLower !== lowerAdminId) {
+            const canonicalRateBlocked = await this._checkLoginRateLimits(canonicalAdminLower, normalizedIp, 'admin', { skipDelay: true });
+            if (canonicalRateBlocked) {
+                return canonicalRateBlocked;
+            }
+        }
+
         const storedPass = admin.password;
         if (!storedPass || !isBcryptHash(storedPass)) {
-            await this._recordLoginFailure(cleanAdminId, normalizedIp);
+            await this._recordLoginFailure(canonicalAdminLower, normalizedIp);
 
             await logAuditEvent({
                 actor_id: admin.username,
@@ -569,7 +586,7 @@ class AuthService {
         const isMatch = await comparePasswordAsync(password, storedPass);
 
         if (!isMatch) {
-            await this._recordLoginFailure(cleanAdminId, normalizedIp);
+            await this._recordLoginFailure(canonicalAdminLower, normalizedIp);
 
             await logAuditEvent({
                 actor_id: admin.username,
@@ -585,8 +602,8 @@ class AuthService {
 
         // ✅ Đăng nhập thành công → Reset rate limiter cho composite key & ghi nhận IP tin cậy
         await resetCompositeAttemptsDb(adminAcctKey);
-        if (admin.username !== cleanAdminId) {
-            await resetCompositeAttemptsDb(`composite:${admin.username}:${normalizedIp}`).catch(() => {});
+        if (canonicalAdminLower !== lowerAdminId) {
+            await resetCompositeAttemptsDb(`composite:${canonicalAdminLower}:${normalizedIp}`).catch(() => {});
         }
         await recordKnownLegitIp(admin.username, normalizedIp);
 
@@ -704,19 +721,21 @@ class AuthService {
         if (!ma_nv) {
             return { success: false, statusCode: 400, message: 'Thiếu mã nhân viên cần đổi mật khẩu!' };
         }
-        const currentActorId = current_user ? (current_user.ma_nv || current_user.username) : null;
+        const currentActorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim() : '';
+        const targetIdClean = String(ma_nv || '').trim();
+        const isSelfAction = Boolean(current_user && currentActorId && currentActorId.toUpperCase() === targetIdClean.toUpperCase());
         // Kiểm tra quyền: Chỉ chính chủ tài khoản hoặc admin mới được đổi mật khẩu
-        if (current_user && current_user.role !== 'admin' && currentActorId !== ma_nv) {
+        if (current_user && current_user.role !== 'admin' && !isSelfAction) {
             return { success: false, statusCode: 403, message: 'Bạn không có quyền thay đổi mật khẩu của nhân viên khác!' };
         }
 
-        const results = await query(`SELECT ${SAFE_EMPLOYEE_FIELDS}, password FROM employees WHERE ma_nv = ?`, [ma_nv]);
+        const results = await query(`SELECT ${SAFE_EMPLOYEE_FIELDS}, password FROM employees WHERE ma_nv = ?`, [targetIdClean]);
         let isPureAdmin = false;
         let accountRow = null;
         if (results && results.length > 0) {
             accountRow = results[0];
         } else if (!current_user || current_user.role === 'admin') {
-            const admResults = await query('SELECT id, username, ho_ten, password, phone, login_username, theme_preference, must_change_password, token_version FROM admins WHERE username = ?', [ma_nv]);
+            const admResults = await query('SELECT id, username, ho_ten, password, phone, login_username, theme_preference, must_change_password, token_version FROM admins WHERE username = ?', [targetIdClean]);
             if (admResults && admResults.length > 0) {
                 accountRow = admResults[0];
                 isPureAdmin = true;
@@ -725,14 +744,16 @@ class AuthService {
         if (!accountRow || !accountRow.password) {
             return { success: false, statusCode: 404, message: 'Không tìm thấy tài khoản' };
         }
+        if (isPureAdmin && current_user && !isSelfAction) {
+            return { success: false, statusCode: 403, message: 'Không thể đặt lại mật khẩu của Quản trị viên khác!' };
+        }
         const currentPass = accountRow.password;
         if (!isBcryptHash(currentPass)) {
             return { success: false, statusCode: 400, message: 'Mật khẩu hiện tại không hợp lệ hoặc chưa được mã hóa an toàn!' };
         }
 
-        // Non-admin bắt buộc nhập mật khẩu cũ; admin chỉ kiểm tra nếu đang cung cấp mật khẩu cũ hoặc tự sửa tài khoản của mình
-        const isSelfAction = Boolean(current_user && currentActorId === ma_nv);
-        if (!current_user || current_user.role !== 'admin' || (isSelfAction && old_password !== undefined && old_password !== null && old_password !== '')) {
+        // Bất kỳ ai tự đổi mật khẩu của chính mình (kể cả Admin) đều phải xác thực mật khẩu cũ; Admin chỉ bỏ qua khi reset cho nhân viên khác
+        if (!current_user || current_user.role !== 'admin' || isSelfAction) {
             if (!old_password || typeof old_password !== 'string') {
                 return { success: false, statusCode: 400, message: 'Vui lòng nhập mật khẩu cũ!' };
             }
@@ -743,6 +764,9 @@ class AuthService {
         }
 
         const { normalizePhone, normalizeUsername, assertUniqueLoginIdentity } = require('./employeeService');
+        if (new_password !== undefined && new_password !== null && typeof new_password !== 'string') {
+            return { success: false, statusCode: 400, message: 'Mật khẩu mới phải là chuỗi ký tự hợp lệ!' };
+        }
         const hasNewPassword = typeof new_password === 'string' && new_password.length > 0;
         const hasNewUsername = options && options.new_username !== undefined;
         const hasPhone = options && options.phone !== undefined;
@@ -845,7 +869,12 @@ class AuthService {
                 role: isPureAdmin ? 'admin' : resolveUserRole(accountRow)
             });
             if (freshUser) {
-                const tv = Number(accountRow.token_version || 1) + (shouldBumpTokenVersion ? 1 : 0);
+                const tvRows = isPureAdmin
+                    ? await query('SELECT COALESCE(token_version, 1) AS token_version FROM admins WHERE username = ? LIMIT 1', [accountRow.username])
+                    : await query('SELECT COALESCE(token_version, 1) AS token_version FROM employees WHERE ma_nv = ? LIMIT 1', [accountRow.ma_nv]);
+                const tv = tvRows && tvRows[0]
+                    ? Number(tvRows[0].token_version || 1)
+                    : Number(accountRow.token_version || 1) + (shouldBumpTokenVersion ? 1 : 0);
                 if (isPureAdmin) {
                     freshToken = generateToken({
                         id: accountRow.id,
@@ -916,6 +945,9 @@ class AuthService {
         const opts = {};
         if (new_username !== undefined) opts.new_username = new_username;
         if (phone !== undefined) opts.phone = phone;
+        if (new_password !== undefined && new_password !== null && typeof new_password !== 'string') {
+            return { success: false, statusCode: 400, message: 'Mật khẩu mới phải là chuỗi ký tự hợp lệ!' };
+        }
         const passToSet = typeof new_password === 'string' && new_password.length > 0 ? new_password : null;
 
         if (!passToSet && new_username === undefined && phone === undefined) {

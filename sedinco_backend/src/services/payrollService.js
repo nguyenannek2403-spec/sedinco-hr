@@ -954,9 +954,13 @@ class PayrollService {
 
     async resolveSalaryDispute({ ma_nv, month, year, admin_response, new_status = 'RESOLVED', current_user = null }) {
         const cleanMaNv = String(ma_nv || '').trim();
-        if (current_user && current_user.ma_nv && current_user.ma_nv === cleanMaNv) {
+        const actorUpper = current_user
+            ? String(current_user.ma_nv || current_user.username || '').trim().toUpperCase()
+            : '';
+        if (actorUpper && cleanMaNv && actorUpper === cleanMaNv.toUpperCase()) {
             const error = new Error('Theo quy định kiểm soát nội bộ, bạn không thể tự xử lý khiếu nại lương của chính mình!');
             error.statusCode = 403;
+            error.code = 'FORBIDDEN_SELF_PRIVILEGE_EDIT';
             throw error;
         }
         const rawInputStatus = String(new_status || 'RESOLVED').trim().toUpperCase();
@@ -1105,6 +1109,13 @@ class PayrollService {
         if (empRows[0].role === 'admin') {
             const err = new Error('Tài khoản Quản trị viên không thuộc danh sách tính lương!');
             err.statusCode = 400;
+            throw err;
+        }
+        const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim().toUpperCase() : '';
+        if (current_user && current_user.role !== 'admin' && actorId && actorId === String(empRows[0].ma_nv).trim().toUpperCase()) {
+            const err = new Error('Theo nguyên tắc kiểm soát nội bộ, bạn không thể tự điều chỉnh thưởng, phạt hoặc tạm ứng lương của chính mình!');
+            err.statusCode = 403;
+            err.code = 'FORBIDDEN_SELF_PRIVILEGE_EDIT';
             throw err;
         }
 
@@ -1361,6 +1372,15 @@ class PayrollService {
         if (!cleanMaNv) {
             const err = new Error('Thiếu mã nhân viên cần xác nhận chuyển khoản lương!');
             err.statusCode = 400;
+            throw err;
+        }
+        const actorUpper = current_user
+            ? String(current_user.ma_nv || current_user.username || '').trim().toUpperCase()
+            : '';
+        if (actorUpper && actorUpper === cleanMaNv.toUpperCase()) {
+            const err = new Error('Theo quy định kiểm soát nội bộ, bạn không thể tự xác nhận hoặc thay đổi trạng thái thanh toán lương của chính mình!');
+            err.statusCode = 403;
+            err.code = 'FORBIDDEN_SELF_PRIVILEGE_EDIT';
             throw err;
         }
         const m = parseInt(month, 10);

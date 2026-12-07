@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, lazy, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "../hooks/useAuth";
 import { useTheme } from "../context/ThemeContext";
@@ -21,9 +21,14 @@ export default function HomePage() {
 
   // Toast notification (định nghĩa trước useAuth để truyền callback thông báo khi bị thu hồi phiên)
   const [toastNotification, setToastNotification] = useState(null);
+  const toastTimerRef = useRef(null);
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
   const showToast = useCallback((message, type = "info") => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToastNotification({ message, type, id: Date.now() });
-    setTimeout(() => {
+    toastTimerRef.current = setTimeout(() => {
       setToastNotification(prev => (prev?.message === message ? null : prev));
     }, 3500);
   }, []);

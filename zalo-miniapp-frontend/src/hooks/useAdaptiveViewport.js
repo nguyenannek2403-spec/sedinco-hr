@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { getSystemInfo } from "zmp-sdk/apis";
 import { zmpAdapter } from "../adapters/zmp/sdkAdapter";
 
 function measureCssVarPx(cssExpr) {
@@ -42,9 +41,7 @@ export function useAdaptiveViewport() {
         const currentSafeTop = measureCssVarPx("var(--safe-area-top, 0px)");
         const currentSafeBottom = measureCssVarPx("var(--safe-area-bottom, 0px)");
 
-        const rawSysInfo =
-          (typeof getSystemInfo === "function" ? getSystemInfo() : null) ||
-          zmpAdapter.getSystemInfo();
+        const rawSysInfo = zmpAdapter.getSystemInfo();
 
         const processSysInfo = (sysInfo) => {
           if (!sysInfo || typeof sysInfo !== "object") return;

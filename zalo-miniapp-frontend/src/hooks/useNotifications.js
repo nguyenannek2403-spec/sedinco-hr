@@ -114,6 +114,11 @@ export function useNotifications({ limit = 50, autoFetch = true, onError = null 
       }
       return true;
     } catch {
+      if (mountedRef.current && wasUnread) {
+        setUnreadCount((c) => c + 1);
+        setReadCount((c) => Math.max(0, c - 1));
+        fetchNotifications({ filterOverride: filterRef.current, offset: 0, append: false }).catch(() => {});
+      }
       return false;
     }
   }, []);

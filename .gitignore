@@ -68,3 +68,11 @@ reports/*.csv
 # File xuất thông tin bàn giao thông tin đăng nhập tạm thời
 data/*credentials*.csv
 data/*distribution*.csv
+
+# APIES private local project intelligence
+/.project-intelligence/
+/.agents/AGENTS.md
+/.agents/rules/
+/.agents/skills/
+/AI-ENGINEERING-FACTORY/
+/.wrangler/

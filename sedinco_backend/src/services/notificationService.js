@@ -319,10 +319,40 @@ class NotificationService {
      * 2. Khiếu nại phiếu lương (salary_dispute)
      * 3. Gian lận chấm công/thiết bị thực sự (SHARED_DEVICE đã do deviceIdentityHelper ghi với cooldown 1 lần/ngày; bỏ hoàn toàn NEW_DEVICE & deviceRows)
      */
+    async pruneRevokedRoleAlertsForUser(user, permsOverride = null) {
+        if (!user) return 0;
+        const role = String(user.role || '').toLowerCase();
+        const recipient = this.resolveRecipientKey(user);
+        if (!recipient || role === 'admin') return 0;
+
+        let allowDispute = false;
+        let allowRequest = false;
+        if (role === 'accountant') {
+            const perms = permsOverride || await getAccountantPermissions().catch(() => ({}));
+            allowDispute = Boolean(perms && perms.payroll_view_all === true);
+            allowRequest = Boolean(perms && perms.leave_view_all === true);
+        }
+
+        const revokeConds = ["type = 'SYSTEM_ALERT_FRAUD'", "alert_key LIKE 'fraud:%'"];
+        if (!allowDispute) {
+            revokeConds.push("type = 'SYSTEM_ALERT_DISPUTE'", "alert_key LIKE 'dispute:%'");
+        }
+        if (!allowRequest) {
+            revokeConds.push("type = 'SYSTEM_ALERT_REQUEST'", "alert_key LIKE 'request:%'");
+        }
+
+        const delRes = await query(
+            `DELETE FROM user_notifications WHERE recipient_ma_nv = ? AND (${revokeConds.join(' OR ')})`,
+            [recipient]
+        ).catch(() => ({ affectedRows: 0 }));
+        return Number(delRes?.affectedRows || 0);
+    }
+
     async syncSystemAlertsForUser(user) {
         if (!user) return { synced: 0 };
         const role = String(user.role || '').toLowerCase();
         if (role !== 'admin' && role !== 'accountant') {
+            await this.pruneRevokedRoleAlertsForUser(user).catch(() => 0);
             return { synced: 0 };
         }
         const recipient = this.resolveRecipientKey(user);
@@ -332,8 +362,10 @@ class NotificationService {
             perms = await getAccountantPermissions().catch(() => ({}));
         }
 
-        const allowDispute = role === 'admin' || perms.payroll_view_all !== false;
-        const allowRequest = role === 'admin' || perms.leave_view_all !== false;
+        await this.pruneRevokedRoleAlertsForUser(user, perms).catch(() => 0);
+
+        const allowDispute = role === 'admin' || Boolean(perms && perms.payroll_view_all === true);
+        const allowRequest = role === 'admin' || Boolean(perms && perms.leave_view_all === true);
 
         const [fraudRows, disputedRows, reqRows] = await Promise.all([
             role === 'admin'
@@ -514,6 +546,8 @@ class NotificationService {
         await this.syncPasswordReminderNotification(user).catch(() => {});
         if (sync !== false && (role === 'admin' || role === 'accountant')) {
             await this.syncSystemAlertsForUser(user).catch(() => {});
+        } else {
+            await this.pruneRevokedRoleAlertsForUser(user).catch(() => 0);
         }
         await this.cleanupUserNotifications(recipient, { isAdmin: role === 'admin' }).catch(() => {});
 

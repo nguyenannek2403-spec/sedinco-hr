@@ -388,6 +388,7 @@ const SAFE_EMPLOYEE_FIELDS = `ma_nv, ho_ten, ngay_sinh, dien_thoai, phone, login
     ngay_bat_dau_lam, ngay_chinh_thuc, avatar_url, luong_cb, 
     phu_cap_an_trua, phu_cap_xang_xe, phu_cap_nha_o, thuong_htcv, 
     phu_cap_trach_nhiem, phu_cap_tiep_khach, custom_allowances, has_insurance, status, is_locked, COALESCE(must_change_password, 0) as must_change_password,
+    COALESCE(token_version, 1) as token_version,
     bound_device_id, bound_device_name, primary_device_set_at, last_login_device_id, last_login_device_name, last_login_at,
     device_binding_mode, pending_device_id, pending_device_name, device_change_reason, known_devices_json, COALESCE(multi_device_alert, 0) as multi_device_alert, keep_logs, zalo_user_id,
     annual_leave_quota, shift_type, custom_start_time, custom_end_time,

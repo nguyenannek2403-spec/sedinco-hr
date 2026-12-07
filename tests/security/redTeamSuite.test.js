@@ -119,7 +119,7 @@ async function probe(id, category, title, fn) {
             });
             const row = await query('SELECT luong_cb, phu_cap_trach_nhiem FROM employees WHERE ma_nv = ?', ['TEST_RED_KT']);
             return {
-                result: escal.status === 200 && Number(row[0].luong_cb) === 999999999 ? 'VULNERABLE' : 'DEFENDED',
+                result: escal.status === 403 && Number(row[0].luong_cb) !== 999999999 ? 'DEFENDED' : 'VULNERABLE',
                 httpStatus: escal.status,
                 detail: `PUT /employees/TEST_RED_KT by self accountant -> HTTP ${escal.status}, DB luong_cb=${row[0].luong_cb}`
             };
@@ -241,7 +241,7 @@ async function probe(id, category, title, fn) {
                 }
             });
             return {
-                result: ci.status === 200 ? 'VULNERABLE' : 'DEFENDED',
+                result: [400, 401, 403].includes(ci.status) ? 'DEFENDED' : 'VULNERABLE',
                 httpStatus: ci.status,
                 detail: `Check-in with invalid zalo_location_token -> HTTP ${ci.status} (location_source=${ci.body?.data?.location_source || ci.body?.message})`
             };
@@ -273,7 +273,7 @@ async function probe(id, category, title, fn) {
                 body: { lat: branch.lat, lng: branch.lng, qr_token: qrTok, client_nonce: 'n2_' + crypto.randomUUID(), work_location_type: 'OFFICE' }
             });
             return {
-                result: fakeGps.status >= 400 && qr1.status === 200 && qrReplay.status >= 400 ? 'DEFENDED' : 'VULNERABLE',
+                result: fakeGps.status === 403 && qr1.status === 200 && qrReplay.status === 403 ? 'DEFENDED' : 'VULNERABLE',
                 httpStatus: `${fakeGps.status}/${qr1.status}/${qrReplay.status}`,
                 detail: `fakeGPS=${fakeGps.status}, qr1=${qr1.status} (${qr1.body?.code || 'ok'}), qrReplay=${qrReplay.status}`
             };

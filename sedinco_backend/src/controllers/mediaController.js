@@ -126,6 +126,7 @@ class MediaController {
             if (signedUrl && String(signedUrl).startsWith('https://')) {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), 15000);
+                let streaming = false;
                 try {
                     const upstream = await fetch(signedUrl, { signal: controller.signal });
                     if (!upstream.ok) {
@@ -134,12 +135,28 @@ class MediaController {
                         throw err;
                     }
                     if (upstream.body && typeof Readable.fromWeb === 'function') {
-                        return Readable.fromWeb(upstream.body).pipe(res);
+                        streaming = true;
+                        const nodeStream = Readable.fromWeb(upstream.body);
+                        const cleanup = () => clearTimeout(timer);
+                        nodeStream.once('end', cleanup);
+                        nodeStream.once('close', cleanup);
+                        nodeStream.once('error', (streamErr) => {
+                            cleanup();
+                            if (!res.headersSent) return next(streamErr);
+                            res.destroy();
+                        });
+                        res.once('close', () => {
+                            cleanup();
+                            if (!nodeStream.destroyed) nodeStream.destroy();
+                        });
+                        return nodeStream.pipe(res);
                     }
                     const arrayBuf = await upstream.arrayBuffer();
                     return res.status(200).send(Buffer.from(arrayBuf));
                 } finally {
-                    clearTimeout(timer);
+                    if (!streaming) {
+                        clearTimeout(timer);
+                    }
                 }
             }
 

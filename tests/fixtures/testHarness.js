@@ -19,6 +19,7 @@ const authMiddleware = require(path.join(backendRoot, 'src/middlewares/authMiddl
 const cloudinaryService = require(path.join(backendRoot, 'src/services/cloudinaryService'));
 const cloudinaryUsageMonitor = require(path.join(backendRoot, 'src/services/cloudinaryUsageMonitor'));
 const authService = require(path.join(backendRoot, 'src/services/authService'));
+const zaloAdapter = require(path.join(backendRoot, 'src/utils/zaloAdapter'));
 
 function assertSafeTestEnv() {
     if (process.env.NODE_ENV !== 'test') {
@@ -99,7 +100,26 @@ class TestHarness {
             company_settings: (await query('SELECT * FROM company_settings LIMIT 1'))[0] || null,
             accountant_permissions: await query('SELECT permission_key, is_enabled FROM accountant_permissions'),
             departments: await query('SELECT * FROM departments ORDER BY id'),
-            employees: await query('SELECT ma_nv, status, is_locked, role, department, luong_cb, avatar_url, bound_device_id, known_devices_json, multi_device_alert, zalo_user_id, shift_type, annual_leave_quota, theme_preference, font_scale, bank_code, bank_account_number, bank_account_name, custom_allowances FROM employees')
+            admins: await query('SELECT id, username, ho_ten, token_version, must_change_password, theme_preference, font_scale, phone, login_username FROM admins'),
+            employees: await query(
+                `SELECT ma_nv, status, is_locked, role, department, luong_cb, avatar_url,
+                        bound_device_id, bound_device_name, device_binding_mode, pending_device_id,
+                        pending_device_name, device_change_reason, primary_device_set_at,
+                        last_login_device_id, last_login_device_name, last_login_at,
+                        known_devices_json, multi_device_alert, zalo_id, zalo_user_id,
+                        shift_type, annual_leave_quota, custom_start_time, custom_end_time,
+                        theme_preference, font_scale, bank_code, bank_name,
+                        bank_account_number, bank_account_name, custom_allowances,
+                        token_version, must_change_password, keep_logs, phone, login_username
+                 FROM employees`
+            ),
+            watermarks: {
+                maxAuditId: Number((await query('SELECT COALESCE(MAX(id), 0) AS m FROM audit_logs'))[0]?.m || 0),
+                maxAttLogId: Number((await query('SELECT COALESCE(MAX(id), 0) AS m FROM attendance_logs'))[0]?.m || 0),
+                maxNotifId: Number((await query('SELECT COALESCE(MAX(id), 0) AS m FROM user_notifications'))[0]?.m || 0),
+                maxMediaSnapshotId: Number((await query('SELECT COALESCE(MAX(id), 0) AS m FROM media_usage_snapshots'))[0]?.m || 0),
+                idemHashes: (await query('SELECT key_hash FROM idempotency_keys')).map((r) => r.key_hash).filter(Boolean)
+            }
         };
 
         if (withMockCloudinary) {
@@ -134,19 +154,36 @@ class TestHarness {
         await query("DELETE FROM departments WHERE name LIKE 'TEST_DEPT_%'").catch(() => {});
         await query("DELETE FROM public_holidays WHERE holiday_name LIKE 'TEST_HOL_%'").catch(() => {});
         await query("DELETE FROM attendance_logs WHERE employee_id LIKE 'TEST_%' OR record_date >= '2090-01-01'").catch(() => {});
-        await query("DELETE FROM user_device_logs WHERE employee_id LIKE 'TEST_%'").catch(() => {});
-        await query("DELETE FROM user_device_sessions WHERE user_id LIKE 'TEST_%'").catch(() => {});
+        await query("DELETE FROM user_device_logs WHERE employee_id LIKE 'TEST_%' OR device_id LIKE 'test_dev_%'").catch(() => {});
+        await query("DELETE FROM user_device_sessions WHERE user_id LIKE 'TEST_%' OR device_id LIKE 'test_dev_%'").catch(() => {});
         await query("DELETE FROM attendance WHERE ma_nv LIKE 'TEST_%' OR nam >= 2090").catch(() => {});
         await query("DELETE FROM requests WHERE employee_id LIKE 'TEST_%' OR request_date >= '2090-01-01' OR reason LIKE '[TEST]%'").catch(() => {});
         await query("DELETE FROM ot_registrations WHERE employee_id LIKE 'TEST_%' OR work_date >= '2090-01-01' OR reason LIKE '[TEST]%'").catch(() => {});
         await query("DELETE FROM period_locks WHERE year >= 2090").catch(() => {});
         await query("DELETE FROM payroll_periods WHERE year >= 2090").catch(() => {});
-        await query("DELETE FROM user_notifications WHERE recipient_ma_nv LIKE 'TEST_%' OR ref_year >= 2090 OR title LIKE '[TEST]%'").catch(() => {});
+        await query("DELETE FROM user_notifications WHERE recipient_ma_nv LIKE 'TEST_%' OR target_ma_nv LIKE 'TEST_%' OR ref_year >= 2090 OR title LIKE '[TEST]%' OR type = 'ZALO_APP_REVIEW'").catch(() => {});
         await query("DELETE FROM media_assets WHERE uploaded_by LIKE 'TEST_%' OR employee_id LIKE 'TEST_%' OR original_filename LIKE 'test_%'").catch(() => {});
-        await query("DELETE FROM media_upload_events WHERE actor_id LIKE 'TEST_%' OR details LIKE '%[TEST]%'").catch(() => {});
-        await query("DELETE FROM login_rate_limits WHERE identifier LIKE 'TEST_%' OR identifier LIKE 'attack_%' OR key_name LIKE '%198.51.100.%'").catch(() => {});
-        await query("DELETE FROM idempotency_keys WHERE actor_id LIKE 'TEST_%' OR actor_id = 'test_actor'").catch(() => {});
-        await query("DELETE FROM audit_logs WHERE actor_id LIKE 'TEST_%' OR details LIKE '%TEST_%' OR details LIKE '%2090%'").catch(() => {});
+        await query("DELETE FROM media_upload_events").catch(() => {});
+        await query("DELETE FROM login_rate_limits WHERE identifier LIKE 'TEST_%' OR identifier LIKE 'test_%' OR identifier LIKE 'attack_%' OR key_name LIKE '%198.51.100.%'").catch(() => {});
+        await query("DELETE FROM idempotency_keys WHERE actor_id LIKE 'TEST_%' OR actor_id = 'test_actor' OR actor_id = 'admin' OR endpoint = 'ZALO_WEBHOOK_DEDUP'").catch(() => {});
+        await query("DELETE FROM audit_logs WHERE actor_id LIKE 'TEST_%' OR actor_id = 'zalo_webhook' OR details LIKE '%TEST_%' OR details LIKE '%2090%' OR details LIKE '%2095%' OR details LIKE '%2096%'").catch(() => {});
+
+        if (this.snapshots && this.snapshots.watermarks) {
+            const wm = this.snapshots.watermarks;
+            await query('DELETE FROM audit_logs WHERE id > ?', [wm.maxAuditId]).catch(() => {});
+            await query("DELETE FROM attendance_logs WHERE id > ? AND duration_status = 'AUTO_ACCOUNTANT'", [wm.maxAttLogId]).catch(() => {});
+            await query('DELETE FROM user_notifications WHERE id > ?', [wm.maxNotifId]).catch(() => {});
+            await query('DELETE FROM media_usage_snapshots WHERE id > ?', [wm.maxMediaSnapshotId]).catch(() => {});
+            if (Array.isArray(wm.idemHashes) && wm.idemHashes.length > 0) {
+                const ph = wm.idemHashes.map(() => '?').join(',');
+                await query(`DELETE FROM idempotency_keys WHERE key_hash NOT IN (${ph})`, wm.idemHashes).catch(() => {});
+            } else {
+                await query('DELETE FROM idempotency_keys').catch(() => {});
+            }
+        }
+        if (typeof zaloAdapter.resetMockZaloTokens === 'function') {
+            zaloAdapter.resetMockZaloTokens();
+        }
 
         if (this.snapshots) {
             for (const p of this.snapshots.accountant_permissions) {
@@ -154,18 +191,72 @@ class TestHarness {
             }
             authMiddleware.invalidatePermissionCache();
 
+            if (Array.isArray(this.snapshots.departments)) {
+                const snapDeptIds = this.snapshots.departments.map((d) => d.id);
+                if (snapDeptIds.length > 0) {
+                    const ph = snapDeptIds.map(() => '?').join(',');
+                    await query(`DELETE FROM departments WHERE id NOT IN (${ph})`, snapDeptIds).catch(() => {});
+                }
+                for (const d of this.snapshots.departments) {
+                    await query('UPDATE departments SET name=?, is_default=? WHERE id=?', [d.name, d.is_default ? 1 : 0, d.id]).catch(() => {});
+                }
+            }
+
             const cs = this.snapshots.company_settings;
             if (cs) {
                 await query(
-                    `UPDATE company_settings SET company_name=?, phone=?, address=?, latitude=?, longitude=?, radius_meters=?, allowed_locations=?, office_ip_whitelist=?, ot_calculation_mode=?, late_policy_type=?, monthly_paid_leave_limit=?, announcement_text=? WHERE id=?`,
-                    [cs.company_name, cs.phone, cs.address, cs.latitude, cs.longitude, cs.radius_meters, cs.allowed_locations, cs.office_ip_whitelist, cs.ot_calculation_mode, cs.late_policy_type, cs.monthly_paid_leave_limit, cs.announcement_text, cs.id]
+                    `UPDATE company_settings
+                     SET company_name=?, phone=?, address=?, latitude=?, longitude=?, radius_meters=?,
+                         allowed_locations=?, office_ip_whitelist=?, ot_calculation_mode=?, late_policy_type=?,
+                         monthly_paid_leave_limit=?, announcement_text=?, work_start=?, lunch_start=?, lunch_end=?,
+                         work_end=?, grace_period_minutes=?, early_penalty_per_minute=?, negative_salary_policy=?,
+                         free_late_occurrences=?, free_late_exempts_halfday=?, probation_allowance_full=?
+                     WHERE id=?`,
+                    [
+                        cs.company_name, cs.phone, cs.address, cs.latitude, cs.longitude, cs.radius_meters,
+                        cs.allowed_locations, cs.office_ip_whitelist, cs.ot_calculation_mode, cs.late_policy_type,
+                        cs.monthly_paid_leave_limit, cs.announcement_text, cs.work_start, cs.lunch_start, cs.lunch_end,
+                        cs.work_end, cs.grace_period_minutes, cs.early_penalty_per_minute, cs.negative_salary_policy,
+                        cs.free_late_occurrences, cs.free_late_exempts_halfday, cs.probation_allowance_full,
+                        cs.id
+                    ]
                 ).catch(() => {});
+            }
+
+            if (Array.isArray(this.snapshots.admins)) {
+                for (const adm of this.snapshots.admins) {
+                    await query(
+                        `UPDATE admins SET ho_ten=?, token_version=?, must_change_password=?, theme_preference=?, font_scale=?, phone=?, login_username=? WHERE id=?`,
+                        [adm.ho_ten, adm.token_version, adm.must_change_password, adm.theme_preference, adm.font_scale, adm.phone, adm.login_username, adm.id]
+                    ).catch(() => {});
+                }
             }
 
             for (const emp of this.snapshots.employees) {
                 await query(
-                    `UPDATE employees SET status=?, is_locked=?, role=?, department=?, luong_cb=?, avatar_url=?, bound_device_id=?, known_devices_json=?, multi_device_alert=?, zalo_user_id=?, shift_type=?, annual_leave_quota=?, theme_preference=?, font_scale=?, bank_code=?, bank_account_number=?, bank_account_name=?, custom_allowances=? WHERE ma_nv=?`,
-                    [emp.status, emp.is_locked, emp.role, emp.department, emp.luong_cb, emp.avatar_url, emp.bound_device_id, emp.known_devices_json, emp.multi_device_alert, emp.zalo_user_id, emp.shift_type, emp.annual_leave_quota, emp.theme_preference, emp.font_scale, emp.bank_code, emp.bank_account_number, emp.bank_account_name, emp.custom_allowances, emp.ma_nv]
+                    `UPDATE employees
+                     SET status=?, is_locked=?, role=?, department=?, luong_cb=?, avatar_url=?,
+                         bound_device_id=?, bound_device_name=?, device_binding_mode=?, pending_device_id=?,
+                         pending_device_name=?, device_change_reason=?, primary_device_set_at=?,
+                         last_login_device_id=?, last_login_device_name=?, last_login_at=?,
+                         known_devices_json=?, multi_device_alert=?, zalo_id=?, zalo_user_id=?,
+                         shift_type=?, annual_leave_quota=?, custom_start_time=?, custom_end_time=?,
+                         theme_preference=?, font_scale=?, bank_code=?, bank_name=?,
+                         bank_account_number=?, bank_account_name=?, custom_allowances=?,
+                         token_version=?, must_change_password=?, keep_logs=?, phone=?, login_username=?
+                     WHERE ma_nv=?`,
+                    [
+                        emp.status, emp.is_locked, emp.role, emp.department, emp.luong_cb, emp.avatar_url,
+                        emp.bound_device_id, emp.bound_device_name, emp.device_binding_mode, emp.pending_device_id,
+                        emp.pending_device_name, emp.device_change_reason, emp.primary_device_set_at,
+                        emp.last_login_device_id, emp.last_login_device_name, emp.last_login_at,
+                        emp.known_devices_json, emp.multi_device_alert, emp.zalo_id, emp.zalo_user_id,
+                        emp.shift_type, emp.annual_leave_quota, emp.custom_start_time, emp.custom_end_time,
+                        emp.theme_preference, emp.font_scale, emp.bank_code, emp.bank_name,
+                        emp.bank_account_number, emp.bank_account_name, emp.custom_allowances,
+                        emp.token_version, emp.must_change_password, emp.keep_logs, emp.phone, emp.login_username,
+                        emp.ma_nv
+                    ]
                 ).catch(() => {});
             }
             authMiddleware.invalidateUserCache();

@@ -22,6 +22,17 @@ function checkBankLookupRateLimit(actorKey, maxPerMinute = 25) {
     return true;
 }
 
+function safeDecodeHeader(rawHeader) {
+    if (!rawHeader) return null;
+    const rawStr = String(rawHeader).trim();
+    if (!rawStr) return null;
+    try {
+        return decodeURIComponent(rawStr);
+    } catch {
+        return rawStr;
+    }
+}
+
 class AuthController {
     async login(req, res, next) {
         try {
@@ -31,7 +42,7 @@ class AuthController {
             const ip = req.clientIp || req.ip || (req.socket && req.socket.remoteAddress) || '127.0.0.1';
             const result = await authService.employeeLogin(identifier, password, ip, {
                 device_id: device_id || req.headers['x-device-id'] || null,
-                device_name: device_name || (req.headers['x-device-name'] ? decodeURIComponent(String(req.headers['x-device-name'])) : null),
+                device_name: device_name || safeDecodeHeader(req.headers['x-device-name']),
                 device_info,
                 user_agent: req.headers['user-agent'] || ''
             });
@@ -56,7 +67,7 @@ class AuthController {
             const ip = req.clientIp || req.ip || (req.socket && req.socket.remoteAddress) || '127.0.0.1';
             const result = await authService.adminLogin(username, password, ip, {
                 device_id: device_id || req.headers['x-device-id'] || null,
-                device_name: device_name || (req.headers['x-device-name'] ? decodeURIComponent(String(req.headers['x-device-name'])) : null),
+                device_name: device_name || safeDecodeHeader(req.headers['x-device-name']),
                 device_info,
                 user_agent: req.headers['user-agent'] || ''
             });

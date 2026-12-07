@@ -120,7 +120,13 @@ class HolidayService {
 
     async deleteHoliday(id, current_user = null) {
         const existing = await query("SELECT holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date FROM public_holidays WHERE id = ?", [id]).catch(() => []);
-        await query('DELETE FROM public_holidays WHERE id = ?', [id]);
+        const delRes = await query('DELETE FROM public_holidays WHERE id = ?', [id]);
+        if ((!existing || existing.length === 0) && (!delRes || delRes.affectedRows === 0)) {
+            const err = new Error('Không tìm thấy ngày lễ cần xóa!');
+            err.statusCode = 404;
+            err.code = 'NOT_FOUND';
+            throw err;
+        }
         await logAuditEvent({
             actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'admin',
             actor_role: current_user ? current_user.role : 'admin',

@@ -115,7 +115,7 @@ function computeLateAndEarlyMinutes({
     hasMorningLeave = false,
     hasAfternoonLeave = false
 } = {}) {
-    const rawInMins = parseTimeToMinutes(checkInTime, null);
+    let rawInMins = parseTimeToMinutes(checkInTime, null);
     const rawOutMins = parseTimeToMinutes(checkOutTime, null);
 
     const morningStartMins = parseTimeToMinutes(morningStartStr, 480);
@@ -135,7 +135,8 @@ function computeLateAndEarlyMinutes({
     let effectiveInMins = rawInMins;
 
     if (normShift === 'NIGHT_SHIFT') {
-        targetStart = customStartMins !== null ? customStartMins : morningStartMins;
+        const defaultNightStart = morningStartMins >= 1080 ? morningStartMins : 1080;
+        targetStart = customStartMins !== null ? customStartMins : defaultNightStart;
         if (effectiveInMins !== null && effectiveInMins < 360 && targetStart >= 1080) {
             effectiveInMins += 1440;
         }
@@ -159,13 +160,16 @@ function computeLateAndEarlyMinutes({
         ? Math.max(0, effectiveInMins - targetStart - cleanGrace - waivedLateMins)
         : 0;
 
-    let targetEnd = customEndMins !== null ? customEndMins : afternoonEndMins;
+    const defaultEndMins = (normShift === 'NIGHT_SHIFT' && afternoonEndMins <= 1080)
+        ? 1320
+        : afternoonEndMins;
+    let targetEnd = customEndMins !== null ? customEndMins : defaultEndMins;
     let isMorningOnlyCheckout = false;
     let effectiveOutMins = rawOutMins;
 
     if (normShift === 'NIGHT_SHIFT') {
         if (targetEnd < targetStart) targetEnd += 1440;
-        if (effectiveOutMins !== null && effectiveInMins !== null && effectiveOutMins < rawInMins) {
+        if (effectiveOutMins !== null && effectiveInMins !== null && effectiveOutMins < effectiveInMins) {
             effectiveOutMins += 1440;
         }
     } else if (
@@ -245,16 +249,22 @@ function settleForgotCheckOut({
         ? lateEval.late_minutes
         : Math.max(0, Number(existingLateMinutes) || 0);
 
-    const isMorningEntry = inMins !== null &&
-        inMins < lunchStartMins &&
-        normShift !== 'AFTERNOON_SHIFT' &&
-        !anyMorningLeave;
+    const nightEffectiveIn = (normShift === 'NIGHT_SHIFT' && inMins !== null && inMins < 360 && lateEval.target_start_minutes >= 1080)
+        ? inMins + 1440
+        : inMins;
+    const isMorningEntry = inMins !== null && !anyMorningLeave && (
+        normShift === 'NIGHT_SHIFT'
+            ? (nightEffectiveIn < lateEval.target_start_minutes + 240)
+            : (inMins < lunchStartMins && normShift !== 'AFTERNOON_SHIFT')
+    );
 
     const paid_leave_credit = (hasMorningPaidLeave ? 0.5 : 0) + (hasAfternoonPaidLeave ? 0.5 : 0);
 
     if (isMorningEntry) {
         const work_credit = Math.min(1, 0.5 + (hasAfternoonPaidLeave ? 0.5 : 0));
-        const morning_worked_minutes = Math.max(0, lunchStartMins - inMins);
+        const morning_worked_minutes = normShift === 'NIGHT_SHIFT'
+            ? Math.max(0, 240 - Math.max(0, nightEffectiveIn - lateEval.target_start_minutes))
+            : Math.max(0, lunchStartMins - inMins);
         return {
             morning_worked_minutes,
             afternoon_worked_minutes: 0,
@@ -327,7 +337,7 @@ function evaluateMisaDailyAttendance({
     earlyLeaveMinutesOverride = undefined,
     approvedWaiverWindows = []
 } = {}) {
-    const rawInMins = parseTimeToMinutes(checkInTime, null);
+    let rawInMins = parseTimeToMinutes(checkInTime, null);
     let rawOutMins = parseTimeToMinutes(checkOutTime, null);
 
     if (rawInMins === null || rawOutMins === null) {
@@ -360,8 +370,13 @@ function evaluateMisaDailyAttendance({
     const workEndMins = parseTimeToMinutes(workEndStr, 1050);
 
     // Nếu là Ca Tối (NIGHT_SHIFT) qua nửa đêm (VD 18:00 -> 22:00 hoặc 22:00 -> 02:00)
-    if (rawOutMins < rawInMins && shiftCode === 'NIGHT_SHIFT') {
-        rawOutMins += 1440;
+    if (shiftCode === 'NIGHT_SHIFT') {
+        if (rawInMins < 360 && workStartMins >= 1080) {
+            rawInMins += 1440;
+        }
+        if (rawOutMins < rawInMins) {
+            rawOutMins += 1440;
+        }
     }
 
     const rawSpanMinutes = Math.max(0, rawOutMins - rawInMins);
@@ -380,7 +395,7 @@ function evaluateMisaDailyAttendance({
         const aftStart = Math.max(workStartMins, lunchEndMins);
         const aftEnd = Math.max(aftStart, workEndMins);
         morning_worked_minutes = 0;
-        afternoon_worked_minutes = overlapMinutes(rawInMins, rawOutMins, workStartMins <= lunchEndMins ? workStartMins : aftStart, aftEnd);
+        afternoon_worked_minutes = overlapMinutes(rawInMins, rawOutMins, aftStart, aftEnd);
     } else if (shiftCode === 'NIGHT_SHIFT') {
         const shiftEnd = workEndMins < workStartMins ? workEndMins + 1440 : workEndMins;
         effectiveWorkEndMins = shiftEnd;
@@ -486,7 +501,7 @@ function evaluateMisaDailyAttendance({
         if (extraMins >= 30 && capApproved > 0) {
             ot_hours = Math.min(capApproved, Number((extraMins / 60).toFixed(2)));
         } else {
-            ot_hours = Math.max(baseExistingOt, capApproved);
+            ot_hours = baseExistingOt;
         }
     } else if (baseExistingOt > 0) {
         ot_hours = baseExistingOt;

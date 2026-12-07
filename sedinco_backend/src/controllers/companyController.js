@@ -32,9 +32,8 @@ class CompanyController {
             return res.json({ success: true, message: 'Lưu cấu hình công ty thành công!', data: result.data });
         } catch (err) {
             console.error('[CompanyController.updateCompany]', err);
-            const status = err.statusCode || 400;
-            if (status >= 400 && status < 500) {
-                return res.status(status).json({
+            if (err && err.statusCode >= 400 && err.statusCode < 500) {
+                return res.status(err.statusCode).json({
                     success: false,
                     message: err.message || 'Dữ liệu cấu hình không hợp lệ, vui lòng kiểm tra lại!'
                 });

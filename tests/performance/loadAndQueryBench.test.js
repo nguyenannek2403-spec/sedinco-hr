@@ -77,6 +77,12 @@ const { TestHarness, query } = require('../fixtures/testHarness');
         console.table(benches);
         console.log('Heap delta MB:', Number(((memAfter - memBefore) / (1024 * 1024)).toFixed(2)));
 
+        const totalErrors = benches.reduce((s, b) => s + Number(b.errors || 0), 0);
+        if (totalErrors > 0) {
+            process.exitCode = 1;
+            throw new Error(`Benchmark recorded ${totalErrors} HTTP/request errors across concurrent runs`);
+        }
+
         console.log('=== SQL EXPLAIN ANALYSIS ===');
         const explains = [
             {
@@ -107,6 +113,6 @@ const { TestHarness, query } = require('../fixtures/testHarness');
         }
     } finally {
         await harness.teardown({ closePool: true });
-        process.exit(0);
+        process.exit(process.exitCode || 0);
     }
 })();

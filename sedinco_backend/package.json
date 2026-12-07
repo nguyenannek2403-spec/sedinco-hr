@@ -9,7 +9,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "test": "NODE_ENV=test node ../tests/unit/domainEngines.test.js && NODE_ENV=test node ../tests/unit/auditRegressionUnit.test.js && NODE_ENV=test node ../tests/api/apiCatalog.test.js && NODE_ENV=test node ../tests/e2e/crossModuleFlows.test.js && NODE_ENV=test node ../tests/security/redTeamSuite.test.js && NODE_ENV=test node ../tests/security/auditRegressionApi.test.js && NODE_ENV=test node ../tests/security/phase1RemediationApi.test.js"
   },
   "keywords": [
     "sedinco",

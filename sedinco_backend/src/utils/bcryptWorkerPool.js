@@ -52,9 +52,11 @@ class BcryptWorkerPool {
         try {
             const worker = new Worker(WORKER_SCRIPT);
 
-            const workerObj = { id: index, worker };
+            const workerObj = { id: index, worker, terminated: false };
             this.workers[index] = workerObj;
-            this.freeWorkers.push(index);
+            if (!this.freeWorkers.includes(index)) {
+                this.freeWorkers.push(index);
+            }
 
             worker.on('message', (msg) => {
                 this._handleWorkerMessage(index, msg);
@@ -65,7 +67,7 @@ class BcryptWorkerPool {
             });
 
             worker.on('exit', (code) => {
-                if (!this.isTerminated && code !== 0) {
+                if (!this.isTerminated && !workerObj.terminated && code !== 0) {
                     // Respawn nếu thoát bất thường
                     this._spawnWorker(index);
                 }
@@ -89,8 +91,10 @@ class BcryptWorkerPool {
             clearTimeout(task.timeoutId);
             this.activeTasks.delete(id);
 
-            // Đưa worker trở lại hàng đợi rảnh
-            this.freeWorkers.push(workerIndex);
+            // Đưa worker trở lại hàng đợi rảnh (tránh trùng lặp index)
+            if (!this.freeWorkers.includes(workerIndex)) {
+                this.freeWorkers.push(workerIndex);
+            }
 
             if (success) {
                 task.resolve(result);
@@ -114,9 +118,13 @@ class BcryptWorkerPool {
             }
         }
 
-        // Tái tạo lại worker
+        // Tái tạo lại worker (đánh dấu terminated để tránh listener exit respawn trùng)
+        this.freeWorkers = this.freeWorkers.filter((idx) => idx !== workerIndex);
         try {
-            this.workers[workerIndex].worker.terminate();
+            if (this.workers[workerIndex]) {
+                this.workers[workerIndex].terminated = true;
+                this.workers[workerIndex].worker.terminate();
+            }
         } catch (e) {}
         this._spawnWorker(workerIndex);
     }
@@ -137,8 +145,12 @@ class BcryptWorkerPool {
                 task.reject(new Error(`PASSWORD_WORKER_TIMEOUT: Tác vụ băm mật khẩu quá thời hạn ${this.taskTimeoutMs}ms`));
 
                 // Terminate worker bị treo và tạo worker mới thay thế
+                this.freeWorkers = this.freeWorkers.filter((idx) => idx !== workerIndex);
                 try {
-                    this.workers[workerIndex].worker.terminate();
+                    if (this.workers[workerIndex]) {
+                        this.workers[workerIndex].terminated = true;
+                        this.workers[workerIndex].worker.terminate();
+                    }
                 } catch (e) {}
                 this._spawnWorker(workerIndex);
             }

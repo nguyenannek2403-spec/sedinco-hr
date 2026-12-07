@@ -297,9 +297,9 @@ export function buildSingleSlipCsv({
 }) {
   const rows = [
     ["PHIẾU LƯƠNG & BẢNG CÔNG ĐIỆN TỬ SEDINCO", `Kỳ lương: Tháng ${thang}/${nam}`],
-    ["Mã nhân viên", sanitizeFormula(maNv)],
-    ["Họ và tên", sanitizeFormula(item.ho_ten || "")],
-    ["Chức danh", sanitizeFormula(item.chuc_danh || "Nhân viên")],
+    ["Mã nhân viên", maNv || ""],
+    ["Họ và tên", item.ho_ten || ""],
+    ["Chức danh", item.chuc_danh || "Nhân viên"],
     ["Ngày công thực tế", `${item.totalWorkDays || 0} / ${item.standardWorkDays || item.standardDays || getMonthlyStandardWorkdays(thang, nam)}`],
     ["Lương cơ bản HĐ", Number(item.baseSalary || 0)],
     ["Lương theo ngày công", Number(item.salaryByWork || 0)],
@@ -333,13 +333,13 @@ export function buildSingleSlipCsv({
 
   for (const r of dailyRows || []) {
     rows.push([
-      sanitizeFormula(r.dateLabel || r.iso),
+      r.dateLabel || r.iso || "",
       r.log?.check_in_time ? String(r.log.check_in_time).slice(0, 5) : "--:--",
       r.log?.check_out_time ? String(r.log.check_out_time).slice(0, 5) : "--:--",
       formatViWorkday(r.credit || 0),
       Number(r.otHours || 0),
-      sanitizeFormula(r.status || "0"),
-      sanitizeFormula(r.note || "")
+      r.status || "0",
+      r.note || ""
     ]);
   }
 

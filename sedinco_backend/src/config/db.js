@@ -133,10 +133,20 @@ async function verifyDatabaseTimezone() {
     }
 }
 
+function closePool() {
+    return new Promise((resolve, reject) => {
+        pool.end((err) => {
+            if (err) return reject(err);
+            resolve();
+        });
+    });
+}
+
 module.exports = {
     pool,
     query,
     withTransaction,
     verifyDatabaseTimezone,
+    closePool,
     dbConfig
 };

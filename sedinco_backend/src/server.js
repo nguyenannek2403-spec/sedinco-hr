@@ -86,6 +86,64 @@ async function bootstrapServer() {
         } catch {}
     });
 
+    let shuttingDown = false;
+    const shutdown = async (signal = 'SIGTERM', { exitProcess = true } = {}) => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        console.log(`🛑 [SHUTDOWN] Nhận tín hiệu ${signal}, bắt đầu đóng máy chủ an toàn...`);
+
+        const forceTimer = setTimeout(() => {
+            console.error('❌ [SHUTDOWN] Quá thời gian chờ đóng kết nối, thoát cưỡng bức.');
+            if (exitProcess) process.exit(1);
+        }, 10000);
+        if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+        try {
+            try {
+                const attendanceService = require('./services/attendanceService');
+                if (typeof attendanceService.stopDailyAttendanceSettlementScheduler === 'function') {
+                    attendanceService.stopDailyAttendanceSettlementScheduler();
+                }
+            } catch {}
+            try {
+                const cloudinaryUsageMonitor = require('./services/cloudinaryUsageMonitor');
+                if (typeof cloudinaryUsageMonitor.stopBackgroundSyncScheduler === 'function') {
+                    cloudinaryUsageMonitor.stopBackgroundSyncScheduler();
+                }
+            } catch {}
+
+            if (server && typeof server.close === 'function') {
+                await new Promise((resolve) => server.close(() => resolve()));
+            }
+            try {
+                const bcryptWorkerPool = require('./utils/bcryptWorkerPool');
+                if (typeof bcryptWorkerPool.terminate === 'function') {
+                    await bcryptWorkerPool.terminate();
+                }
+            } catch {}
+            try {
+                const { closePool } = require('./config/db');
+                if (typeof closePool === 'function') {
+                    await closePool();
+                } else if (pool && typeof pool.end === 'function') {
+                    await new Promise((resolve) => pool.end(() => resolve()));
+                }
+            } catch {}
+
+            clearTimeout(forceTimer);
+            console.log('✅ [SHUTDOWN] Đã đóng HTTP Server, Worker Pool và MySQL Pool an toàn.');
+            if (exitProcess) process.exit(0);
+        } catch (err) {
+            clearTimeout(forceTimer);
+            console.error('❌ [SHUTDOWN ERROR]', err?.message || err);
+            if (exitProcess) process.exit(1);
+        }
+    };
+
+    server.gracefulShutdown = shutdown;
+    process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+    process.once('SIGINT', () => { void shutdown('SIGINT'); });
+
     return server;
 }
 

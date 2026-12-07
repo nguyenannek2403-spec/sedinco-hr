@@ -5,6 +5,9 @@
 const { logRejection } = require('../utils/structuredLogger');
 
 function errorHandler(err, req, res, next) {
+    if (res.headersSent) {
+        return next(err);
+    }
     const statusCode = err.statusCode || err.status || 500;
     const errorCode = err.code || (statusCode === 413 ? 'PAYLOAD_TOO_LARGE' : (statusCode === 403 ? 'FORBIDDEN' : (statusCode === 400 ? 'BAD_REQUEST' : 'SERVER_ERROR')));
 

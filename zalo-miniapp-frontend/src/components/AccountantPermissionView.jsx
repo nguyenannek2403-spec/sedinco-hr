@@ -126,8 +126,16 @@ export default function AccountantPermissionView({ showToast }) {
   const [saving, setSaving] = useState(false);
   const [savingGroupId, setSavingGroupId] = useState(null);
   const savingRef = useRef(false);
+  const mountedRef = useRef(true);
   const [message, setMessage] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [openSections, setOpenSections] = useState(() => {
     const initial = {};
@@ -164,6 +172,7 @@ export default function AccountantPermissionView({ showToast }) {
     setMessage(null);
     try {
       const res = await safeGet("/settings/accountant-permissions");
+      if (!mountedRef.current) return;
       if (res && res.success && Array.isArray(res.data)) {
         setPermissions(res.data);
         const map = { ...DEFAULT_PRESETS };
@@ -176,16 +185,20 @@ export default function AccountantPermissionView({ showToast }) {
         setSavedPermMap(map);
       }
     } catch (err) {
-      setMessage({ type: "error", text: "Không thể tải cấu hình quyền: " + err.message });
+      if (mountedRef.current) {
+        setMessage({ type: "error", text: "Không thể tải cấu hình quyền: " + err.message });
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   const loadAuditLogs = async () => {
     try {
       const res = await safeGet("/settings/audit-logs?limit=5");
-      if (res && res.success && res.data) {
+      if (mountedRef.current && res && res.success && res.data) {
         setAuditLogs(res.data);
       }
     } catch (err) {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Search,
   FileText,
@@ -456,29 +456,40 @@ export default function PayrollGridTable({
       .trim();
 
   // Loại trừ tuyệt đối tài khoản Admin khỏi danh sách tính lương & đếm tổng nhân sự hợp lệ
-  const payrollEmployees = (sourceList || []).filter((item) => item && item.role !== "admin");
-  const openDisputes = payrollEmployees.filter(
-    (item) => item.dispute_status === "OPEN" || getEffectivePayoutStatus(item) === "DISPUTED"
+  const payrollEmployees = useMemo(
+    () => (sourceList || []).filter((item) => item && item.role !== "admin"),
+    [sourceList]
+  );
+  const openDisputes = useMemo(
+    () =>
+      payrollEmployees.filter(
+        (item) => item.dispute_status === "OPEN" || getEffectivePayoutStatus(item) === "DISPUTED"
+      ),
+    [payrollEmployees]
   );
   const totalEmployeesCount = payrollEmployees.length;
   const normalizedSearchQuery = normalizeSearchText(searchQuery);
 
   // Lọc tức thì (real-time, hỗ trợ tiếng Việt có dấu / không dấu) theo họ tên, mã NV, chức danh, bộ phận
-  const filteredList = payrollEmployees.filter((item) => {
-    const id = normalizeSearchText(item.ma_nv || item.id_nhan_vien || "");
-    const name = normalizeSearchText(item.ho_ten || "");
-    const role = normalizeSearchText(item.chuc_danh || "");
-    const deptRaw = item.department || defaultDepartmentName;
-    const dept = normalizeSearchText(deptRaw);
-    const matchText =
-      !normalizedSearchQuery ||
-      id.includes(normalizedSearchQuery) ||
-      name.includes(normalizedSearchQuery) ||
-      role.includes(normalizedSearchQuery) ||
-      dept.includes(normalizedSearchQuery);
-    const matchDept = selectedDepartment === "ALL" || deptRaw === selectedDepartment;
-    return matchText && matchDept;
-  });
+  const filteredList = useMemo(
+    () =>
+      payrollEmployees.filter((item) => {
+        const id = normalizeSearchText(item.ma_nv || item.id_nhan_vien || "");
+        const name = normalizeSearchText(item.ho_ten || "");
+        const role = normalizeSearchText(item.chuc_danh || "");
+        const deptRaw = item.department || defaultDepartmentName;
+        const dept = normalizeSearchText(deptRaw);
+        const matchText =
+          !normalizedSearchQuery ||
+          id.includes(normalizedSearchQuery) ||
+          name.includes(normalizedSearchQuery) ||
+          role.includes(normalizedSearchQuery) ||
+          dept.includes(normalizedSearchQuery);
+        const matchDept = selectedDepartment === "ALL" || deptRaw === selectedDepartment;
+        return matchText && matchDept;
+      }),
+    [payrollEmployees, normalizedSearchQuery, defaultDepartmentName, selectedDepartment]
+  );
 
   useEffect(() => {
     if (!focusTarget?.ts || focusTarget.ts === lastFocusTsRef.current) return;
@@ -499,10 +510,14 @@ export default function PayrollGridTable({
   }, [focusTarget, payrollData, internalPayroll, loadingPayroll]);
 
   // Tổng hợp số liệu cuối danh sách bảng lương
-  const totalNetSalary = filteredList.reduce((acc, cur) => {
-    const val = Number(cur?.netSalary);
-    return acc + (Number.isFinite(val) ? val : 0);
-  }, 0);
+  const totalNetSalary = useMemo(
+    () =>
+      filteredList.reduce((acc, cur) => {
+        const val = Number(cur?.netSalary);
+        return acc + (Number.isFinite(val) ? val : 0);
+      }, 0),
+    [filteredList]
+  );
 
   return (
     <div className="space-y-4 pb-8">

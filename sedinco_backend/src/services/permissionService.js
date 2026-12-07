@@ -122,6 +122,22 @@ class PermissionService {
         // Vô hiệu hóa cache ngay lập tức để request kế tiếp của Kế toán được áp dụng quyền mới ngay
         invalidatePermissionCache();
 
+        // Đồng bộ thu hồi thông báo hệ thống nhạy cảm nếu quyền đã bị tắt đối với tài khoản Kế toán
+        const revokedTypes = [];
+        if (changes.payroll_view_all && !changes.payroll_view_all.to) {
+            revokedTypes.push("type = 'SYSTEM_ALERT_DISPUTE'", "alert_key LIKE 'dispute:%'");
+        }
+        if (changes.leave_view_all && !changes.leave_view_all.to) {
+            revokedTypes.push("type = 'SYSTEM_ALERT_REQUEST'", "alert_key LIKE 'request:%'");
+        }
+        if (revokedTypes.length > 0) {
+            await query(
+                `DELETE FROM user_notifications
+                 WHERE recipient_ma_nv IN (SELECT ma_nv FROM employees WHERE role = 'accountant')
+                   AND (${revokedTypes.join(' OR ')})`
+            ).catch(() => {});
+        }
+
         // V66 Transition Hook: Xử lý bảo toàn dữ liệu lịch sử khi bật/tắt chế độ Chấm công Kế toán
         let transitionSummary = null;
         if (changes.accountant_manual_checkin !== undefined) {
@@ -307,7 +323,12 @@ class PermissionService {
         if (role === 'accountant') {
             perms = await getAccountantPermissions().catch(() => ({}));
         }
-        const allowPendingRequests = !currentUser || role === 'admin' || perms.leave_view_all !== false;
+        const isAdminOrSystem = !currentUser || role === 'admin';
+        const allowPendingRequests = isAdminOrSystem || Boolean(perms.leave_view_all);
+        const allowPayroll = isAdminOrSystem || Boolean(perms.payroll_view_all);
+        const allowAttendance = isAdminOrSystem || Boolean(perms.attendance_view_all);
+        const allowEmployees = isAdminOrSystem || Boolean(perms.employee_view);
+        const allowAudit = isAdminOrSystem || Boolean(perms.audit_log_view);
 
         const parseJsonDetails = (raw) => {
             if (!raw) return {};
@@ -320,40 +341,46 @@ class PermissionService {
         };
 
         const [fraudRows, disputedRows, sharedDeviceRows, reqCountRows, reqItemRows, csRows, totalEmpRows, todayLogsRows, syncedNotifRows, pendingOtRows, payPeriodRows, lockRows] = await Promise.all([
-            query(`
-                SELECT a.id, a.actor_id, e.ho_ten, a.action, a.resource, a.details, a.created_at, COALESCE(e.is_locked, 0) as is_locked
-                FROM audit_logs a
-                LEFT JOIN employees e ON a.actor_id = e.ma_nv
-                WHERE (a.action = 'CRITICAL_FRAUD' OR a.resource = 'attendance_security')
-                  AND a.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-                  AND (e.role IS NULL OR e.role != 'admin')
-                ORDER BY a.created_at DESC
-                LIMIT 15
-            `).catch(() => []),
-            query(`
-                SELECT att.id, att.ma_nv, e.ho_ten, att.thang, att.nam, att.dispute_reason, att.confirmed_at
-                FROM attendance att
-                LEFT JOIN employees e ON att.ma_nv = e.ma_nv
-                WHERE (att.dispute_status = 'OPEN' OR (att.dispute_status IS NULL AND att.salary_confirm_status = 'DISPUTED'))
-                  AND (e.role IS NULL OR e.role != 'admin')
-                ORDER BY att.nam DESC, att.thang DESC
-                LIMIT 20
-            `).catch(() => []),
-            query(`
-                SELECT s.user_id as ma_nv, e.ho_ten, s.device_id, s.device_name,
-                       COALESCE(pe.ho_ten, s.shared_with_user_name) as shared_with_name,
-                       s.last_seen_at
-                FROM user_device_sessions s
-                INNER JOIN employees e ON e.ma_nv = s.user_id
-                LEFT JOIN employees pe ON pe.ma_nv = s.shared_with_user_id
-                WHERE s.warning_type = 'SHARED_DEVICE'
-                  AND s.last_seen_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-                  AND (e.role IS NULL OR e.role != 'admin')
-                  AND (e.status IS NULL OR e.status != 'inactive')
-                  AND COALESCE(e.is_locked, 0) = 0
-                ORDER BY s.last_seen_at DESC
-                LIMIT 30
-            `).catch(() => []),
+            allowAudit
+                ? query(`
+                    SELECT a.id, a.actor_id, e.ho_ten, a.action, a.resource, a.details, a.created_at, COALESCE(e.is_locked, 0) as is_locked
+                    FROM audit_logs a
+                    LEFT JOIN employees e ON a.actor_id = e.ma_nv
+                    WHERE (a.action = 'CRITICAL_FRAUD' OR a.resource = 'attendance_security')
+                      AND a.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+                      AND (e.role IS NULL OR e.role != 'admin')
+                    ORDER BY a.created_at DESC
+                    LIMIT 15
+                `).catch(() => [])
+                : Promise.resolve([]),
+            allowPayroll
+                ? query(`
+                    SELECT att.id, att.ma_nv, e.ho_ten, att.thang, att.nam, att.dispute_reason, att.confirmed_at
+                    FROM attendance att
+                    LEFT JOIN employees e ON att.ma_nv = e.ma_nv
+                    WHERE (att.dispute_status = 'OPEN' OR (att.dispute_status IS NULL AND att.salary_confirm_status = 'DISPUTED'))
+                      AND (e.role IS NULL OR e.role != 'admin')
+                    ORDER BY att.nam DESC, att.thang DESC
+                    LIMIT 20
+                `).catch(() => [])
+                : Promise.resolve([]),
+            allowAudit
+                ? query(`
+                    SELECT s.user_id as ma_nv, e.ho_ten, s.device_id, s.device_name,
+                           COALESCE(pe.ho_ten, s.shared_with_user_name) as shared_with_name,
+                           s.last_seen_at
+                    FROM user_device_sessions s
+                    INNER JOIN employees e ON e.ma_nv = s.user_id
+                    LEFT JOIN employees pe ON pe.ma_nv = s.shared_with_user_id
+                    WHERE s.warning_type = 'SHARED_DEVICE'
+                      AND s.last_seen_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+                      AND (e.role IS NULL OR e.role != 'admin')
+                      AND (e.status IS NULL OR e.status != 'inactive')
+                      AND COALESCE(e.is_locked, 0) = 0
+                    ORDER BY s.last_seen_at DESC
+                    LIMIT 30
+                `).catch(() => [])
+                : Promise.resolve([]),
             allowPendingRequests
                 ? query(`
                     SELECT COUNT(*) as cnt
@@ -377,8 +404,12 @@ class PermissionService {
                 `).catch(() => [])
                 : Promise.resolve([]),
             query('SELECT log_retention_days FROM company_settings LIMIT 1').catch(() => [{ log_retention_days: 30 }]),
-            query("SELECT ma_nv, ho_ten, chuc_danh, COALESCE(NULLIF(department, ''), 'Khối Công trình') as department, COALESCE(shift_type, 'FULL_DAY') as shift_type FROM employees WHERE status != 'inactive' AND (role IS NULL OR role != 'admin') ORDER BY ma_nv ASC").catch(() => []),
-            query("SELECT a.employee_id, a.status, a.late_minutes, a.check_in_time, a.check_out_time, a.work_location_type, a.location_name, a.field_note, COALESCE(a.shift_type, 'FULL_DAY') as shift_type, CASE WHEN a.check_in_image IS NOT NULL AND LENGTH(a.check_in_image) > 100 THEN 1 ELSE 0 END as has_photo FROM attendance_logs a INNER JOIN employees e ON a.employee_id = e.ma_nv WHERE a.record_date = ? AND (e.role IS NULL OR e.role != 'admin')", [todayStr]).catch(() => []),
+            allowEmployees
+                ? query("SELECT ma_nv, ho_ten, chuc_danh, COALESCE(NULLIF(department, ''), 'Khối Công trình') as department, COALESCE(shift_type, 'FULL_DAY') as shift_type FROM employees WHERE status != 'inactive' AND (role IS NULL OR role != 'admin') ORDER BY ma_nv ASC").catch(() => [])
+                : Promise.resolve([]),
+            (allowEmployees && allowAttendance)
+                ? query("SELECT a.employee_id, a.status, a.late_minutes, a.check_in_time, a.check_out_time, a.work_location_type, a.location_name, a.field_note, COALESCE(a.shift_type, 'FULL_DAY') as shift_type, CASE WHEN a.check_in_image IS NOT NULL AND LENGTH(a.check_in_image) > 100 THEN 1 ELSE 0 END as has_photo FROM attendance_logs a INNER JOIN employees e ON a.employee_id = e.ma_nv WHERE a.record_date = ? AND (e.role IS NULL OR e.role != 'admin')", [todayStr]).catch(() => [])
+                : Promise.resolve([]),
             query(`
                 SELECT id, alert_key, is_read, read_at
                 FROM user_notifications

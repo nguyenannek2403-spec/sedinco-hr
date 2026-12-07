@@ -1,14 +1,13 @@
 import * as XLSX from "xlsx";
 import { zmpAdapter } from "../adapters/zmp/sdkAdapter";
+import { sanitizeFormula } from "./api";
 import { formatViCurrency, formatViWorkday, formatViNumber } from "./viNumberFormat";
 import { formatDayWithWeekday, getPositiveAllowances, resolveLogNote, buildHolidayWorkSummaryLabel } from "./payslipHelpers";
 import { getMonthlyStandardWorkdays } from "./workdayUtils";
 
 function sanitizeSheetCell(val) {
   if (typeof val === "number") return val;
-  const s = String(val ?? "");
-  // Tránh công thức Excel vô ý nếu nội dung do người dùng nhập bắt đầu bằng =, +, -, @
-  return /^[=+@]/.test(s) ? `'${s}` : s;
+  return sanitizeFormula(val);
 }
 
 function getPayoutLabelVi(item, confirmStatus) {

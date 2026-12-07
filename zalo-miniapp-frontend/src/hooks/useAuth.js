@@ -108,6 +108,8 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
   const isHydratingRef = useRef(false);
   const isMountedRef = useRef(true);
   const lastVerifiedTokenRef = useRef("");
+  const currentUserRef = useRef(null);
+  currentUserRef.current = currentUser;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -342,15 +344,8 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     if (isLoginSubmittingRef.current) return;
     setLoginError("");
 
-    let rawIdentifier = (rawUsername || "").trim();
-    let p = (rawPassword || "").trim();
-
-    if (rawIdentifier.includes("-") || rawIdentifier.includes(":")) {
-      const sep = rawIdentifier.includes(":") ? ":" : "-";
-      const parts = rawIdentifier.split(sep);
-      rawIdentifier = parts[0].trim();
-      p = parts.slice(1).join(sep).trim();
-    }
+    const rawIdentifier = (rawUsername || "").trim();
+    const p = (rawPassword || "").trim();
 
     const u = rawIdentifier.toUpperCase();
 
@@ -437,33 +432,33 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
   }, []);
 
   const updateCurrentUser = useCallback((updatedFields = {}, newToken = null) => {
-    setCurrentUser((prev) => {
-      if (!prev && !updatedFields) return prev;
-      const resolvedToken = newToken || prev?.token || "";
-      const merged = {
-        ...(prev || {}),
-        ...(updatedFields || {}),
-        ...(resolvedToken ? { token: resolvedToken } : {})
-      };
-      if (newToken) {
-        lastVerifiedTokenRef.current = newToken;
-      }
-      if (resolvedToken) {
-        saveStoredSession(resolvedToken, merged).catch(() => {});
-      }
-      return merged;
-    });
+    const prev = currentUserRef.current;
+    if (!prev && !updatedFields) return;
+    const resolvedToken = newToken || prev?.token || "";
+    const merged = {
+      ...(prev || {}),
+      ...(updatedFields || {}),
+      ...(resolvedToken ? { token: resolvedToken } : {})
+    };
+    currentUserRef.current = merged;
+    if (newToken) {
+      lastVerifiedTokenRef.current = newToken;
+    }
+    setCurrentUser(merged);
+    if (resolvedToken) {
+      saveStoredSession(resolvedToken, merged).catch(() => {});
+    }
     if (updatedFields && typeof updatedFields.must_change_password === "boolean") {
       setMustChangePassword(updatedFields.must_change_password);
       if (!updatedFields.must_change_password) {
         setSkippedPasswordChange(false);
-        const userKey = updatedFields.ma_nv || updatedFields.username || currentUser?.ma_nv || currentUser?.username;
+        const userKey = merged.ma_nv || merged.username;
         if (userKey) {
           saveSkipPasswordChange(userKey, false).catch(() => {});
         }
       }
     }
-  }, [currentUser]);
+  }, []);
 
   return {
     currentUser,

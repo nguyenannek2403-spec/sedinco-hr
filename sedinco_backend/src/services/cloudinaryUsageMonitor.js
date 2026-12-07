@@ -14,6 +14,7 @@ const { getVietnamDateString } = require('../utils/timeHelper');
 const SYNC_COOLDOWN_SECONDS = 300; // 5 phút cho Admin sync thủ công
 const AUTO_SYNC_INTERVAL_MS = 24 * 3600 * 1000; // 24 giờ cho auto-sync nền
 let schedulerStarted = false;
+let syncTimer = null;
 let lastCriticalAuditAt = 0;
 
 function getVietnamMonthStartUtc() {
@@ -561,10 +562,18 @@ class CloudinaryUsageMonitor {
         if (!secCfg.usageSyncEnabled || !credCfg.configured) return;
 
         schedulerStarted = true;
-        const timer = setInterval(() => {
+        syncTimer = setInterval(() => {
             this.syncWithCloudinaryAdminApi({ force: false, syncSource: 'scheduled' }).catch(() => {});
         }, AUTO_SYNC_INTERVAL_MS);
-        if (typeof timer.unref === 'function') timer.unref();
+        if (typeof syncTimer.unref === 'function') syncTimer.unref();
+    }
+
+    stopBackgroundSyncScheduler() {
+        if (syncTimer) {
+            clearInterval(syncTimer);
+            syncTimer = null;
+        }
+        schedulerStarted = false;
     }
 }
 

@@ -79,8 +79,8 @@ async function runStagingMigration() {
         console.log(`    Tổng số bảng hiện hữu: ${tableNames.length}`);
         console.log(`    Danh sách bảng: ${tableNames.join(', ')}`);
 
-        if (tableNames.length < 13) {
-            throw new Error(`Số lượng bảng sau migration (${tableNames.length}) không đạt chuẩn tối thiểu!`);
+        if (tableNames.length < 19) {
+            throw new Error(`Số lượng bảng sau migration (${tableNames.length}) không đạt chuẩn tối thiểu (>= 19 bảng)!`);
         }
 
         console.log('\n✅ MIGRATION SCHEMA STAGING HOÀN TẤT THÀNH CÔNG VỚI CHỐT CHẶN AN TOÀN!');

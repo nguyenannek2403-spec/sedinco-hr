@@ -117,19 +117,17 @@ export const generateIdempotencyKey = (prefix = "idemp") => {
 /**
  * Chống Formula Injection và đảm bảo chuẩn RFC 4180 cho các ô CSV / Excel:
  * 1. Ô bắt đầu bằng =, +, -, @, \t, \r được vô hiệu hóa bằng dấu nháy đơn '
- * 2. Ký tự nháy kép " bên trong chuỗi được nhân đôi thành "" theo chuẩn RFC 4180
+ * 2. formatCsvCellRFC4180 chỉ nhân đôi dấu nháy kép " một lần theo chuẩn RFC 4180
  */
 export const sanitizeFormula = (val) => {
   if (val === null || val === undefined) return "";
-  let str = String(val);
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-  return str.replace(/"/g, '""');
+  const str = String(val);
+  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
 };
 
 export const formatCsvCellRFC4180 = (val) => {
-  return `"${sanitizeFormula(val)}"`;
+  const safe = sanitizeFormula(val).replace(/"/g, '""');
+  return `"${safe}"`;
 };
 
 // Response Interceptor xử lý tập trung các nhóm mã lỗi theo đặc tả

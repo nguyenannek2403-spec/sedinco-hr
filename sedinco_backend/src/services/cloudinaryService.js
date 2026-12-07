@@ -134,13 +134,14 @@ class CloudinaryService {
             throw err;
         }
 
-        const resolvedEmployeeId = targetEmployeeId ? String(targetEmployeeId).trim() : (currentUser.ma_nv || actorId);
+        const resolvedEmployeeId = targetEmployeeId ? String(targetEmployeeId).trim().toUpperCase() : (currentUser.ma_nv || actorId);
+        const actorUpper = String(actorId || '').trim().toUpperCase();
 
         if (role === 'accountant' && policy.requiredAccountantPermission) {
             const perms = await getAccountantPermissions();
             const hasPerm = Boolean(perms?.[policy.requiredAccountantPermission]);
             // Kế toán tải tài liệu cá nhân của chính mình (trừ nghiệp vụ quản trị system_import) luôn được phép như mọi nhân viên
-            const isSelfAction = Boolean(resolvedEmployeeId && resolvedEmployeeId === actorId && policy.canonical !== 'system_import');
+            const isSelfAction = Boolean(resolvedEmployeeId && resolvedEmployeeId.toUpperCase() === actorUpper && policy.canonical !== 'system_import');
             if (!hasPerm && !isSelfAction) {
                 const err = new Error(`Tài khoản Kế toán chưa được cấp quyền "${policy.requiredAccountantPermission}" cho thao tác này!`);
                 err.statusCode = 403;
@@ -150,7 +151,7 @@ class CloudinaryService {
         }
 
         // Chống gửi hộ / đè tài nguyên của nhân viên khác nếu không có quyền Admin/HR
-        if (resolvedEmployeeId && resolvedEmployeeId !== actorId && !policy.allowForTargetOther.includes(role)) {
+        if (resolvedEmployeeId && resolvedEmployeeId.toUpperCase() !== actorUpper && !policy.allowForTargetOther.includes(role)) {
             const err = new Error('Bạn không có quyền tải tệp vào hồ sơ của nhân viên khác!');
             err.statusCode = 403;
             err.code = 'FORBIDDEN_TARGET_EMPLOYEE';
@@ -613,6 +614,9 @@ class CloudinaryService {
                 files: uploadedAssets
             };
         } catch (err) {
+            if (uploadedAssets.length > 0) {
+                await this.rollbackUploadedAssets(uploadedAssets).catch(() => {});
+            }
             if (!claimFinalized) {
                 const isCloudErr = String(err.code || '').startsWith('CLOUDINARY_');
                 await slot.finalize({
@@ -729,8 +733,8 @@ class CloudinaryService {
         const role = currentUser.role === 'employee' ? 'worker' : (currentUser.role || 'worker');
         if (role === 'admin') return true;
 
-        const viewerId = String(currentUser.ma_nv || currentUser.username || '').trim();
-        if (viewerId && (viewerId === asset.uploaded_by || viewerId === asset.employee_id)) {
+        const viewerId = String(currentUser.ma_nv || currentUser.username || '').trim().toUpperCase();
+        if (viewerId && (viewerId === String(asset.uploaded_by || '').trim().toUpperCase() || viewerId === String(asset.employee_id || '').trim().toUpperCase())) {
             return true;
         }
 
@@ -816,8 +820,8 @@ class CloudinaryService {
             throw err;
         }
         const role = currentUser.role === 'employee' ? 'worker' : (currentUser.role || 'worker');
-        const actorId = String(currentUser.ma_nv || currentUser.username || '');
-        const cleanMaNv = String(maNv || '').trim();
+        const actorId = String(currentUser.ma_nv || currentUser.username || '').trim().toUpperCase();
+        const cleanMaNv = String(maNv || '').trim().toUpperCase();
 
         if (role === 'worker' && actorId !== cleanMaNv) {
             const err = new Error('Bạn chỉ được xem tài liệu hồ sơ của chính mình!');
