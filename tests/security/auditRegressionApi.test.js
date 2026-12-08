@@ -10,7 +10,6 @@ const path = require('path');
 const { TestHarness, TINY_PNG_BUFFER, backendRoot, query } = require('../fixtures/testHarness');
 const { generateZEventSignature } = require(path.join(backendRoot, 'src/services/zaloWebhookService'));
 const cloudinaryService = require(path.join(backendRoot, 'src/services/cloudinaryService'));
-const zaloAdapter = require(path.join(backendRoot, 'src/utils/zaloAdapter'));
 
 const results = [];
 async function runApiCase(id, name, fn) {
@@ -283,32 +282,35 @@ async function runApiCase(id, name, fn) {
             assert.strictEqual(Number(empRes.body.data.current_month_paid_leave_used), 0.5, `Expected current_month_paid_leave_used=0.5, got ${empRes.body.data.current_month_paid_leave_used}`);
         });
 
-        // 10. AUD-C06: Raw GPS via /precheck -> /check-in preserves is_low_trust = 1 (and tampered token in /precheck blocks)
-        await runApiCase('REG-AUD-C06', 'Raw GPS through /precheck retains is_low_trust=1 and tampered token in /precheck blocks', async () => {
+        // 10. V75 Attendance GPS / Wi-Fi Precheck & Check-in (Replaces old token-downgrade check)
+        await runApiCase('REG-AUD-C06', 'V75 GPS/Wi-Fi precheck -> check-in succeeds inside geofence & blocks outside geofence without Wi-Fi', async () => {
             await query("DELETE FROM attendance_logs WHERE employee_id = 'TEST_REG_W1'");
             const co = await harness.request('GET', '/company', { token: w1Token });
             const branch = co.body.data.allowed_locations[0];
-            const badPre = await harness.request('POST', '/attendance/precheck', {
+            const farPre = await harness.request('POST', '/attendance/precheck', {
                 token: w1Token,
-                body: { lat: branch.lat, lng: branch.lng, zalo_location_token: 'tampered_token_abc', work_location_type: 'OFFICE' }
+                body: { lat: 10.7769, lng: 106.7009, work_location_type: 'OFFICE' }
             });
-            assert.strictEqual(badPre.body?.data?.can_check_in, false, 'Tampered zalo_location_token in /precheck must block');
+            assert.strictEqual(farPre.body?.data?.can_check_in, false, 'Out-of-geofence without Wi-Fi in /precheck must block');
+            assert.strictEqual(farPre.body?.data?.error_code, 'OUT_OF_GEOFENCE');
 
-            const rawPre = await harness.request('POST', '/attendance/precheck', {
+            const gpsPre = await harness.request('POST', '/attendance/precheck', {
                 token: w1Token,
                 body: { lat: branch.lat, lng: branch.lng, work_location_type: 'OFFICE' }
             });
-            assert.strictEqual(rawPre.body?.data?.can_check_in, true);
-            const ciRaw = await harness.request('POST', '/attendance/check-in', {
+            assert.strictEqual(gpsPre.body?.data?.can_check_in, true);
+            const ciGps = await harness.request('POST', '/attendance/check-in', {
                 token: w1Token,
                 body: {
-                    location_proof_token: rawPre.body.data.location_proof_token,
-                    client_nonce: 'nonce_raw_' + crypto.randomUUID(),
+                    lat: branch.lat,
+                    lng: branch.lng,
+                    client_nonce: 'nonce_gps_' + crypto.randomUUID(),
                     work_location_type: 'OFFICE'
                 }
             });
-            assert.strictEqual(ciRaw.status, 200);
-            assert.strictEqual(ciRaw.body?.data?.is_low_trust, 1, `Expected is_low_trust=1 for raw GPS, got ${ciRaw.body?.data?.is_low_trust}`);
+            assert.strictEqual(ciGps.status, 200);
+            assert.strictEqual(ciGps.body?.data?.location_source, 'gps');
+            assert.strictEqual(ciGps.body?.data?.is_low_trust, 0);
         });
 
         // 11. AUD-F01 & TEST-G02: Zalo webhook signature + replay guard + V73 device sessions/reset + notification ID masking
@@ -502,165 +504,186 @@ async function runApiCase(id, name, fn) {
             assert.strictEqual(missingHol.status, 404);
         });
 
-        // 13. V74.1-LOC-01: Single-Exchange Zalo Location Token Guard & Standardized HTTP 400 ZALO_LOCATION_TOKEN_EXPIRED
-        await runApiCase('REG-V741-LOC-01', 'Zalo Graph error (-14014/-213) & replay return HTTP 400 ZALO_LOCATION_TOKEN_EXPIRED and exchange happens once', async () => {
+        // 13. V75 Testcase 1 & 2: Admin configures GPS & Wi-Fi -> Worker checks in/out via GPS or company Wi-Fi with zero token expiration errors
+        await runApiCase('REG-V75-E2E-GPS-WIFI', 'Admin saves GPS & Wi-Fi; worker checks in/out cleanly via GPS radius or company Wi-Fi', async () => {
             await query("DELETE FROM attendance_logs WHERE employee_id = 'TEST_REG_W1'");
             const freshW1Token = await harness.tokenFor('TEST_REG_W1');
-            const co = await harness.request('GET', '/company', { token: freshW1Token });
-            const branch = co.body.data.allowed_locations[0];
-
-            const prevSecret = process.env.ZALO_APP_SECRET;
-            process.env.ZALO_APP_SECRET = 'test_v741_app_secret_key';
-            zaloAdapter.resetMockZaloTokens();
-            let graphCalls = 0;
-
-            zaloAdapter.setCustomZaloGraphFetcher(async (_url, opts) => {
-                graphCalls += 1;
-                const code = opts?.headers?.code || '';
-                if (code === 'graph_expired_loc_token_v741') {
-                    return { error: -14014, message: 'Code is expired or already used' };
-                }
-                return {
-                    error: 0,
-                    data: {
-                        latitude: Number(branch.lat),
-                        longitude: Number(branch.lng),
-                        time: Date.now()
-                    }
-                };
-            });
+            const origCompany = await harness.request('GET', '/company', { token: adminToken });
+            const prevLocations = origCompany.body?.data?.allowed_locations || [];
+            const prevWhitelist = origCompany.body?.data?.office_ip_whitelist || '';
 
             try {
-                // Case A: Graph -14014 -> HTTP 400 + code === 'ZALO_LOCATION_TOKEN_EXPIRED'
-                const expPre = await harness.request('POST', '/attendance/precheck', {
-                    token: freshW1Token,
+                // Admin saves branch GPS coordinates + radius via PUT /company
+                const branch = prevLocations[0] || { id: 'loc_hq_1', name: 'Trụ sở chính Đà Nẵng', lat: 16.0544, lng: 108.2022, radius: 500 };
+                const saveLocRes = await harness.request('PUT', '/company', {
+                    token: adminToken,
                     body: {
-                        zalo_location_token: 'graph_expired_loc_token_v741',
-                        zalo_access_token: 'zalo_at_v741',
-                        work_location_type: 'OFFICE'
+                        allowed_locations: [{ ...branch, lat: 16.0544, lng: 108.2022, radius: 300 }],
+                        office_ip_whitelist: ''
                     }
                 });
-                assert.strictEqual(expPre.status, 400, `Expected HTTP 400 for expired Zalo location token on /precheck, got ${expPre.status}`);
-                assert.strictEqual(expPre.body?.code, 'ZALO_LOCATION_TOKEN_EXPIRED');
-                assert.strictEqual(expPre.body?.data?.can_check_in, false);
-                assert.strictEqual(graphCalls, 1);
+                assert.strictEqual(saveLocRes.status, 200, `Admin save GPS failed: ${saveLocRes.status}`);
 
-                // Case B: Valid Graph token exchanged ONCE at /precheck, replay blocked with 400 WITHOUT hitting Graph API again
-                const validTok = `graph_valid_loc_${crypto.randomUUID()}`;
-                const okPre = await harness.request('POST', '/attendance/precheck', {
+                // Worker inside GPS radius checks IN cleanly without any Zalo token
+                const ciGps = await harness.request('POST', '/attendance/check-in', {
                     token: freshW1Token,
                     body: {
-                        zalo_location_token: validTok,
-                        zalo_access_token: 'zalo_at_v741',
+                        lat: 16.0544,
+                        lng: 108.2022,
+                        client_nonce: 'v75_gps_in_' + crypto.randomUUID(),
                         work_location_type: 'OFFICE'
                     }
                 });
-                assert.strictEqual(okPre.status, 200);
-                assert.strictEqual(okPre.body?.data?.can_check_in, true);
-                assert(okPre.body?.data?.location_proof_token, 'Precheck must issue one-time location_proof_token');
-                assert.strictEqual(graphCalls, 2);
+                assert.strictEqual(ciGps.status, 200, `Worker GPS check-in failed: ${ciGps.status} ${ciGps.body?.message}`);
+                assert.strictEqual(ciGps.body?.data?.location_source, 'gps');
 
-                const replayPre = await harness.request('POST', '/attendance/precheck', {
-                    token: freshW1Token,
-                    body: {
-                        zalo_location_token: validTok,
-                        zalo_access_token: 'zalo_at_v741',
-                        work_location_type: 'OFFICE'
-                    }
+                // Admin saves current company Wi-Fi IP via /company/save-wifi-ip
+                const saveWifiRes = await harness.request('POST', '/company/save-wifi-ip', {
+                    token: adminToken,
+                    body: {}
                 });
-                assert.strictEqual(replayPre.status, 400);
-                assert.strictEqual(replayPre.body?.code, 'ZALO_LOCATION_TOKEN_EXPIRED');
-                assert.strictEqual(graphCalls, 2, 'Replay guard must reject before calling graph.zalo.me again');
+                assert.strictEqual(saveWifiRes.status, 200, `Admin save Wi-Fi failed: ${saveWifiRes.status}`);
+                assert(saveWifiRes.body?.saved_ip, 'Expected saved_ip from /company/save-wifi-ip');
 
-                // Case C: /check-in uses location_proof_token with 0 additional Graph calls; replaying proof rejects with 400 (never 401)
-                const proofTok = okPre.body.data.location_proof_token;
-                const ciOk = await harness.request('POST', '/attendance/check-in', {
+                // Worker outside GPS (HCMC coords or no GPS) checks OUT using company Wi-Fi IP seamlessly
+                const preWifi = await harness.request('POST', '/attendance/precheck', {
+                    token: freshW1Token,
+                    body: { lat: 10.7769, lng: 106.7009, work_location_type: 'OFFICE' }
+                });
+                assert.strictEqual(preWifi.status, 200);
+                assert.strictEqual(preWifi.body?.data?.can_check_in, true);
+                assert.strictEqual(preWifi.body?.data?.matched_wifi, true);
+
+                const coWifi = await harness.request('POST', '/attendance/check-out', {
                     token: freshW1Token,
                     body: {
-                        location_proof_token: proofTok,
-                        client_nonce: 'v741_nonce_' + crypto.randomUUID(),
+                        lat: 10.7769,
+                        lng: 106.7009,
+                        client_nonce: 'v75_wifi_out_' + crypto.randomUUID(),
                         work_location_type: 'OFFICE'
                     }
                 });
-                assert.strictEqual(ciOk.status, 200);
-                assert.strictEqual(graphCalls, 2, 'Check-in via location_proof_token must NOT re-exchange zalo_location_token');
-                assert.strictEqual(ciOk.body?.data?.location_source, 'token');
+                assert.strictEqual(coWifi.status, 200, `Worker Wi-Fi check-out failed: ${coWifi.status} ${coWifi.body?.message}`);
+                assert.strictEqual(coWifi.body?.data?.location_source, 'wifi');
             } finally {
-                zaloAdapter.setCustomZaloGraphFetcher(null);
-                zaloAdapter.resetMockZaloTokens();
-                if (prevSecret === undefined) delete process.env.ZALO_APP_SECRET;
-                else process.env.ZALO_APP_SECRET = prevSecret;
+                await harness.request('PUT', '/company', {
+                    token: adminToken,
+                    body: {
+                        allowed_locations: prevLocations,
+                        office_ip_whitelist: prevWhitelist
+                    }
+                });
             }
         });
 
-        // 14. V74.1-LOC-02: Eligibility & Image validation run BEFORE Zalo token exchange & Cloudinary upload
-        await runApiCase('REG-V741-LOC-02', 'Already checked-in / invalid media rejects BEFORE calling Zalo Graph API or Cloudinary upload', async () => {
-            const freshW1Token = await harness.tokenFor('TEST_REG_W1');
-            const prevSecret = process.env.ZALO_APP_SECRET;
-            process.env.ZALO_APP_SECRET = 'test_v741_app_secret_key';
-            let graphCalls = 0;
+        // 14. V75 Testcase 3 & 4: Persistent 365d session + Logout/Admin-Reset revocation & Bell-only Shared-Device notice (No Popup, Full Name Only)
+        await runApiCase('REG-V75-E2E-PERSISTENT-BELL', '365d persistent login revoked only on logout or admin device reset; shared device sends bell-only full-name alert', async () => {
+            await query("DELETE FROM user_notifications WHERE recipient_ma_nv IN ('TEST_V75_A', 'TEST_V75_B') OR target_ma_nv IN ('TEST_V75_A', 'TEST_V75_B')");
+            await query("DELETE FROM user_device_sessions WHERE user_id IN ('TEST_V75_A', 'TEST_V75_B')");
+            await query("DELETE FROM user_device_logs WHERE employee_id IN ('TEST_V75_A', 'TEST_V75_B')");
+            await query("DELETE FROM attendance_logs WHERE employee_id IN ('TEST_V75_A', 'TEST_V75_B')");
+            await query("DELETE FROM employees WHERE ma_nv IN ('TEST_V75_A', 'TEST_V75_B')");
 
-            zaloAdapter.setCustomZaloGraphFetcher(async () => {
-                graphCalls += 1;
-                return { error: 0, data: { latitude: 16.0544, longitude: 108.2022, time: Date.now() } };
+            const crA = await harness.request('POST', '/employees', {
+                token: adminToken,
+                body: { ma_nv: 'TEST_V75_A', ho_ten: 'Nguyen Van An V75', phone: '0977551101', role: 'worker', luong_cb: 10000000 }
             });
+            assert.strictEqual(crA.status, 201);
+            const passA = crA.body?.one_time_password || '123456';
 
-            const origUpload = cloudinaryService.uploadEvidenceMedia.bind(cloudinaryService);
-            let cloudUploads = 0;
-            cloudinaryService.uploadEvidenceMedia = async (...args) => {
-                cloudUploads += 1;
-                return origUpload(...args);
-            };
+            const crB = await harness.request('POST', '/employees', {
+                token: adminToken,
+                body: { ma_nv: 'TEST_V75_B', ho_ten: 'Tran Thi Binh V75', phone: '0977551102', role: 'worker', luong_cb: 10000000 }
+            });
+            assert.strictEqual(crB.status, 201);
+            const passB = crB.body?.one_time_password || '123456';
 
-            try {
-                // TEST_REG_W1 is already checked in from REG-V741-LOC-01; second IN must reject BEFORE Zalo exchange or Cloudinary upload
-                const snap = 'data:image/png;base64,' + TINY_PNG_BUFFER.toString('base64');
-                const dupCi = await harness.request('POST', '/attendance/check-in', {
-                    token: freshW1Token,
-                    body: {
-                        zalo_location_token: `unused_graph_tok_${crypto.randomUUID()}`,
-                        zalo_access_token: 'zalo_at_v741',
-                        image_snapshot: snap,
-                        client_nonce: 'v741_dup_' + crypto.randomUUID(),
-                        work_location_type: 'OFFICE'
-                    }
-                });
-                assert.strictEqual(dupCi.status, 409, `Expected 409 ALREADY_CHECKED_IN, got ${dupCi.status}`);
-                assert.strictEqual(dupCi.body?.code, 'ALREADY_CHECKED_IN');
-                assert.strictEqual(graphCalls, 0, 'Must NOT burn Zalo locationToken when worker already checked in');
-                assert.strictEqual(cloudUploads, 0, 'Must NOT upload image to Cloudinary when worker already checked in');
+            const sharedDevId = 'dev_v75_shared_' + crypto.randomUUID().slice(0, 12);
 
-                // Even on precheck when worker is ineligible (after clean out), precheck must not exchange token when OUT / locked
-                const preAlreadyOutCheck = await harness.request('POST', '/attendance/check-out', {
-                    token: freshW1Token,
-                    body: {
-                        zalo_location_token: `valid_checkout_tok_${crypto.randomUUID()}`,
-                        zalo_access_token: 'zalo_at_v741',
-                        client_nonce: 'v741_co_' + crypto.randomUUID(),
-                        work_location_type: 'OFFICE'
-                    }
-                });
-                assert.strictEqual(preAlreadyOutCheck.status, 200);
-                assert.strictEqual(graphCalls, 1);
+            const loginA1 = await harness.request('POST', '/login', {
+                body: { identifier: '0977551101', password: passA, device_id: sharedDevId, device_name: 'iPhone 15 Pro' }
+            });
+            assert.strictEqual(loginA1.status, 200, `Login A1 failed: ${loginA1.status} ${loginA1.body?.message}`);
+            const tokA1 = loginA1.body?.data?.token;
+            assert(tokA1, 'Expected JWT token on login A1');
+            assert.strictEqual(loginA1.body?.device_warning, null, 'V75 must not emit popup device_warning on login');
 
-                const blockedPreAfterOut = await harness.request('POST', '/attendance/precheck', {
-                    token: freshW1Token,
-                    body: {
-                        zalo_location_token: `unused_after_out_tok_${crypto.randomUUID()}`,
-                        zalo_access_token: 'zalo_at_v741',
-                        work_location_type: 'OFFICE'
-                    }
-                });
-                assert.strictEqual(blockedPreAfterOut.status, 200);
-                assert.strictEqual(blockedPreAfterOut.body?.data?.error_code, 'ALREADY_CHECKED_OUT');
-                assert.strictEqual(graphCalls, 1, 'Precheck ALREADY_CHECKED_OUT must NOT burn single-use Zalo token');
-            } finally {
-                cloudinaryService.uploadEvidenceMedia = origUpload;
-                zaloAdapter.setCustomZaloGraphFetcher(null);
-                zaloAdapter.resetMockZaloTokens();
-                if (prevSecret === undefined) delete process.env.ZALO_APP_SECRET;
-                else process.env.ZALO_APP_SECRET = prevSecret;
-            }
+            // Verify 365d JWT TTL
+            const jwtPayload = JSON.parse(Buffer.from(tokA1.split('.')[1], 'base64url').toString('utf8'));
+            const ttlSec = Number(jwtPayload.exp) - Math.floor(Date.now() / 1000);
+            assert(ttlSec >= 364 * 86400, `Expected ~365d persistent JWT TTL, got ${ttlSec}s`);
+
+            // Second session login for A (simulates second device or re-open)
+            const loginA2 = await harness.request('POST', '/login', {
+                body: { identifier: '0977551101', password: passA, device_id: 'dev_v75_second_' + crypto.randomUUID().slice(0, 8), device_name: 'Samsung S24' }
+            });
+            assert.strictEqual(loginA2.status, 200, `Login A2 failed: ${loginA2.status}`);
+            const tokA2 = loginA2.body?.data?.token;
+
+            // Repeated /me hydration works seamlessly without rotating/expiring token
+            const me1 = await harness.request('GET', '/me', { token: tokA1 });
+            const me2 = await harness.request('GET', '/me', { token: tokA1 });
+            assert.strictEqual(me1.status, 200);
+            assert.strictEqual(me2.status, 200);
+
+            // Employee B logs in on the SAME sharedDevId -> no blocking, no popup, gentle bell notice for B with A's full name only!
+            const loginB = await harness.request('POST', '/login', {
+                body: { identifier: '0977551102', password: passB, device_id: sharedDevId, device_name: 'iPhone 15 Pro' }
+            });
+            assert.strictEqual(loginB.status, 200, `Login B failed: ${loginB.status}`);
+            assert.strictEqual(loginB.body?.device_warning, null, 'Shared device login must NOT trigger popup');
+            const tokB = loginB.body?.data?.token;
+
+            const co = await harness.request('GET', '/company', { token: tokB });
+            const branch = co.body.data.allowed_locations[0];
+            const ciB = await harness.request('POST', '/attendance/check-in', {
+                token: tokB,
+                body: {
+                    lat: branch.lat,
+                    lng: branch.lng,
+                    device_id: sharedDevId,
+                    device_name: 'iPhone 15 Pro',
+                    client_nonce: 'v75_shared_ci_' + crypto.randomUUID(),
+                    work_location_type: 'OFFICE'
+                }
+            });
+            assert.strictEqual(ciB.status, 200, `Shared device check-in must remain unblocked: ${ciB.status}`);
+            assert.strictEqual(ciB.body?.device_warning, null, 'Shared device check-in must NOT emit popup device_warning');
+
+            const notifB = await harness.request('GET', '/notifications/my', { token: tokB });
+            assert.strictEqual(notifB.status, 200);
+            const bellItemsB = notifB.body?.data?.notifications || [];
+            const sharedBellB = bellItemsB.find((n) => n.type === 'DEVICE_SHARED_NOTICE');
+            assert(sharedBellB, `Expected gentle DEVICE_SHARED_NOTICE in worker Bell, got ${JSON.stringify(bellItemsB)}`);
+            assert(sharedBellB.message.includes('Nguyen Van An V75'), 'Bell notice must use peer full name');
+            assert(!sharedBellB.message.includes('TEST_V75_A') && !sharedBellB.title.includes('TEST_V75_A'), 'Bell notice must NOT expose peer login ID');
+
+            // Logout A1 -> revokes ONLY A1 token, A2 stays valid until Admin device reset
+            const logoutRes = await harness.request('POST', '/auth/logout', {
+                token: tokA1,
+                body: { device_id: sharedDevId }
+            });
+            assert.strictEqual(logoutRes.status, 200);
+            const revokedMe1 = await harness.request('GET', '/me', { token: tokA1 });
+            assert.strictEqual(revokedMe1.status, 401, 'Token after explicit logout must return 401');
+            const stillAliveA2 = await harness.request('GET', '/me', { token: tokA2 });
+            assert.strictEqual(stillAliveA2.status, 200, 'Second session must remain logged in until Admin resets devices or it logs out');
+
+            // Admin per-user Reset Devices -> revokes A2 token via token_version++
+            const adminResetA = await harness.request('POST', '/admin/devices/reset/TEST_V75_A', {
+                token: adminToken,
+                body: {}
+            });
+            assert.strictEqual(adminResetA.status, 200);
+            const revokedMe2 = await harness.request('GET', '/me', { token: tokA2 });
+            assert.strictEqual(revokedMe2.status, 401, 'Token after Admin Reset Devices must be revoked (401)');
+
+            // Cleanup extra seeded employees cleanly
+            await query("DELETE FROM user_notifications WHERE recipient_ma_nv IN ('TEST_V75_A', 'TEST_V75_B') OR target_ma_nv IN ('TEST_V75_A', 'TEST_V75_B')");
+            await query("DELETE FROM user_device_sessions WHERE user_id IN ('TEST_V75_A', 'TEST_V75_B')");
+            await query("DELETE FROM user_device_logs WHERE employee_id IN ('TEST_V75_A', 'TEST_V75_B')");
+            await query("DELETE FROM attendance_logs WHERE employee_id IN ('TEST_V75_A', 'TEST_V75_B')");
+            await query("DELETE FROM employees WHERE ma_nv IN ('TEST_V75_A', 'TEST_V75_B')");
         });
 
         console.table(results);

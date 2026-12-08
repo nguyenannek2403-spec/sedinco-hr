@@ -118,39 +118,25 @@ export const realSdkAdapter = {
   },
 
   async getLocation() {
-    let token = "";
     let sdkError = null;
     const insideZalo = isInsideZaloRuntime();
 
+    // 1. Thử lấy tọa độ trực tiếp từ Zalo SDK nếu runtime hỗ trợ trả về lat/lng sẵn
     if (insideZalo && typeof zmpGetLocation === "function") {
       try {
         const data = await zmpGetLocation({});
-        if (data && data.token) {
-          token = data.token;
-        } else if (typeof data === "string") {
-          token = data;
-        }
-        if (data && typeof data === "object" && data.latitude && data.longitude) {
+        if (data && typeof data === "object" && Number.isFinite(Number(data.latitude)) && Number.isFinite(Number(data.longitude))) {
           return {
-            token,
             latitude: Number(data.latitude),
             longitude: Number(data.longitude),
             accuracy: data.accuracy !== undefined ? Number(data.accuracy) : null,
             source: "zmp"
           };
         }
-        // V74.1: Inside Zalo Mini App, return token immediately without stalling 5s on browser navigator.geolocation
-        if (token) {
-          return {
-            token,
-            source: "zmp_token_only"
-          };
-        }
       } catch (err) {
         sdkError = err;
         const rawCode = Number(err?.code);
         const msg = String(err?.message || "").toLowerCase();
-        // Nếu người dùng từ chối quyền (-201, -1401, -1004) hoặc chưa được Zalo cấp quyền API, trả lỗi rõ để service xử lý
         if (
           rawCode === -201 ||
           rawCode === -1401 ||
@@ -161,7 +147,7 @@ export const realSdkAdapter = {
           throw {
             code: rawCode || "LOCATION_PERMISSION_DENIED",
             sdkCode: rawCode,
-            message: "Ứng dụng chưa được cấp quyền truy cập vị trí. Vui lòng bật quyền Vị trí trong cài đặt Zalo.",
+            message: "Ứng dụng chưa được cấp quyền truy cập vị trí. Vui lòng bật quyền Vị trí trên điện thoại hoặc kết nối Wi-Fi công ty.",
             raw: err
           };
         }
@@ -169,38 +155,33 @@ export const realSdkAdapter = {
       }
     }
 
-    // Trong môi trường web / fallback khi Zalo chưa bật native token: dùng Web Geolocation API của trình duyệt (CHỈ khi được gọi từ hành động người dùng)
+    // 2. Lấy trực tiếp GPS chuẩn thiết bị (enableHighAccuracy: true, timeout: 10000ms) — KHÔNG phụ thuộc token xoay vòng
     if (typeof navigator !== "undefined" && navigator.geolocation) {
       try {
         const pos = await new Promise((resolve, reject) => {
           navigator.geolocation.getCurrentPosition(resolve, reject, {
-            timeout: 5000,
+            timeout: 10000,
             enableHighAccuracy: true,
             maximumAge: 0
           });
         });
         return {
-          ...(token ? { token } : {}),
           latitude: Number(pos.coords.latitude),
           longitude: Number(pos.coords.longitude),
           accuracy: pos.coords.accuracy !== undefined ? Number(pos.coords.accuracy) : null,
-          source: token ? "zmp_with_geo" : "browser_geolocation"
+          source: "browser_geolocation"
         };
       } catch (geoErr) {
         if (!sdkError) sdkError = geoErr;
         if (geoErr?.code === 1) {
           throw {
             code: "LOCATION_PERMISSION_DENIED",
-            message: "Trình duyệt hoặc thiết bị đã từ chối quyền truy cập vị trí.",
+            message: "Thiết bị chưa cấp quyền truy cập vị trí. Vui lòng bật định vị GPS hoặc kết nối Wi-Fi công ty.",
             raw: geoErr
           };
         }
         console.warn("[RealSDK] navigator.geolocation failed:", geoErr);
       }
-    }
-
-    if (token) {
-      return { token, source: "zmp_token_only" };
     }
 
     const rawCode = Number(sdkError?.code);

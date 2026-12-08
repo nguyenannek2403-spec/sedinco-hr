@@ -97,7 +97,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
   const [activeRole, setActiveRole] = useState(ROLES.WORKER);
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [skippedPasswordChange, setSkippedPasswordChange] = useState(false);
-  const [deviceWarning, setDeviceWarning] = useState(null);
   const [isHydratingSession, setIsHydratingSession] = useState(true);
   const [sessionNetworkError, setSessionNetworkError] = useState("");
   const [recentUsernames, setRecentUsernames] = useState(() => loadRecentUsernamesSync());
@@ -125,7 +124,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     setActiveRole(ROLES.WORKER);
     setMustChangePassword(false);
     setSkippedPasswordChange(false);
-    setDeviceWarning(null);
     setSessionNetworkError("");
     setIsHydratingSession(false);
     if (showRevokedError && reasonMsg) {
@@ -141,10 +139,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
       await saveSkipPasswordChange(userKey, true);
     }
   }, [currentUser]);
-
-  const dismissDeviceWarning = useCallback(() => {
-    setDeviceWarning(null);
-  }, []);
 
   // Tự động kiểm tra JWT từ nativeStorage khi mở app -> gọi GET /api/me để xác thực token_version, role & permissions mới nhất
   const hydrateSession = useCallback(async () => {
@@ -323,7 +317,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
       setActiveRole(ROLES.WORKER);
       setMustChangePassword(false);
       setSkippedPasswordChange(false);
-      setDeviceWarning(null);
       setSessionNetworkError("");
       setLoginError("");
     } catch (e) {
@@ -405,9 +398,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
           await saveSkipPasswordChange(userKey, false);
         }
         const updatedRecents = await pushRecentUsername(rawIdentifier);
-        const rawDevWarn = res.device_warning || rawUser.device_warning || null;
-        // V73: Chỉ giữ cảnh báo thiết bị khi thực sự có gian lận SHARED_DEVICE (không hiện popup cho NEW_DEVICE)
-        const devWarn = rawDevWarn && String(rawDevWarn.type || "").toUpperCase() === "SHARED_DEVICE" ? rawDevWarn : null;
 
         setRecentUsernames(updatedRecents);
         setSessionNetworkError("");
@@ -415,8 +405,7 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
         setActiveRole(resolvedRole);
         setMustChangePassword(safeUser.must_change_password);
         setSkippedPasswordChange(false);
-        setDeviceWarning(devWarn);
-        return { ...safeUser, device_warning: devWarn };
+        return safeUser;
       } else {
         const msg = res?.message || "Tài khoản hoặc mật khẩu không chính xác!";
         setLoginError(msg);
@@ -470,8 +459,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     setMustChangePassword,
     skippedPasswordChange,
     skipPasswordChange,
-    deviceWarning,
-    dismissDeviceWarning,
     isHydratingSession,
     sessionNetworkError,
     retrySessionHydration: hydrateSession,

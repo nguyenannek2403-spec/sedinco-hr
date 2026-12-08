@@ -76,8 +76,7 @@ export default function DesktopDashboard({
   onClearCache,
   onUserUpdated,
   showToast,
-  onChangePasswordRequest,
-  onDeviceWarning
+  onChangePasswordRequest
 }) {
   const [currentTab, setCurrentTab] = useState(() => {
     const r = activeRole || currentUser?.role;
@@ -532,7 +531,6 @@ export default function DesktopDashboard({
                     <OneTouchCheckIn
                       currentUser={currentUser}
                       showToast={showToast}
-                      onDeviceWarning={onDeviceWarning}
                       onCheckInSuccess={(res) => {
                         setRefreshTick((t) => t + 1);
                         if (showToast && res?.autoShiftMsg) {

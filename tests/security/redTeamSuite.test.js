@@ -228,14 +228,13 @@ async function probe(id, category, title, fn) {
             };
         });
 
-        // RT-10: Tampered / Invalid zalo_location_token silently downgraded to raw GPS!
-        await probe('RT-ATT-01', 'Attendance Integrity', 'Invalid/tampered zalo_location_token falls back to raw GPS instead of rejecting', async () => {
+        // RT-10: V75 Lightweight GPS/Wi-Fi Attendance Integrity — Out-of-geofence without company Wi-Fi must reject
+        await probe('RT-ATT-01', 'Attendance Integrity', 'Out-of-geofence coordinates without company Wi-Fi must be blocked (400 OUT_OF_GEOFENCE)', async () => {
             const ci = await harness.request('POST', '/attendance/check-in', {
                 token: w1Token,
                 body: {
-                    lat: 16.0544,
-                    lng: 108.2022,
-                    zalo_location_token: 'tampered_invalid_zalo_token_xyz',
+                    lat: 10.7769,
+                    lng: 106.7009,
                     client_nonce: 'nonce_' + crypto.randomUUID(),
                     work_location_type: 'OFFICE'
                 }
@@ -243,7 +242,7 @@ async function probe(id, category, title, fn) {
             return {
                 result: [400, 401, 403].includes(ci.status) ? 'DEFENDED' : 'VULNERABLE',
                 httpStatus: ci.status,
-                detail: `Check-in with invalid zalo_location_token -> HTTP ${ci.status} (location_source=${ci.body?.data?.location_source || ci.body?.message})`
+                detail: `Check-in out of geofence without company Wi-Fi -> HTTP ${ci.status} (${ci.body?.code || ci.body?.message})`
             };
         });
 

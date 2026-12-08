@@ -22,14 +22,12 @@ function checkBankLookupRateLimit(actorKey, maxPerMinute = 25) {
     return true;
 }
 
-function safeDecodeHeader(rawHeader) {
-    if (!rawHeader) return null;
-    const rawStr = String(rawHeader).trim();
-    if (!rawStr) return null;
+function safeDecodeHeaderValue(rawVal) {
+    if (!rawVal) return null;
     try {
-        return decodeURIComponent(rawStr);
+        return decodeURIComponent(String(rawVal));
     } catch {
-        return rawStr;
+        return String(rawVal);
     }
 }
 
@@ -42,7 +40,7 @@ class AuthController {
             const ip = req.clientIp || req.ip || (req.socket && req.socket.remoteAddress) || '127.0.0.1';
             const result = await authService.employeeLogin(identifier, password, ip, {
                 device_id: device_id || req.headers['x-device-id'] || null,
-                device_name: device_name || safeDecodeHeader(req.headers['x-device-name']),
+                device_name: device_name || safeDecodeHeaderValue(req.headers['x-device-name']),
                 device_info,
                 user_agent: req.headers['user-agent'] || ''
             });
@@ -52,7 +50,7 @@ class AuthController {
             }
             return res.json({
                 success: true,
-                device_warning: result.device_warning || result.data?.device_warning || null,
+                device_warning: null,
                 data: result.data
             });
         } catch (err) {
@@ -67,7 +65,7 @@ class AuthController {
             const ip = req.clientIp || req.ip || (req.socket && req.socket.remoteAddress) || '127.0.0.1';
             const result = await authService.adminLogin(username, password, ip, {
                 device_id: device_id || req.headers['x-device-id'] || null,
-                device_name: device_name || safeDecodeHeader(req.headers['x-device-name']),
+                device_name: device_name || safeDecodeHeaderValue(req.headers['x-device-name']),
                 device_info,
                 user_agent: req.headers['user-agent'] || ''
             });
@@ -289,9 +287,14 @@ class AuthController {
         try {
             const body = req.body || {};
             const deviceId = body.device_id || req.headers['x-device-id'] || null;
+            const authHeader = req.headers['authorization'];
+            const token = authHeader && authHeader.startsWith('Bearer ')
+                ? authHeader.substring(7).trim()
+                : (req.headers['x-access-token'] || null);
             const result = await authService.logout(req.user, {
                 device_id: deviceId,
-                ip_address: req.clientIp || req.ip || ''
+                ip_address: req.clientIp || req.ip || '',
+                token
             });
             return res.json(result);
         } catch (err) {

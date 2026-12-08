@@ -58,8 +58,7 @@ export default function OneTouchCheckIn({
   onCheckInSuccess,
   onOpenFixCheckoutRequest,
   isLockedPeriod = false,
-  showToast = null,
-  onDeviceWarning = null
+  showToast = null
 }) {
   const { isDark } = useTheme();
   const [lastCheckAction, setLastCheckAction] = useState(null);
@@ -379,12 +378,6 @@ export default function OneTouchCheckIn({
           isFieldWorkMode,
           fieldNote,
           actionType,
-          onTokenRefreshing: (refreshMsg) => {
-            if (activeFlightIdRef.current === myFlightId) {
-              setStage(STAGES.LOCATING);
-              setStatusMessage(refreshMsg || "Đang làm mới vị trí Zalo...");
-            }
-          },
           onStageChange: (nextStageKey, nextMsg) => {
             if (activeFlightIdRef.current !== myFlightId) return;
             if (nextStageKey === "LOCATING") setStage(STAGES.LOCATING);
@@ -453,9 +446,7 @@ export default function OneTouchCheckIn({
         setStage(STAGES.ERROR);
         setErrorMessage(flowOutcome?.message || "Chưa hoàn tất kiểm tra chấm công.");
         setErrorDetails(
-          flowOutcome?.errorCode === "ZALO_LOCATION_TOKEN_EXPIRED"
-            ? "Hãy bấm Thử lại để hệ thống lấy mã vị trí GPS Zalo mới ngay lập tức (không mất chế độ & ghi chú hiện tại)."
-            : "Nếu bạn đang làm việc ngoài công trình, hãy chọn mục Đi công trình và bấm chấm công lại."
+          "Vui lòng bật Vị trí (GPS) trong phạm vi công ty hoặc kết nối Wi-Fi văn phòng (hoặc chọn mục Đi công trình)."
         );
         return;
       }
@@ -501,20 +492,6 @@ export default function OneTouchCheckIn({
       setStatusMessage(serverMsg);
       completedSuccess = true;
       endCheckInTap(true);
-
-      const devWarn = result?.device_warning || result?.data?.device_warning || null;
-      if (devWarn) {
-        if (typeof onDeviceWarning === "function") {
-          try {
-            onDeviceWarning(devWarn);
-          } catch {}
-        } else if (typeof showToast === "function") {
-          showToast(
-            devWarn.user_message || devWarn.message || "Phát hiện chấm công từ thiết bị khác thiết bị chính.",
-            "warning"
-          );
-        }
-      }
 
       // Step 5: Async post-tasks chạy bất đồng bộ sau khi check-in/out 200 OK
       Promise.resolve()

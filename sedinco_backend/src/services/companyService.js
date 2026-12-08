@@ -61,7 +61,7 @@ function toFiniteNumber(val, fallback) {
     return Number.isFinite(num) ? num : fallback;
 }
 
-function validateNumberRange(rawVal, { label, min, max, integer = false }) {
+function validateNumberRange(rawVal, { label, min, max, integer = false, decimals = 2 }) {
     const num = parseStrictDecimal(rawVal);
     if (!Number.isFinite(num)) {
         throw createValidationError(`${label} không hợp lệ (vui lòng nhập số hợp lệ)!`);
@@ -72,7 +72,9 @@ function validateNumberRange(rawVal, { label, min, max, integer = false }) {
     if (max !== undefined && num > max) {
         throw createValidationError(`${label} không được vượt quá ${String(max).replace('.', ',')}!`);
     }
-    return integer ? Math.round(num) : Math.round(num * 100) / 100;
+    if (integer) return Math.round(num);
+    const factor = Math.pow(10, Math.max(0, Number(decimals) || 2));
+    return Math.round(num * factor) / factor;
 }
 
 function parseTimeMinutes(rawTime, label) {
@@ -118,12 +120,14 @@ function sanitizeLocationsList(items, defaultLat = 16.0544, defaultLng = 108.202
                 lat = validateNumberRange(item.lat ?? defaultLat, {
                     label: `Vĩ độ điểm #${idx + 1}`,
                     min: -90,
-                    max: 90
+                    max: 90,
+                    decimals: 8
                 });
                 lng = validateNumberRange(item.lng ?? defaultLng, {
                     label: `Kinh độ điểm #${idx + 1}`,
                     min: -180,
-                    max: 180
+                    max: 180,
+                    decimals: 8
                 });
                 const rawRad = parseStrictDecimal(item.radius ?? defaultRadius);
                 if (!Number.isFinite(rawRad) || rawRad <= 0) {
@@ -389,14 +393,16 @@ class CompanyService {
                 columnUpdates.latitude = validateNumberRange(payload.latitude, {
                     label: 'Vĩ độ GPS',
                     min: -90,
-                    max: 90
+                    max: 90,
+                    decimals: 8
                 });
             }
             if (payload.longitude !== undefined) {
                 columnUpdates.longitude = validateNumberRange(payload.longitude, {
                     label: 'Kinh độ GPS',
                     min: -180,
-                    max: 180
+                    max: 180,
+                    decimals: 8
                 });
             }
             if (payload.radius_meters !== undefined || payload.geofence_radius !== undefined) {

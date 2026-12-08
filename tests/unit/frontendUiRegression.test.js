@@ -516,52 +516,59 @@ async function runCase(id, name, fn) {
     assert(holidaysSrc.includes('text-base sm:text-[14px]') && holidaysSrc.includes('min-h-[44px]'), 'HolidaysTab inputs enforce >=16px mobile text & 44px height');
   });
 
-  await runCase('FE-V741-01', 'Attendance flow fetches accessToken first, avoids 5s geolocation stall in Zalo, auto-retries 1x on expired token & enforces single-flight mutex', async () => {
+  await runCase('FE-V75-01', 'V75 uses direct GPS/Wi-Fi attendance without expiring tokens and removes all shared-device popups', () => {
     const adapterSrc = fs.readFileSync(path.join(frontendRoot, 'src/adapters/zmp/realSdkAdapter.js'), 'utf8');
     assert(
-      adapterSrc.includes('source: "zmp_token_only"') &&
-        adapterSrc.indexOf('source: "zmp_token_only"') < adapterSrc.indexOf('navigator.geolocation.getCurrentPosition'),
-      'realSdkAdapter must return valid Zalo locationToken immediately inside Zalo without stalling on navigator.geolocation'
+      adapterSrc.includes('navigator.geolocation.getCurrentPosition') && !adapterSrc.includes('zmp_token_only'),
+      'realSdkAdapter must acquire direct device coordinates without zmp_token_only short-circuit'
+    );
+
+    const locSvcSrc = fs.readFileSync(path.join(frontendRoot, 'src/services/zalo-location.service.js'), 'utf8');
+    assert(
+      locSvcSrc.includes('acquireDirectDeviceGps') && !locSvcSrc.includes('locationToken:'),
+      'zalo-location.service must expose acquireDirectDeviceGps without token fields'
+    );
+
+    const companyTabSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/desktop/CompanySettingsTab.jsx'), 'utf8');
+    assert(
+      companyTabSrc.includes('acquireDirectDeviceGps'),
+      'CompanySettingsTab must acquire Admin branch GPS via direct GPS helper'
     );
 
     const attServiceSrc = fs.readFileSync(path.join(frontendRoot, 'src/services/attendance.service.js'), 'utf8');
     assert(
-      attServiceSrc.lastIndexOf('silentResolveZaloToken()') > 0 &&
-        attServiceSrc.lastIndexOf('runSingleAttendanceAttempt({') > attServiceSrc.lastIndexOf('silentResolveZaloToken()'),
-      'attendance.service.js must resolve accessToken & deviceIdentity BEFORE calling getLocation()'
-    );
-    assert(
-      attServiceSrc.includes('MAX_TOKEN_ATTEMPTS = 2') &&
-        attServiceSrc.includes('ZALO_LOCATION_TOKEN_EXPIRED') &&
-        attServiceSrc.includes('onTokenRefreshing'),
-      'attendance.service.js must auto-retry max 1x with fresh locationToken when expired'
+      !attServiceSrc.includes('zalo_location_token') &&
+        !attServiceSrc.includes('location_proof_token') &&
+        !attServiceSrc.includes('ZALO_LOCATION_TOKEN_EXPIRED') &&
+        !attServiceSrc.includes('silentResolveZaloToken'),
+      'attendance.service.js must use direct GPS + Wi-Fi without rotating/expiring Zalo location tokens'
     );
 
-    const { isRetryableLocationTokenError, extractAttendanceErrorInfo } = loadFrontendModule(
-      'src/services/attendance.service.js'
-    );
-    assert.strictEqual(isRetryableLocationTokenError('ZALO_LOCATION_TOKEN_EXPIRED'), true);
-    assert.strictEqual(isRetryableLocationTokenError('ZALO_TOKEN_ALREADY_USED'), true);
-    assert.strictEqual(isRetryableLocationTokenError('LOCATION_PROOF_EXPIRED'), true);
-    assert.strictEqual(isRetryableLocationTokenError('LOCATION_PROOF_USER_MISMATCH', 'Chứng chỉ vị trí không khớp với tài khoản nhân viên đang chấm công!'), false);
-    assert.strictEqual(
-      isRetryableLocationTokenError('', 'Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới'),
-      true
-    );
+    const { extractAttendanceErrorInfo } = loadFrontendModule('src/services/attendance.service.js');
     const parsedErr = extractAttendanceErrorInfo({
       status: 400,
       message: 'Wrapped message',
-      data: { code: 'ZALO_LOCATION_TOKEN_EXPIRED', message: 'Backend expired msg' }
+      data: { code: 'OUT_OF_GEOFENCE', message: 'Ngoài phạm vi GPS công ty' }
     });
-    assert.strictEqual(parsedErr.code, 'ZALO_LOCATION_TOKEN_EXPIRED');
-    assert.strictEqual(parsedErr.message, 'Backend expired msg');
+    assert.strictEqual(parsedErr.code, 'OUT_OF_GEOFENCE');
+    assert.strictEqual(parsedErr.message, 'Ngoài phạm vi GPS công ty');
 
+    const pagesSrc = fs.readFileSync(path.join(frontendRoot, 'src/pages/index.jsx'), 'utf8');
     const oneTouchSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/OneTouchCheckIn.jsx'), 'utf8');
+    const workerDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerDashboard.jsx'), 'utf8');
+    const useAuthSrc = fs.readFileSync(path.join(frontendRoot, 'src/hooks/useAuth.js'), 'utf8');
+    assert(
+      !pagesSrc.includes('soft-device-warning-modal') &&
+        !oneTouchSrc.includes('onDeviceWarning') &&
+        !workerDashSrc.includes('onDeviceWarning') &&
+        !useAuthSrc.includes('deviceWarning'),
+      'All shared-device warning popups/handlers must be completely removed from employee UI'
+    );
     assert(
       oneTouchSrc.includes('isSubmittingRef') &&
         oneTouchSrc.includes('activeFlightIdRef') &&
         oneTouchSrc.includes('disabled={isActionBusy}'),
-      'OneTouchCheckIn must enforce single-flight mutex via isSubmittingRef & lock retry buttons while in-flight'
+      'OneTouchCheckIn preserves single-flight submit mutex and retry lock'
     );
   });
 

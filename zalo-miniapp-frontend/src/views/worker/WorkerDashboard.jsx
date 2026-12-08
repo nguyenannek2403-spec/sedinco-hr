@@ -33,8 +33,7 @@ export default function WorkerDashboard({
   onLogout,
   showToast,
   onChangePasswordRequest,
-  onUserUpdated,
-  onDeviceWarning = null
+  onUserUpdated
 }) {
   const { isDark } = useTheme();
   const [activeTab, setActiveTab] = useState("checkin");
@@ -230,7 +229,6 @@ export default function WorkerDashboard({
               key={`worker-checkin-${checkInSyncKey}`}
               currentUser={currentUser}
               showToast={showToast}
-              onDeviceWarning={onDeviceWarning}
               onCheckInSuccess={(res) => {
                 setRefreshTick((t) => t + 1);
                 fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });

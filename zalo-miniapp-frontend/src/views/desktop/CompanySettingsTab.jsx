@@ -894,7 +894,7 @@ export default function CompanySettingsTab({ showToast }) {
   const handleUseCurrentGps = async (idx) => {
     setDetectingLocIdx(idx);
     try {
-      const locRes = await zaloLocationService.acquireVerifiedLocation({
+      const locRes = await zaloLocationService.acquireDirectDeviceGps({
         requestPermissionIfNeeded: true,
         timeoutMs: 10000
       });
@@ -903,7 +903,7 @@ export default function CompanySettingsTab({ showToast }) {
       if (!locRes.ok || !Number.isFinite(rawLat) || !Number.isFinite(rawLng)) {
         notify(
           locRes?.message ||
-            "Thiết bị chưa trả về được tọa độ vị trí hiện tại. Vui lòng nhập tay hoặc thử lại.",
+            "Thiết bị chưa trả về được tọa độ vị trí hiện tại. Vui lòng bật GPS hoặc nhập tay Vĩ độ / Kinh độ.",
           "error"
         );
         return;
@@ -915,7 +915,7 @@ export default function CompanySettingsTab({ showToast }) {
         next[idx] = { ...next[idx], lat, lng };
         return { ...prev, allowed_locations: next };
       });
-      notify("Đã cập nhật tọa độ GPS hiện tại! Hãy bấm Lưu thay đổi.");
+      notify("Đã lấy tọa độ GPS hiện tại! Hãy bấm Lưu thay đổi để áp dụng.");
     } catch (err) {
       notify(
         err?.message || "Không thể lấy vị trí. Hãy kiểm tra quyền truy cập vị trí trên thiết bị.",

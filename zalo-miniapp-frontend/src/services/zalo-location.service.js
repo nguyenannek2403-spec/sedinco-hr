@@ -4,31 +4,25 @@ import {
   createServiceResult,
   isZaloMiniAppRuntime,
   withSdkTimeout,
-  withSafeRetry,
   mapZaloSdkError,
   checkScopePermission,
   ensureScopePermission
 } from "./zalo-sdk-core";
 
 /**
- * Zalo Location Service (Phase 1 Smart Attendance):
- * - Kiểm tra quyền scope.userLocation trước khi gọi getLocation().
- * - KHÔNG bao giờ gọi định vị ngầm khi mở ứng dụng — chỉ gọi khi nhân viên chủ động bấm Chấm công hoặc Admin bấm Lấy tọa độ chi nhánh.
- * - KHÔNG bao giờ giả lập tọa độ GPS thật khi quyền bị từ chối hoặc chưa được cấp.
+ * Zalo Location Service (V75 Direct GPS without expiring tokens):
+ * - Lấy trực tiếp tọa độ GPS chuẩn của thiết bị (latitude, longitude) hoặc fallback Wi-Fi công ty tại Backend.
+ * - KHÔNG dùng cơ chế locationToken hết hạn hay gọi API đổi token phức tạp.
  */
 
 export async function getLocationPermissionStatus() {
   return checkScopePermission("scope.userLocation");
 }
 
-export async function acquireVerifiedLocation({
-  requestPermissionIfNeeded = true,
-  skipScopeCheck = false,
-  timeoutMs = 9000
-} = {}) {
+export async function acquireDirectDeviceGps({ requestPermissionIfNeeded = true, timeoutMs = 10000 } = {}) {
   const insideZalo = isZaloMiniAppRuntime();
 
-  if (insideZalo && !skipScopeCheck) {
+  if (insideZalo) {
     const scopeCheck = await ensureScopePermission("scope.userLocation", {
       requestIfNeeded: requestPermissionIfNeeded
     });
@@ -37,11 +31,47 @@ export async function acquireVerifiedLocation({
     }
   }
 
-  try {
-    // Gọi trực tiếp zmpAdapter.getLocation() mới mỗi lần bấm, tuyệt đối không cache hay dùng lại token cũ
-    const loc = await withSdkTimeout(() => zmpAdapter.getLocation(), timeoutMs, "getLocation");
+  // Luôn ưu tiên lấy trực tiếp từ navigator.geolocation (enableHighAccuracy: true, timeout: 10000ms)
+  if (typeof navigator !== "undefined" && navigator.geolocation) {
+    try {
+      const pos = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: timeoutMs,
+          maximumAge: 0
+        });
+      });
+      const lat = Number(pos?.coords?.latitude);
+      const lng = Number(pos?.coords?.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return createServiceResult({
+          state: SDK_STATES.SUCCESS,
+          data: {
+            latitude: lat,
+            longitude: lng,
+            accuracy: pos?.coords?.accuracy !== undefined && pos?.coords?.accuracy !== null
+              ? Number(pos.coords.accuracy)
+              : null,
+            isMock: Boolean(pos?.coords?.accuracy !== undefined && Number(pos.coords.accuracy) < 0),
+            source: "browser_geolocation"
+          }
+        });
+      }
+    } catch (geoErr) {
+      if (geoErr?.code === 1) {
+        return createServiceResult({
+          state: SDK_STATES.PERMISSION_DENIED,
+          errorCode: "LOCATION_PERMISSION_DENIED",
+          message: "Trình duyệt hoặc thiết bị đã từ chối quyền vị trí. Vui lòng bật GPS để lấy tọa độ.",
+          canRetry: true
+        });
+      }
+      // Tiếp tục thử fallback qua zmpAdapter.getLocation() bên dưới
+    }
+  }
 
-    const hasToken = Boolean(loc?.token);
+  try {
+    const loc = await withSdkTimeout(() => zmpAdapter.getLocation(), timeoutMs, "getLocation");
     const lat = loc?.latitude !== undefined && loc?.latitude !== null && Number.isFinite(Number(loc.latitude))
       ? Number(loc.latitude)
       : null;
@@ -49,11 +79,11 @@ export async function acquireVerifiedLocation({
       ? Number(loc.longitude)
       : null;
 
-    if (!hasToken && (lat === null || lng === null)) {
+    if (lat === null || lng === null) {
       return createServiceResult({
-        state: insideZalo ? SDK_STATES.PENDING_ZALO_APPROVAL : SDK_STATES.ERROR,
+        state: SDK_STATES.ERROR,
         errorCode: "EMPTY_LOCATION",
-        message: "Chưa nhận được tọa độ GPS hoặc token vị trí từ thiết bị. Vui lòng bật GPS / quyền vị trí hoặc kết nối Wi-Fi nội bộ.",
+        message: "Thiết bị chưa trả về tọa độ GPS. Vui lòng bật Vị trí trên điện thoại hoặc nhập tay tọa độ.",
         canRetry: true
       });
     }
@@ -61,7 +91,6 @@ export async function acquireVerifiedLocation({
     return createServiceResult({
       state: SDK_STATES.SUCCESS,
       data: {
-        locationToken: loc?.token || "",
         latitude: lat,
         longitude: lng,
         accuracy: loc?.accuracy !== undefined && loc?.accuracy !== null ? Number(loc.accuracy) : null,
@@ -70,12 +99,17 @@ export async function acquireVerifiedLocation({
       }
     });
   } catch (err) {
-    return createServiceResult(mapZaloSdkError(err, "Không thể lấy vị trí hiện tại."));
+    return createServiceResult(mapZaloSdkError(err, "Chưa lấy được tọa độ GPS hiện tại. Vui lòng bật Vị trí trên thiết bị."));
   }
+}
+
+export async function acquireVerifiedLocation(options = {}) {
+  return acquireDirectDeviceGps(options);
 }
 
 export const zaloLocationService = {
   getLocationPermissionStatus,
+  acquireDirectDeviceGps,
   acquireVerifiedLocation
 };
 

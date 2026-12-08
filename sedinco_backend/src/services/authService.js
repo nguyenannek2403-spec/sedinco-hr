@@ -5,6 +5,7 @@ const {
     sanitizeUserResponse,
     resolveUserRole,
     generateToken,
+    revokeAuthToken,
     logAuditEvent,
     getAccountantPermissions,
     invalidateUserCache,
@@ -507,17 +508,16 @@ class AuthService {
         } else {
             await notificationService.clearPasswordReminderNotification(emp.ma_nv).catch(() => {});
         }
-        const deviceWarning = devActivity?.deviceWarning || null;
-
+        // V75: Không trả device_warning gây bật popup trên UI nhân viên; cảnh báo nhẹ nhàng gửi qua Chuông thông báo
         return { 
             success: true, 
-            device_warning: deviceWarning,
+            device_warning: null,
             data: {
                 ...safeEmp,
                 token,
                 role,
                 must_change_password: mustChange,
-                device_warning: deviceWarning
+                device_warning: null
             }
         };
     }
@@ -1414,12 +1414,18 @@ class AuthService {
         return recordKnownLegitIp(ma_nv, ip);
     }
 
-    async logout(current_user, { device_id = null, ip_address = '' } = {}) {
+    async logout(current_user, { device_id = null, ip_address = '', token = null } = {}) {
         if (!current_user || (!current_user.ma_nv && !current_user.username)) {
+            if (token) {
+                await revokeAuthToken(token, 'anonymous').catch(() => {});
+            }
             return { success: true, updated: 0, message: 'Đã đăng xuất an toàn.' };
         }
         const actorId = current_user.ma_nv || current_user.username;
         const cleanDevId = device_id ? String(device_id).trim().slice(0, 128) : null;
+        if (token) {
+            await revokeAuthToken(token, actorId).catch(() => {});
+        }
         const result = await markDeviceSessionLoggedOut(current_user, cleanDevId);
         await logAuditEvent({
             actor_id: actorId,

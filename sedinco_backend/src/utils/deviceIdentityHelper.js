@@ -342,25 +342,10 @@ function formatVnDateTimeIso(dateVal) {
     return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}:${get('second')}+07:00`;
 }
 
-function buildDeviceWarningPayload({
-    warningType = 'NONE',
-    deviceId = '',
-    deviceName = ''
-} = {}) {
-    // V73: Chỉ bật popup cảnh báo khi phát hiện gian lận dùng chung thiết bị (SHARED_DEVICE),
-    // KHÔNG bao giờ bật popup cho NEW_DEVICE hay làm lộ mã tài khoản người kia.
-    if (warningType !== 'SHARED_DEVICE') return null;
-    const cleanDev = normalizeCleanDeviceName(deviceName || UNKNOWN_DEVICE_LABEL);
-    const neutralMsg = `Thiết bị này (${cleanDev}) hiện được ghi nhận đang sử dụng cho hơn một tài khoản nhân sự trong hệ thống. Thao tác của bạn vẫn được ghi nhận; Quản trị viên sẽ đối soát khi cần.`;
-
-    return {
-        type: 'SHARED_DEVICE',
-        title: 'Cảnh báo dùng chung thiết bị',
-        device_id: deviceId || null,
-        device_name: cleanDev,
-        message: neutralMsg,
-        user_message: neutralMsg
-    };
+function buildDeviceWarningPayload() {
+    // V75: Không bật popup/modal cảnh báo dùng chung thiết bị gây hoang mang cho người dùng;
+    // cảnh báo nhẹ nhàng được gửi thụ động vào icon Chuông thông báo.
+    return null;
 }
 
 /**
@@ -570,9 +555,9 @@ async function recordEmployeeDeviceActivity(emp, {
                 ).catch(() => {});
             }
 
-            // V73: CHỈ bắn thông báo Admin khi gian lận dùng chung thiết bị (SHARED_DEVICE),
-            // dùng Họ tên đầy đủ + tên thiết bị rút gọn, cooldown tối đa 1 thông báo/ngày cho cặp (device_id, employee_id)
-            if (notify_admin && resolvedActionType !== 'SESSION_SYNC' && warningType === 'SHARED_DEVICE' && sharedPeer) {
+            // V75 Anti-Fraud 3 lớp nhẹ nhàng: Gửi thông báo Chuông cho Admin (tổng hợp) và Nhân viên (nhẹ nhàng, không popup, không lộ mã đăng nhập),
+            // cooldown tối đa 1 thông báo/ngày cho cặp (device_id, employee_id).
+            if (resolvedActionType !== 'SESSION_SYNC' && warningType === 'SHARED_DEVICE' && sharedPeer) {
                 const actionLabel =
                     resolvedActionType === 'CHECK_IN'
                         ? 'Chấm công Vào'
@@ -581,32 +566,68 @@ async function recordEmployeeDeviceActivity(emp, {
                             : 'Đăng nhập';
                 const empDisplayName = String(emp.ho_ten || 'Nhân viên').trim();
                 const peerDisplayName = cleanPeerName || 'Nhân sự khác';
-                const notifTitle = `Cảnh báo dùng chung thiết bị: ${empDisplayName}`.slice(0, 255);
-                const notifMessage = `${empDisplayName} và ${peerDisplayName} cùng sử dụng thiết bị ${parsed.deviceName} (${actionLabel}).`.slice(0, 500);
                 const vnDate = getVietnamDateString(now);
-                const dailyKey = `shared_dev:${empKey}:${parsed.shortTag}:${vnDate}`.slice(0, 118);
 
-                const existingRecentAlert = await runQuery(
+                if (notify_admin) {
+                    const notifTitle = `Cảnh báo dùng chung thiết bị: ${empDisplayName}`.slice(0, 255);
+                    const notifMessage = `${empDisplayName} và ${peerDisplayName} cùng sử dụng thiết bị ${parsed.deviceName} (${actionLabel}).`.slice(0, 500);
+                    const dailyKey = `shared_dev:${empKey}:${parsed.shortTag}:${vnDate}`.slice(0, 118);
+
+                    const existingRecentAlert = await runQuery(
+                        `SELECT id FROM user_notifications
+                         WHERE recipient_ma_nv = 'ADMIN'
+                           AND category = 'device'
+                           AND (
+                             alert_key = ?
+                             OR (target_ma_nv = ? AND target_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR))
+                           )
+                         LIMIT 1`,
+                        [dailyKey, empKey, parsed.deviceId.slice(0, 64)]
+                    ).catch(() => []);
+
+                    if (!existingRecentAlert || existingRecentAlert.length === 0) {
+                        await runQuery(
+                            `INSERT IGNORE INTO user_notifications
+                             (recipient_ma_nv, alert_key, type, category, severity, title, message, target_ma_nv, target_tab, target_subtab, target_id, is_read)
+                             VALUES ('ADMIN', ?, 'DEVICE_SHARED_DEVICE', 'device', 'critical', ?, ?, ?, 'management', 'employees', ?, 0)`,
+                            [
+                                dailyKey,
+                                notifTitle,
+                                notifMessage,
+                                empKey,
+                                parsed.deviceId.slice(0, 64)
+                            ]
+                        ).catch(() => {});
+                    }
+                }
+
+                // Thông báo nhẹ nhàng cho chính nhân viên vào icon Chuông (dùng Họ và tên, cooldown 1 lần/ngày)
+                const empDailyKey = `shared_dev_emp:${empKey}:${parsed.shortTag}:${vnDate}`.slice(0, 118);
+                const empExistingAlert = await runQuery(
                     `SELECT id FROM user_notifications
-                     WHERE recipient_ma_nv = 'ADMIN'
+                     WHERE recipient_ma_nv = ?
                        AND category = 'device'
                        AND (
                          alert_key = ?
-                         OR (target_ma_nv = ? AND target_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR))
+                         OR (target_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR))
                        )
                      LIMIT 1`,
-                    [dailyKey, empKey, parsed.deviceId.slice(0, 64)]
+                    [empKey, empDailyKey, parsed.deviceId.slice(0, 64)]
                 ).catch(() => []);
 
-                if (!existingRecentAlert || existingRecentAlert.length === 0) {
+                if (!empExistingAlert || empExistingAlert.length === 0) {
+                    const empNoticeTitle = 'Lưu ý bảo mật thiết bị';
+                    const empNoticeMsg =
+                        `Lưu ý bảo mật: Tài khoản của bạn vừa đăng nhập trên thiết bị đang dùng chung với ${peerDisplayName}. Nếu đây là máy cá nhân của bạn, hãy bỏ qua thông báo này.`.slice(0, 500);
                     await runQuery(
                         `INSERT IGNORE INTO user_notifications
                          (recipient_ma_nv, alert_key, type, category, severity, title, message, target_ma_nv, target_tab, target_subtab, target_id, is_read)
-                         VALUES ('ADMIN', ?, 'DEVICE_SHARED_DEVICE', 'device', 'critical', ?, ?, ?, 'management', 'employees', ?, 0)`,
+                         VALUES (?, ?, 'DEVICE_SHARED_NOTICE', 'device', 'info', ?, ?, ?, 'profile', 'devices', ?, 0)`,
                         [
-                            dailyKey,
-                            notifTitle,
-                            notifMessage,
+                            empKey,
+                            empDailyKey,
+                            empNoticeTitle,
+                            empNoticeMsg,
                             empKey,
                             parsed.deviceId.slice(0, 64)
                         ]

@@ -4,13 +4,12 @@ import { useAuth } from "../hooks/useAuth";
 import { useTheme } from "../context/ThemeContext";
 import { useFontScale } from "../context/FontScaleContext";
 import ConfirmDialog from "../components/ConfirmDialog";
-import { AppButton, AppModal } from "../components/ui";
 import AuthView from "../views/AuthView";
 import CompanyLogo from "../components/CompanyLogo";
 import WorkerDashboard from "../views/worker/WorkerDashboard";
 import DesktopDashboard from "../views/desktop/DesktopDashboard";
 import { ROLES } from "../constants/roles";
-import { CheckCircle2, AlertCircle, Info, X, Loader2, WifiOff, RefreshCw, ShieldAlert, Smartphone } from "lucide-react";
+import { CheckCircle2, AlertCircle, Info, X, Loader2, WifiOff, RefreshCw } from "lucide-react";
 
 // Lazy-load modal đổi mật khẩu bắt buộc
 const ForcePasswordChangeModal = lazy(() => import("../components/ForcePasswordChangeModal"));
@@ -51,8 +50,6 @@ export default function HomePage() {
     setMustChangePassword,
     skippedPasswordChange,
     skipPasswordChange,
-    deviceWarning,
-    dismissDeviceWarning,
     isHydratingSession,
     sessionNetworkError,
     retrySessionHydration,
@@ -70,33 +67,20 @@ export default function HomePage() {
   });
 
   const [showAccountModal, setShowAccountModal] = useState(false);
-  const [checkInDeviceWarning, setCheckInDeviceWarning] = useState(null);
 
   const isManagementView = activeRole === ROLES.ADMIN || activeRole === ROLES.ACCOUNTANT;
 
-  const rawActiveWarn = checkInDeviceWarning || deviceWarning || null;
-  // V73: Popup thiết bị CHỈ xuất hiện khi có dấu hiệu gian lận dùng chung máy (SHARED_DEVICE), không hiện khi đổi máy mới cá nhân
-  const activeDeviceWarning =
-    rawActiveWarn && String(rawActiveWarn.type || "").toUpperCase() === "SHARED_DEVICE"
-      ? rawActiveWarn
-      : null;
-  // V73: Bỏ hoàn toàn auto-popup bắt đổi mật khẩu lúc login; nhắc đổi mật khẩu nằm gọn trong Chuông thông báo
+  // V73/V75: Không auto-popup mật khẩu hay cảnh báo thiết bị; mọi thông báo nằm gọn trong Chuông thông báo
   const shouldShowPasswordModal = Boolean(currentUser && showAccountModal);
-  const handleDismissDeviceWarning = () => {
-    setCheckInDeviceWarning(null);
-    dismissDeviceWarning();
-  };
 
   useEffect(() => {
     if (!currentUser) {
-      setCheckInDeviceWarning(null);
       setShowAccountModal(false);
     }
   }, [currentUser]);
 
   const handleLoginSubmit = async (username, password) => {
     try {
-      setCheckInDeviceWarning(null);
       const user = await login(username, password);
       showToast(`Đăng nhập thành công với tài khoản ${user?.ho_ten || "của bạn"}!`, "success");
     } catch (e) {
@@ -112,7 +96,6 @@ export default function HomePage() {
 
   const confirmLogout = () => {
     setShowLogoutConfirm(false);
-    setCheckInDeviceWarning(null);
     const msg = logout();
     showToast(msg, "info");
   };
@@ -212,7 +195,6 @@ export default function HomePage() {
           onUserUpdated={updateCurrentUser}
           showToast={showToast}
           onChangePasswordRequest={() => setShowAccountModal(true)}
-          onDeviceWarning={(w) => setCheckInDeviceWarning(w)}
         />
       ) : (
         /* 3. Giao Diện Mobile (Công Nhân Zalo Mini App) */
@@ -223,7 +205,6 @@ export default function HomePage() {
           onUserUpdated={updateCurrentUser}
           showToast={showToast}
           onChangePasswordRequest={() => setShowAccountModal(true)}
-          onDeviceWarning={(w) => setCheckInDeviceWarning(w)}
         />
       )}
 
@@ -244,59 +225,6 @@ export default function HomePage() {
           />
         </Suspense>
       )}
-
-      {/* Cảnh báo mềm CHỈ kích hoạt khi phát hiện gian lận dùng chung thiết bị (SHARED_DEVICE) */}
-      <AppModal
-        open={Boolean(currentUser && activeDeviceWarning && !shouldShowPasswordModal)}
-        onClose={handleDismissDeviceWarning}
-        variant="dialog"
-        align="center"
-        maxWidthClass="max-w-md"
-        testId="soft-device-warning-modal"
-        title={activeDeviceWarning?.title || "Cảnh báo dùng chung thiết bị"}
-        subtitle="Thao tác của bạn vẫn được ghi nhận bình thường"
-        icon={
-          <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-rose-100 text-rose-600 dark:bg-rose-950/70 dark:text-rose-300">
-            <ShieldAlert className="w-5 h-5" />
-          </div>
-        }
-        footer={
-          <AppButton
-            type="button"
-            variant="danger"
-            size="md"
-            fullWidth
-            data-testid="dismiss-device-warning-btn"
-            onClick={handleDismissDeviceWarning}
-          >
-            Đã hiểu
-          </AppButton>
-        }
-      >
-        {activeDeviceWarning && (
-          <div className="space-y-3 text-sm text-slate-700 dark:text-slate-200">
-            <p className="leading-relaxed whitespace-normal break-words">
-              {activeDeviceWarning.user_message ||
-                activeDeviceWarning.message ||
-                "Thiết bị này hiện được ghi nhận đang sử dụng cho hơn một tài khoản nhân sự trong hệ thống."}
-            </p>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 p-3 space-y-2 text-xs">
-              <div className="flex items-start gap-2">
-                <Smartphone className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 mt-0.5" />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="text-slate-500 dark:text-slate-400">Thiết bị hiện tại</div>
-                  <div className="font-bold text-slate-900 dark:text-white whitespace-normal break-words">
-                    {activeDeviceWarning.device_name || "Thiết bị chưa xác định"}
-                  </div>
-                </div>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed whitespace-normal break-words">
-              Thông tin này đã được ghi nhận để Quản trị viên đối soát. Bạn vẫn có thể tiếp tục sử dụng bình thường.
-            </p>
-          </div>
-        )}
-      </AppModal>
 
       <ConfirmDialog
         open={showLogoutConfirm}

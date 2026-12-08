@@ -59,7 +59,52 @@ async function verifyUserStatusInDb(user) {
     return null;
 }
 
-const DEFAULT_JWT_EXPIRES_SECONDS = 30 * 24 * 3600;
+const DEFAULT_JWT_EXPIRES_SECONDS = 365 * 24 * 3600;
+const revokedTokenMemoryCache = new Set();
+
+function buildRevokedTokenHash(token) {
+    return `REVOKED_JWT_${crypto.createHash('sha256').update(String(token || '')).digest('hex').slice(0, 50)}`;
+}
+
+async function revokeAuthToken(token, actorId = 'user') {
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) return false;
+    const keyHash = buildRevokedTokenHash(cleanToken);
+    revokedTokenMemoryCache.add(keyHash);
+    if (revokedTokenMemoryCache.size > 5000) {
+        const firstKey = revokedTokenMemoryCache.values().next().value;
+        if (firstKey) revokedTokenMemoryCache.delete(firstKey);
+    }
+    try {
+        const { query } = require('../config/db');
+        await query(
+            `INSERT INTO idempotency_keys (key_hash, actor_id, endpoint, response_status, response_body)
+             VALUES (?, ?, 'REVOKED_JWT', 200, NULL)
+             ON DUPLICATE KEY UPDATE created_at = NOW(), actor_id = VALUES(actor_id)`,
+            [keyHash, String(actorId || 'user').slice(0, 64)]
+        );
+    } catch {}
+    return true;
+}
+
+async function isTokenRevoked(token) {
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) return false;
+    const keyHash = buildRevokedTokenHash(cleanToken);
+    if (revokedTokenMemoryCache.has(keyHash)) return true;
+    try {
+        const { query } = require('../config/db');
+        const rows = await query(
+            "SELECT key_hash FROM idempotency_keys WHERE key_hash = ? AND endpoint = 'REVOKED_JWT' LIMIT 1",
+            [keyHash]
+        );
+        if (rows && rows.length > 0) {
+            revokedTokenMemoryCache.add(keyHash);
+            return true;
+        }
+    } catch {}
+    return false;
+}
 
 function parseJwtExpiresToSeconds(rawVal, fallbackSeconds = DEFAULT_JWT_EXPIRES_SECONDS) {
     if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
@@ -80,14 +125,14 @@ function parseJwtExpiresToSeconds(rawVal, fallbackSeconds = DEFAULT_JWT_EXPIRES_
     return total > 0 ? total : fallbackSeconds;
 }
 
-// 1. Tạo JWT Token an toàn không dùng thư viện ngoài (Mặc định 30 ngày hoặc theo JWT_EXPIRES_IN)
+// 1. Tạo JWT Token an toàn không dùng thư viện ngoài (Mặc định 365 ngày hoặc theo JWT_EXPIRES_IN)
 function generateToken(payload, expiresInSeconds = null) {
     const resolvedSeconds = Number.isFinite(expiresInSeconds) && expiresInSeconds > 0
         ? Math.floor(expiresInSeconds)
         : parseJwtExpiresToSeconds(process.env.JWT_EXPIRES_IN, DEFAULT_JWT_EXPIRES_SECONDS);
     const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
     const exp = Math.floor(Date.now() / 1000) + resolvedSeconds;
-    const fullPayload = { ...payload, exp };
+    const fullPayload = { ...payload, jti: (payload && payload.jti) || crypto.randomUUID(), exp };
     const body = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
     const signature = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64url');
     return `${header}.${body}.${signature}`;
@@ -214,6 +259,16 @@ async function authenticateToken(req, res, next) {
     if (token) {
         const user = verifyToken(token);
         if (user) {
+            if (await isTokenRevoked(token)) {
+                if (typeof req.app?.setCorsHeadersIfAllowed === 'function') {
+                    req.app.setCorsHeadersIfAllowed(req, res);
+                }
+                return res.status(401).json({
+                    success: false,
+                    code: 'TOKEN_REVOKED',
+                    message: 'Bạn đã đăng xuất khỏi phiên làm việc này, vui lòng đăng nhập lại.'
+                });
+            }
             // Xác thực tức thì trạng thái tài khoản từ CSDL (Fail-Closed: không cho qua nếu mất kết nối DB)
             const dbCheck = await verifyUserStatusInDb(user);
             if (!dbCheck || dbCheck.dbError) {
@@ -397,6 +452,8 @@ const SAFE_EMPLOYEE_FIELDS = `ma_nv, ho_ten, ngay_sinh, dien_thoai, phone, login
 module.exports = {
     generateToken,
     verifyToken,
+    revokeAuthToken,
+    isTokenRevoked,
     sanitizeUserResponse,
     resolveUserRole,
     getAccountantPermissions,
