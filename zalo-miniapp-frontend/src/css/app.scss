@@ -223,6 +223,59 @@ input[type="month"] {
   touch-action: pan-y;
 }
 
+/* V73.2: Khung Trung tâm Thông báo khóa hình học cố định (Mobile top-anchored & Desktop popover),
+   tuyệt đối không neo bottom-auto-height gây tụt layout khi chuyển sang tab Chưa đọc */
+.notification-center-panel {
+  top: max(
+    calc(var(--sat, 0px) + 12px),
+    calc(var(--sat, 0px) + var(--zalo-capsule-h, 0px) + 8px)
+  );
+  bottom: auto;
+  height: min(
+    620px,
+    calc(var(--visual-vh, 100vh) * 0.78),
+    calc(
+      var(--visual-vh, 100vh) -
+        max(
+          calc(var(--sat, 0px) + 12px),
+          calc(var(--sat, 0px) + var(--zalo-capsule-h, 0px) + 8px)
+        ) - var(--sab, 0px) - 12px
+    )
+  );
+  max-height: calc(
+    var(--visual-vh, 100vh) -
+      max(
+        calc(var(--sat, 0px) + 12px),
+        calc(var(--sat, 0px) + var(--zalo-capsule-h, 0px) + 8px)
+      ) - var(--sab, 0px) - 12px
+  );
+}
+
+@media (min-width: 640px) {
+  .notification-center-panel {
+    top: calc(var(--sat, 0px) + var(--header-min-h, 56px) + 10px);
+    bottom: auto;
+    left: auto;
+    right: 16px;
+    margin-left: 0;
+    margin-right: 0;
+    max-width: none;
+    width: 420px;
+    height: min(
+      520px,
+      calc(var(--visual-vh, 100vh) * 0.8),
+      calc(var(--visual-vh, 100vh) - var(--sat, 0px) - var(--header-min-h, 56px) - 28px)
+    );
+    max-height: calc(
+      var(--visual-vh, 100vh) - var(--sat, 0px) - var(--header-min-h, 56px) - 28px
+    );
+  }
+}
+
+.notification-scroll-area {
+  scrollbar-gutter: stable;
+}
+
 /* Chế độ Sáng / Tối đồng bộ nền tảng ZMP & form controls */
 .zaui-page {
   background-color: var(--surface-base);

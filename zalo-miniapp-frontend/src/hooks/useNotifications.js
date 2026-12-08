@@ -15,6 +15,7 @@ export function useNotifications({ limit = 50, autoFetch = true, onError = null 
   notificationsRef.current = notifications;
   const filterRef = useRef(filter);
   filterRef.current = filter;
+  const fetchSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -26,6 +27,7 @@ export function useNotifications({ limit = 50, autoFetch = true, onError = null 
   const fetchNotifications = useCallback(
     async ({ filterOverride = null, offset = 0, append = false } = {}) => {
       const targetFilter = filterOverride || filterRef.current || "all";
+      const reqSeq = append ? fetchSeqRef.current : ++fetchSeqRef.current;
       if (append) setLoadingMore(true);
       else setLoading(true);
 
@@ -35,7 +37,7 @@ export function useNotifications({ limit = 50, autoFetch = true, onError = null 
           { limit, offset, filter: targetFilter },
           { cancelPrevious: false }
         );
-        if (!mountedRef.current) return null;
+        if (!mountedRef.current || reqSeq !== fetchSeqRef.current) return null;
         if (res?.success && res.data) {
           const incoming = Array.isArray(res.data.notifications) ? res.data.notifications : [];
           setNotifications((prev) => {
@@ -45,14 +47,20 @@ export function useNotifications({ limit = 50, autoFetch = true, onError = null 
           });
           setUnreadCount(Number(res.data.unread_count) || 0);
           setReadCount(Number(res.data.read_count) || 0);
-          setTotalCount(Number(res.data.total_count) || incoming.length);
+          setTotalCount(
+            res.data.total_count !== undefined && res.data.total_count !== null
+              ? Number(res.data.total_count) || 0
+              : incoming.length
+          );
           setHasMore(Boolean(res.data.has_more));
           return res.data;
         }
       } catch (err) {
-        if (onError) onError(err);
+        if (mountedRef.current && reqSeq === fetchSeqRef.current && onError) {
+          onError(err);
+        }
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && reqSeq === fetchSeqRef.current) {
           setLoading(false);
           setLoadingMore(false);
         }
@@ -68,9 +76,27 @@ export function useNotifications({ limit = 50, autoFetch = true, onError = null 
     }
   }, [autoFetch, filter, fetchNotifications]);
 
-  const changeFilter = useCallback((nextFilter) => {
-    setFilter(nextFilter);
-  }, []);
+  const changeFilter = useCallback(
+    (nextFilter) => {
+      const normalized = nextFilter === "unread" || nextFilter === "read" ? nextFilter : "all";
+      const prevFilter = filterRef.current;
+      if (normalized === prevFilter) return;
+
+      // Chuyển tab mượt trong khung chiều cao cố định, không để item cũ sai tab chớp lên rồi tụt
+      setHasMore(false);
+      setNotifications((prev) => {
+        if (prevFilter === "all" && normalized === "unread") {
+          return prev.filter((item) => Number(item.is_read || 0) === 0);
+        }
+        if (prevFilter === "all" && normalized === "read") {
+          return prev.filter((item) => Number(item.is_read || 0) === 1);
+        }
+        return [];
+      });
+      setFilter(normalized);
+    },
+    []
+  );
 
   const loadMore = useCallback(() => {
     if (loadingMore || !hasMore) return;

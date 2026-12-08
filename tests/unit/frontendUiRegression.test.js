@@ -284,8 +284,19 @@ async function runCase(id, name, fn) {
         React.createElement(NotificationCenterPanel, {
           open: true,
           onClose: () => {},
+          onMarkAllRead: () => {},
           mode: 'worker',
-          notifications: [{ id: 1, title: 'TB 1', body: 'Chi tiết', is_read: 0 }],
+          filter: 'all',
+          notifications: [
+            {
+              id: 1,
+              type: 'PASSWORD_CHANGE_REMINDER',
+              category: 'security',
+              title: 'Nhắc nhở bảo mật: Đổi mật khẩu mặc định',
+              message: 'Bạn đang dùng mật khẩu mặc định ban đầu. Bấm vào đây để đổi sang mật khẩu dễ nhớ của riêng bạn.',
+              is_read: 0
+            }
+          ],
           unreadCount: 1,
           totalCount: 1
         })
@@ -293,9 +304,65 @@ async function runCase(id, name, fn) {
     );
     const popoverMatch = notifHtml.match(/data-testid="notification-popover"[^>]*>/);
     assert(popoverMatch, 'NotificationCenterPanel renders data-testid="notification-popover"');
-    assert(!/style="[^"]*bottom:/i.test(popoverMatch[0]), 'NotificationCenterPanel card must not inline-style bottom (which broke sm:bottom-auto on desktop)');
-    assert(notifHtml.includes('[bottom:calc(var(--sab,0px)+12px)]'), 'NotificationCenterPanel uses Tailwind responsive mobile bottom token');
+    assert(!/style="[^"]*bottom:/i.test(popoverMatch[0]), 'NotificationCenterPanel card must not inline-style bottom');
+    assert(!popoverMatch[0].includes('[bottom:calc('), 'NotificationCenterPanel must not anchor mobile bottom with auto height (V73.2 layout drop fix)');
+    assert(
+      popoverMatch[0].includes('notification-center-panel') &&
+        popoverMatch[0].includes('bottom-auto') &&
+        popoverMatch[0].includes('sm:w-[420px]') &&
+        popoverMatch[0].includes('sm:h-[520px]'),
+      'NotificationCenterPanel enforces fixed top-anchored geometry on both mobile & desktop'
+    );
+    assert(
+      notifHtml.includes('data-notif-tier="header"') &&
+        notifHtml.includes('data-notif-tier="tabs"') &&
+        notifHtml.includes('data-notif-tier="list"') &&
+        notifHtml.includes('notification-scroll-area') &&
+        notifHtml.includes('[scrollbar-gutter:stable]'),
+      'NotificationCenterPanel uses locked 3-tier layout & stable scrollbar gutter'
+    );
+    assert(
+      notifHtml.includes('whitespace-normal break-words') &&
+        notifHtml.includes('Nhắc nhở bảo mật: Đổi mật khẩu mặc định'),
+      'NotificationCenterPanel preserves V73 password reminder card with zero-truncation wrapping'
+    );
     assert(notifHtml.includes('animate-fade-in-backdrop'), 'NotificationCenterPanel uses non-jumping backdrop fade');
+
+    const emptyUnreadHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(NotificationCenterPanel, {
+          open: true,
+          onClose: () => {},
+          onMarkAllRead: () => {},
+          mode: 'desktop',
+          filter: 'unread',
+          notifications: [],
+          unreadCount: 0,
+          readCount: 5,
+          totalCount: 5
+        })
+      )
+    );
+    const emptyPopoverMatch = emptyUnreadHtml.match(/data-testid="notification-popover"[^>]*>/);
+    assert(emptyPopoverMatch, 'Unread empty state still renders notification-popover');
+    assert.strictEqual(
+      emptyPopoverMatch[0],
+      popoverMatch[0],
+      'NotificationCenterPanel container classes must stay 100% invariant between populated "Tất cả" and empty "Chưa đọc"'
+    );
+    assert(
+      emptyUnreadHtml.includes('data-testid="notif-mark-all-read-btn"') &&
+        emptyUnreadHtml.includes('invisible pointer-events-none'),
+      'Mark-all-read slot remains statically mounted & invisible at unreadCount=0 so header height never collapses'
+    );
+    assert(
+      emptyUnreadHtml.includes('data-testid="notif-empty-state"') &&
+        emptyUnreadHtml.includes('h-full') &&
+        emptyUnreadHtml.includes('Bạn đã đọc tất cả thông báo'),
+      'Empty "Chưa đọc" state is centered inside full Tier-3 height with friendly message'
+    );
   });
 
   await runCase('FE-COMP-01', 'CompanyLogo compact, AppButton cobalt dark mode, BankBrandLogo qr-preserve-light & PayslipActionFooter responsive', () => {
