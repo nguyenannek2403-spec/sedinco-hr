@@ -10,6 +10,7 @@ const path = require('path');
 const { TestHarness, TINY_PNG_BUFFER, backendRoot, query } = require('../fixtures/testHarness');
 const { generateZEventSignature } = require(path.join(backendRoot, 'src/services/zaloWebhookService'));
 const cloudinaryService = require(path.join(backendRoot, 'src/services/cloudinaryService'));
+const zaloAdapter = require(path.join(backendRoot, 'src/utils/zaloAdapter'));
 
 const results = [];
 async function runApiCase(id, name, fn) {
@@ -499,6 +500,167 @@ async function runApiCase(id, name, fn) {
             // Nonexistent holiday delete -> 404 (FIND-21)
             const missingHol = await harness.request('DELETE', '/holidays/999999999', { token: adminToken });
             assert.strictEqual(missingHol.status, 404);
+        });
+
+        // 13. V74.1-LOC-01: Single-Exchange Zalo Location Token Guard & Standardized HTTP 400 ZALO_LOCATION_TOKEN_EXPIRED
+        await runApiCase('REG-V741-LOC-01', 'Zalo Graph error (-14014/-213) & replay return HTTP 400 ZALO_LOCATION_TOKEN_EXPIRED and exchange happens once', async () => {
+            await query("DELETE FROM attendance_logs WHERE employee_id = 'TEST_REG_W1'");
+            const freshW1Token = await harness.tokenFor('TEST_REG_W1');
+            const co = await harness.request('GET', '/company', { token: freshW1Token });
+            const branch = co.body.data.allowed_locations[0];
+
+            const prevSecret = process.env.ZALO_APP_SECRET;
+            process.env.ZALO_APP_SECRET = 'test_v741_app_secret_key';
+            zaloAdapter.resetMockZaloTokens();
+            let graphCalls = 0;
+
+            zaloAdapter.setCustomZaloGraphFetcher(async (_url, opts) => {
+                graphCalls += 1;
+                const code = opts?.headers?.code || '';
+                if (code === 'graph_expired_loc_token_v741') {
+                    return { error: -14014, message: 'Code is expired or already used' };
+                }
+                return {
+                    error: 0,
+                    data: {
+                        latitude: Number(branch.lat),
+                        longitude: Number(branch.lng),
+                        time: Date.now()
+                    }
+                };
+            });
+
+            try {
+                // Case A: Graph -14014 -> HTTP 400 + code === 'ZALO_LOCATION_TOKEN_EXPIRED'
+                const expPre = await harness.request('POST', '/attendance/precheck', {
+                    token: freshW1Token,
+                    body: {
+                        zalo_location_token: 'graph_expired_loc_token_v741',
+                        zalo_access_token: 'zalo_at_v741',
+                        work_location_type: 'OFFICE'
+                    }
+                });
+                assert.strictEqual(expPre.status, 400, `Expected HTTP 400 for expired Zalo location token on /precheck, got ${expPre.status}`);
+                assert.strictEqual(expPre.body?.code, 'ZALO_LOCATION_TOKEN_EXPIRED');
+                assert.strictEqual(expPre.body?.data?.can_check_in, false);
+                assert.strictEqual(graphCalls, 1);
+
+                // Case B: Valid Graph token exchanged ONCE at /precheck, replay blocked with 400 WITHOUT hitting Graph API again
+                const validTok = `graph_valid_loc_${crypto.randomUUID()}`;
+                const okPre = await harness.request('POST', '/attendance/precheck', {
+                    token: freshW1Token,
+                    body: {
+                        zalo_location_token: validTok,
+                        zalo_access_token: 'zalo_at_v741',
+                        work_location_type: 'OFFICE'
+                    }
+                });
+                assert.strictEqual(okPre.status, 200);
+                assert.strictEqual(okPre.body?.data?.can_check_in, true);
+                assert(okPre.body?.data?.location_proof_token, 'Precheck must issue one-time location_proof_token');
+                assert.strictEqual(graphCalls, 2);
+
+                const replayPre = await harness.request('POST', '/attendance/precheck', {
+                    token: freshW1Token,
+                    body: {
+                        zalo_location_token: validTok,
+                        zalo_access_token: 'zalo_at_v741',
+                        work_location_type: 'OFFICE'
+                    }
+                });
+                assert.strictEqual(replayPre.status, 400);
+                assert.strictEqual(replayPre.body?.code, 'ZALO_LOCATION_TOKEN_EXPIRED');
+                assert.strictEqual(graphCalls, 2, 'Replay guard must reject before calling graph.zalo.me again');
+
+                // Case C: /check-in uses location_proof_token with 0 additional Graph calls; replaying proof rejects with 400 (never 401)
+                const proofTok = okPre.body.data.location_proof_token;
+                const ciOk = await harness.request('POST', '/attendance/check-in', {
+                    token: freshW1Token,
+                    body: {
+                        location_proof_token: proofTok,
+                        client_nonce: 'v741_nonce_' + crypto.randomUUID(),
+                        work_location_type: 'OFFICE'
+                    }
+                });
+                assert.strictEqual(ciOk.status, 200);
+                assert.strictEqual(graphCalls, 2, 'Check-in via location_proof_token must NOT re-exchange zalo_location_token');
+                assert.strictEqual(ciOk.body?.data?.location_source, 'token');
+            } finally {
+                zaloAdapter.setCustomZaloGraphFetcher(null);
+                zaloAdapter.resetMockZaloTokens();
+                if (prevSecret === undefined) delete process.env.ZALO_APP_SECRET;
+                else process.env.ZALO_APP_SECRET = prevSecret;
+            }
+        });
+
+        // 14. V74.1-LOC-02: Eligibility & Image validation run BEFORE Zalo token exchange & Cloudinary upload
+        await runApiCase('REG-V741-LOC-02', 'Already checked-in / invalid media rejects BEFORE calling Zalo Graph API or Cloudinary upload', async () => {
+            const freshW1Token = await harness.tokenFor('TEST_REG_W1');
+            const prevSecret = process.env.ZALO_APP_SECRET;
+            process.env.ZALO_APP_SECRET = 'test_v741_app_secret_key';
+            let graphCalls = 0;
+
+            zaloAdapter.setCustomZaloGraphFetcher(async () => {
+                graphCalls += 1;
+                return { error: 0, data: { latitude: 16.0544, longitude: 108.2022, time: Date.now() } };
+            });
+
+            const origUpload = cloudinaryService.uploadEvidenceMedia.bind(cloudinaryService);
+            let cloudUploads = 0;
+            cloudinaryService.uploadEvidenceMedia = async (...args) => {
+                cloudUploads += 1;
+                return origUpload(...args);
+            };
+
+            try {
+                // TEST_REG_W1 is already checked in from REG-V741-LOC-01; second IN must reject BEFORE Zalo exchange or Cloudinary upload
+                const snap = 'data:image/png;base64,' + TINY_PNG_BUFFER.toString('base64');
+                const dupCi = await harness.request('POST', '/attendance/check-in', {
+                    token: freshW1Token,
+                    body: {
+                        zalo_location_token: `unused_graph_tok_${crypto.randomUUID()}`,
+                        zalo_access_token: 'zalo_at_v741',
+                        image_snapshot: snap,
+                        client_nonce: 'v741_dup_' + crypto.randomUUID(),
+                        work_location_type: 'OFFICE'
+                    }
+                });
+                assert.strictEqual(dupCi.status, 409, `Expected 409 ALREADY_CHECKED_IN, got ${dupCi.status}`);
+                assert.strictEqual(dupCi.body?.code, 'ALREADY_CHECKED_IN');
+                assert.strictEqual(graphCalls, 0, 'Must NOT burn Zalo locationToken when worker already checked in');
+                assert.strictEqual(cloudUploads, 0, 'Must NOT upload image to Cloudinary when worker already checked in');
+
+                // Even on precheck when worker is ineligible (after clean out), precheck must not exchange token when OUT / locked
+                const preAlreadyOutCheck = await harness.request('POST', '/attendance/check-out', {
+                    token: freshW1Token,
+                    body: {
+                        zalo_location_token: `valid_checkout_tok_${crypto.randomUUID()}`,
+                        zalo_access_token: 'zalo_at_v741',
+                        client_nonce: 'v741_co_' + crypto.randomUUID(),
+                        work_location_type: 'OFFICE'
+                    }
+                });
+                assert.strictEqual(preAlreadyOutCheck.status, 200);
+                assert.strictEqual(graphCalls, 1);
+
+                const blockedPreAfterOut = await harness.request('POST', '/attendance/precheck', {
+                    token: freshW1Token,
+                    body: {
+                        zalo_location_token: `unused_after_out_tok_${crypto.randomUUID()}`,
+                        zalo_access_token: 'zalo_at_v741',
+                        work_location_type: 'OFFICE'
+                    }
+                });
+                assert.strictEqual(blockedPreAfterOut.status, 200);
+                assert.strictEqual(blockedPreAfterOut.body?.data?.error_code, 'ALREADY_CHECKED_OUT');
+                assert.strictEqual(graphCalls, 1, 'Precheck ALREADY_CHECKED_OUT must NOT burn single-use Zalo token');
+            } finally {
+                cloudinaryService.uploadEvidenceMedia = origUpload;
+                zaloAdapter.setCustomZaloGraphFetcher(null);
+                zaloAdapter.resetMockZaloTokens();
+                if (prevSecret === undefined) delete process.env.ZALO_APP_SECRET;
+                else process.env.ZALO_APP_SECRET = prevSecret;
+            }
         });
 
         console.table(results);

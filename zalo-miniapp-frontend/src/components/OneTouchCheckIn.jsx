@@ -114,6 +114,8 @@ export default function OneTouchCheckIn({
   const [fieldNote, setFieldNote] = useState("");
 
   const isLockedRef = useRef(false);
+  const isSubmittingRef = useRef(false);
+  const activeFlightIdRef = useRef(0);
   const timeoutIdRef = useRef(null);
   const [canOpenPermSetting, setCanOpenPermSetting] = useState(false);
 
@@ -286,8 +288,14 @@ export default function OneTouchCheckIn({
   }, []);
 
   const handleStartCheckIn = async (bypassPermExplain = false, explicitAction = null) => {
+    if (isSubmittingRef.current || isLockedRef.current) {
+      attendanceService.triggerAttendanceHaptic("medium").catch(() => {});
+      return;
+    }
+
     if (isLockedPeriod) {
       isLockedRef.current = false;
+      isSubmittingRef.current = false;
       globalCheckInLockTimestamp = 0;
       setIsDebounceLocked(false);
       setStage(STAGES.ERROR);
@@ -311,6 +319,7 @@ export default function OneTouchCheckIn({
     const hasSeenPerm = localStorage.getItem("sedinco_has_seen_location_perm");
     if (!hasSeenPerm && !bypassPermExplain) {
       isLockedRef.current = false;
+      isSubmittingRef.current = false;
       globalCheckInLockTimestamp = 0;
       setIsDebounceLocked(false);
       if (timeoutIdRef.current) clearTimeout(timeoutIdRef.current);
@@ -323,13 +332,17 @@ export default function OneTouchCheckIn({
       return;
     }
     const nowMs = Date.now();
-    if (isLockedRef.current || isDebounceLocked || (nowMs - globalCheckInLockTimestamp < 1200)) {
+    if (isSubmittingRef.current || isLockedRef.current || isDebounceLocked || (nowMs - globalCheckInLockTimestamp < 1200)) {
       attendanceService.triggerAttendanceHaptic("medium").catch(() => {});
       showFriendlySpamAlert(SPAM_WARNING_MESSAGE, showToast);
       return;
     }
+
+    const myFlightId = ++activeFlightIdRef.current;
+    let completedSuccess = false;
     globalCheckInLockTimestamp = nowMs;
     isLockedRef.current = true;
+    isSubmittingRef.current = true;
     setIsDebounceLocked(true);
     setTimeout(() => {
       setIsDebounceLocked(false);
@@ -342,14 +355,15 @@ export default function OneTouchCheckIn({
 
     if (timeoutIdRef.current) clearTimeout(timeoutIdRef.current);
     timeoutIdRef.current = setTimeout(() => {
-      if (isLockedRef.current) {
+      if (activeFlightIdRef.current === myFlightId && isSubmittingRef.current) {
         setStage(STAGES.ERROR);
-        setErrorMessage("Quá thời gian xử lý 25 giây. Vui lòng kiểm tra kết nối mạng và thử lại.");
+        setErrorMessage("Quá thời gian xử lý. Vui lòng kiểm tra kết nối mạng và thử lại.");
         isLockedRef.current = false;
+        isSubmittingRef.current = false;
         setIsDebounceLocked(false);
         globalCheckInLockTimestamp = 0;
       }
-    }, 25000);
+    }, 35000);
 
     try {
       setStage(STAGES.LOCATING);
@@ -364,9 +378,22 @@ export default function OneTouchCheckIn({
         flowOutcome = await attendanceService.executeSmartAttendanceFlow({
           isFieldWorkMode,
           fieldNote,
-          actionType
+          actionType,
+          onTokenRefreshing: (refreshMsg) => {
+            if (activeFlightIdRef.current === myFlightId) {
+              setStage(STAGES.LOCATING);
+              setStatusMessage(refreshMsg || "Đang làm mới vị trí Zalo...");
+            }
+          },
+          onStageChange: (nextStageKey, nextMsg) => {
+            if (activeFlightIdRef.current !== myFlightId) return;
+            if (nextStageKey === "LOCATING") setStage(STAGES.LOCATING);
+            if (nextStageKey === "SUBMITTING") setStage(STAGES.SUBMITTING);
+            if (nextMsg) setStatusMessage(nextMsg);
+          }
         });
       } catch (postErr) {
+        if (activeFlightIdRef.current !== myFlightId) return;
         const errCode = postErr.code || postErr.data?.code || postErr.response?.data?.code || "";
         const errText =
           postErr.message ||
@@ -374,8 +401,6 @@ export default function OneTouchCheckIn({
           postErr.response?.data?.message ||
           "Lỗi kết nối mạng khi gửi chấm công";
 
-        isLockedRef.current = false;
-        globalCheckInLockTimestamp = 0;
         if (timeoutIdRef.current) clearTimeout(timeoutIdRef.current);
 
         if (errCode === "SECURITY_VIOLATION_FRAUD") {
@@ -400,9 +425,9 @@ export default function OneTouchCheckIn({
         return;
       }
 
+      if (activeFlightIdRef.current !== myFlightId) return;
+
       if (!flowOutcome?.ok) {
-        isLockedRef.current = false;
-        globalCheckInLockTimestamp = 0;
         if (timeoutIdRef.current) clearTimeout(timeoutIdRef.current);
 
         if (
@@ -427,7 +452,11 @@ export default function OneTouchCheckIn({
 
         setStage(STAGES.ERROR);
         setErrorMessage(flowOutcome?.message || "Chưa hoàn tất kiểm tra chấm công.");
-        setErrorDetails("Nếu bạn đang làm việc ngoài công trình, hãy chọn mục Đi công trình và bấm chấm công lại.");
+        setErrorDetails(
+          flowOutcome?.errorCode === "ZALO_LOCATION_TOKEN_EXPIRED"
+            ? "Hãy bấm Thử lại để hệ thống lấy mã vị trí GPS Zalo mới ngay lập tức (không mất chế độ & ghi chú hiện tại)."
+            : "Nếu bạn đang làm việc ngoài công trình, hãy chọn mục Đi công trình và bấm chấm công lại."
+        );
         return;
       }
 
@@ -462,6 +491,7 @@ export default function OneTouchCheckIn({
         attendanceService.triggerAttendanceHaptic("medium").catch(() => {});
         setStatusMessage(warnText);
         showFriendlySpamAlert(warnText, showToast);
+        completedSuccess = true;
         endCheckInTap(true);
         return;
       }
@@ -469,6 +499,7 @@ export default function OneTouchCheckIn({
       const locTag = result?.data?.location_name ? ` tại ${result.data.location_name}` : "";
       const serverMsg = `${result?.message || `Đã ghi nhận chấm công lúc ${serverTime}`}${locTag}`;
       setStatusMessage(serverMsg);
+      completedSuccess = true;
       endCheckInTap(true);
 
       const devWarn = result?.device_warning || result?.data?.device_warning || null;
@@ -498,25 +529,28 @@ export default function OneTouchCheckIn({
         } catch {}
       }
     } catch (err) {
-      endCheckInTap(false);
       if (timeoutIdRef.current) clearTimeout(timeoutIdRef.current);
       setStage(STAGES.ERROR);
-      isLockedRef.current = false;
-      globalCheckInLockTimestamp = 0;
       setErrorMessage(err.message || "Không thể hoàn thành chấm công.");
       setErrorDetails("Vui lòng kiểm tra lại kết nối mạng 4G/Wifi hoặc thử lại sau.");
     } finally {
-      endCheckInTap(false);
-      isLockedRef.current = false;
-      setIsDebounceLocked(false);
-      globalCheckInLockTimestamp = 0;
-      if (timeoutIdRef.current) clearTimeout(timeoutIdRef.current);
+      if (!completedSuccess) {
+        endCheckInTap(false);
+      }
+      if (activeFlightIdRef.current === myFlightId) {
+        isLockedRef.current = false;
+        isSubmittingRef.current = false;
+        setIsDebounceLocked(false);
+        globalCheckInLockTimestamp = 0;
+        if (timeoutIdRef.current) clearTimeout(timeoutIdRef.current);
+      }
     }
   };
 
   const handleAcceptPermExplain = () => {
     localStorage.setItem("sedinco_has_seen_location_perm", "true");
     isLockedRef.current = false;
+    isSubmittingRef.current = false;
     globalCheckInLockTimestamp = 0;
     setIsDebounceLocked(false);
     setStage(STAGES.IDLE);
@@ -560,6 +594,7 @@ export default function OneTouchCheckIn({
 
   const isActionBusy =
     isDebounceLocked ||
+    isSubmittingRef.current ||
     isLockedRef.current ||
     stage === STAGES.SUBMITTING ||
     stage === STAGES.LOCATING;
@@ -1159,6 +1194,7 @@ export default function OneTouchCheckIn({
                   type="button"
                   variant="secondary"
                   fullWidth
+                  disabled={isActionBusy}
                   icon={RotateCcw}
                   onClick={() => handleStartCheckIn(true)}
                 >
@@ -1172,9 +1208,9 @@ export default function OneTouchCheckIn({
             <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700 text-left space-y-2.5">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle size={18} className="text-rose-600 dark:text-rose-300 shrink-0 mt-0.5" />
-                <div>
-                  <h4 className="font-bold text-sm text-rose-900 dark:text-rose-100">{errorMessage}</h4>
-                  {errorDetails && <p className="text-xs text-rose-800 dark:text-rose-200 mt-1">{errorDetails}</p>}
+                <div className="min-w-0 flex-1">
+                  <h4 className="font-bold text-sm text-rose-900 dark:text-rose-100 whitespace-normal break-words">{errorMessage}</h4>
+                  {errorDetails && <p className="text-xs text-rose-800 dark:text-rose-200 mt-1 whitespace-normal break-words">{errorDetails}</p>}
                 </div>
               </div>
               <div className="flex flex-col sm:flex-row gap-2">
@@ -1182,6 +1218,7 @@ export default function OneTouchCheckIn({
                   type="button"
                   variant="danger"
                   fullWidth
+                  disabled={isActionBusy}
                   onClick={() => handleStartCheckIn(true)}
                   icon={RotateCcw}
                 >

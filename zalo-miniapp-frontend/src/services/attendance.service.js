@@ -1,18 +1,71 @@
 import { zmpAdapter } from "../adapters/zmp/sdkAdapter";
 import { safeGet, safePost, generateIdempotencyKey } from "../utils/api";
 import { getDeviceIdentity } from "../utils/deviceIdentity";
-import { SDK_STATES, createServiceResult } from "./zalo-sdk-core";
+import {
+  SDK_STATES,
+  createServiceResult,
+  ensureScopePermission,
+  isZaloMiniAppRuntime
+} from "./zalo-sdk-core";
 import { acquireVerifiedLocation } from "./zalo-location.service";
 import { silentResolveZaloToken } from "./zalo-auth.service";
 
+const RETRYABLE_LOCATION_TOKEN_CODES = new Set([
+  "ZALO_LOCATION_TOKEN_EXPIRED",
+  "ZALO_TOKEN_EXPIRED",
+  "ZALO_TOKEN_ALREADY_USED",
+  "INVALID_ZALO_LOCATION_TOKEN",
+  "LOCATION_PROOF_EXPIRED",
+  "LOCATION_PROOF_REPLAYED",
+  "INVALID_LOCATION_PROOF"
+]);
+
+export function extractAttendanceErrorInfo(err) {
+  const code =
+    err?.code ||
+    err?.data?.code ||
+    err?.data?.error_code ||
+    err?.data?.data?.error_code ||
+    err?.rawError?.response?.data?.code ||
+    err?.response?.data?.code ||
+    "";
+  const message =
+    err?.data?.message ||
+    err?.message ||
+    err?.rawError?.response?.data?.message ||
+    err?.response?.data?.message ||
+    "";
+  return { code: String(code || "").trim(), message: String(message || "").trim() };
+}
+
+export function isRetryableLocationTokenError(code = "", message = "") {
+  const upperCode = String(code || "").trim().toUpperCase();
+  if (upperCode === "LOCATION_PROOF_USER_MISMATCH") return false;
+  if (RETRYABLE_LOCATION_TOKEN_CODES.has(upperCode)) return true;
+  const lowerMsg = String(message || "").toLowerCase();
+  return (
+    lowerMsg.includes("mã định vị zalo đã hết hạn") ||
+    lowerMsg.includes("token định vị zalo") ||
+    lowerMsg.includes("đã được sử dụng trước đó") ||
+    lowerMsg.includes("bấm thử lại để lấy vị trí mới") ||
+    lowerMsg.includes("expired") ||
+    lowerMsg.includes("already used")
+  );
+}
+
+function createFreshClientNonce() {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `nonce_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /**
- * Smart Attendance Orchestrator Service (V65 Unified Check-In/Check-Out State Machine):
- * Step 1: auth-setting / getSetting() -> Kiểm tra & xin quyền scope.userLocation. Nếu user từ chối -> Dừng ngay.
- * Step 2: getLocation() -> Lấy zalo_location_token mới tươi (single-use, timeout <= 10s, không bao giờ cache).
- * Step 3: POST /api/attendance/precheck -> Giải mã zalo_location_token DUY NHẤT 1 LẦN tại Backend, nhận location_proof_token (60s).
- *         Nếu precheck lỗi hoặc allowed: false -> Dừng ngay, hiển thị lý do, KHÔNG gọi /check-in hay /check-out.
- * Step 4: POST /api/attendance/check-in (hoặc /api/attendance/check-out) -> Gửi location_proof_token + action_type ('IN' | 'OUT').
- * Step 5: Async post-tasks -> Sau khi 200 OK mới chạy bất đồng bộ các tác vụ phụ.
+ * Smart Attendance Orchestrator Service (V74.1 JIT Token & Auto-Refresh Retry):
+ * Step 1: Resolve Zalo Access Token + Device Identity + scope.userLocation TRƯỚC khi xin GPS token.
+ * Step 2: acquireVerifiedLocation() ngay trước lúc bấm gửi (just-in-time, không cache token cũ).
+ * Step 3: POST /api/attendance/precheck -> giải mã zalo_location_token DUY NHẤT 1 LẦN, cấp location_proof_token (60s).
+ * Step 4: POST /api/attendance/check-in (hoặc /check-out) kèm clientNonce + idempotencyKey mới.
+ * Auto-Retry (tối đa 1 lần): Nếu Backend trả ZALO_LOCATION_TOKEN_EXPIRED, tự hủy token cũ, gọi getLocation() mới và gửi lại không mất dữ liệu hiện có.
  */
 
 export async function getAttendanceNetworkStatus() {
@@ -27,48 +80,55 @@ export async function triggerAttendanceHaptic(type = "light") {
   return zmpAdapter.vibrate(type);
 }
 
-export async function executeSmartAttendanceFlow({
-  isFieldWorkMode = false,
-  fieldNote = "",
-  actionType = "IN"
-} = {}) {
-  const workLocationType = isFieldWorkMode ? "FIELD_WORK" : "OFFICE";
-  const resolvedFieldNote = isFieldWorkMode ? String(fieldNote || "").trim() : "";
-  const normalizedAction = String(actionType || "IN").toUpperCase() === "OUT" ? "OUT" : "IN";
+async function runSingleAttendanceAttempt({
+  workLocationType,
+  resolvedFieldNote,
+  normalizedAction,
+  imageSnapshot,
+  accessToken,
+  devIdentity,
+  onStageChange
+}) {
+  // Step 2: Chỉ gọi getLocation() ngay lúc chuẩn bị gửi API (token tươi < 1s)
+  if (typeof onStageChange === "function") {
+    onStageChange("LOCATING", isFieldWorkModeLabel(workLocationType));
+  }
 
-  // Step 1 & Step 2: Kiểm tra auth-setting (scope.userLocation) & lấy vị trí / zalo_location_token mới tươi
   const locResult = await acquireVerifiedLocation({
     requestPermissionIfNeeded: true,
-    timeoutMs: 10000
+    skipScopeCheck: true,
+    timeoutMs: 9000
   });
 
-  // Nếu người dùng từ chối quyền vị trí trên Zalo -> Dừng ngay lập tức, KHÔNG gọi precheck hay check-in
   if (
     !locResult.ok &&
     (locResult.state === SDK_STATES.PERMISSION_DENIED ||
       locResult.state === SDK_STATES.PENDING_ZALO_APPROVAL)
   ) {
-    return createServiceResult({
-      state: locResult.state,
-      errorCode: locResult.errorCode || "LOCATION_PERMISSION_DENIED",
-      message:
-        locResult.message ||
-        "Ứng dụng chưa được cấp quyền truy cập vị trí trên Zalo. Vui lòng bật quyền Vị trí để chấm công.",
-      canRetry: locResult.canRetry,
-      canOpenSettings: locResult.canOpenSettings
-    });
+    return {
+      done: true,
+      result: createServiceResult({
+        state: locResult.state,
+        errorCode: locResult.errorCode || "LOCATION_PERMISSION_DENIED",
+        message:
+          locResult.message ||
+          "Ứng dụng chưa được cấp quyền truy cập vị trí trên Zalo. Vui lòng bật quyền Vị trí để chấm công.",
+        canRetry: locResult.canRetry,
+        canOpenSettings: locResult.canOpenSettings
+      })
+    };
   }
-
-  const accessToken = await silentResolveZaloToken();
 
   const gpsGranted = Boolean(locResult.ok && locResult.data);
   const lat = gpsGranted ? locResult.data.latitude : null;
   const lng = gpsGranted ? locResult.data.longitude : null;
   const gpsAccuracy = gpsGranted ? locResult.data.accuracy : null;
   const isFakeGps = gpsGranted ? locResult.data.isMock : false;
-  const locationToken = gpsGranted ? locResult.data.locationToken : "";
+  let freshLocationToken = gpsGranted ? String(locResult.data.locationToken || "").trim() : "";
 
-  const devIdentity = await getDeviceIdentity();
+  if (typeof onStageChange === "function") {
+    onStageChange("SUBMITTING");
+  }
 
   // Step 3: POST /api/attendance/precheck — Giải mã zalo_location_token DUY NHẤT 1 LẦN và cấp location_proof_token
   let precheck = null;
@@ -78,7 +138,7 @@ export async function executeSmartAttendanceFlow({
       {
         lat,
         lng,
-        zalo_location_token: locationToken || undefined,
+        zalo_location_token: freshLocationToken || undefined,
         zalo_access_token: accessToken || undefined,
         work_location_type: workLocationType,
         field_note: resolvedFieldNote || undefined,
@@ -89,46 +149,77 @@ export async function executeSmartAttendanceFlow({
     );
     precheck = preRes?.data || null;
   } catch (preErr) {
-    const errCode = preErr?.code || preErr?.data?.code || "PRECHECK_FAILED";
-    const errMsg =
-      preErr?.message ||
-      preErr?.data?.message ||
-      "Không thể kiểm tra điều kiện chấm công. Vui lòng kiểm tra kết nối mạng và thử lại.";
-    return createServiceResult({
-      state: SDK_STATES.ERROR,
-      errorCode: errCode,
-      message: errMsg,
-      canRetry: true
-    });
+    const { code, message } = extractAttendanceErrorInfo(preErr);
+    // Hủy bỏ reference token đã tiêu thụ hoặc hết hạn ngay lập tức
+    freshLocationToken = "";
+    if (isRetryableLocationTokenError(code, message)) {
+      return {
+        done: false,
+        retryableTokenError: true,
+        errorCode: code || "ZALO_LOCATION_TOKEN_EXPIRED",
+        errorMessage:
+          message ||
+          "Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới"
+      };
+    }
+
+    const preBlockCode = code || "PRECHECK_FAILED";
+    const blockData = preErr?.data?.data || null;
+    return {
+      done: true,
+      result: createServiceResult({
+        state:
+          preBlockCode === "ZALO_PERMISSION_DENIED"
+            ? SDK_STATES.PERMISSION_DENIED
+            : SDK_STATES.ERROR,
+        errorCode: preBlockCode,
+        message:
+          message ||
+          "Không thể kiểm tra điều kiện chấm công. Vui lòng kiểm tra kết nối mạng và thử lại.",
+        canRetry: true,
+        canOpenSettings: preBlockCode === "ZALO_PERMISSION_DENIED",
+        data: blockData ? { precheck: blockData } : undefined
+      })
+    };
   }
 
-  // Nếu precheck không cho phép (allowed === false hoặc can_check_in === false) -> Dừng ngay
+  // Nếu precheck không cho phép -> kiểm tra xem có phải lỗi token vị trí để retry hay dừng ngay
   if (!precheck || precheck.can_check_in === false || precheck.allowed === false) {
     const blockCode = precheck?.error_code || "ATTENDANCE_PRECHECK_BLOCKED";
     const blockMsg =
       precheck?.block_reason ||
       locResult?.message ||
       "Chưa đủ điều kiện vị trí để chấm công. Nếu bạn đang đi công trình, hãy chọn mục Đi công trình.";
-    return createServiceResult({
-      state:
-        blockCode === "ZALO_PERMISSION_DENIED"
-          ? SDK_STATES.PERMISSION_DENIED
-          : SDK_STATES.ERROR,
-      errorCode: blockCode,
-      message: blockMsg,
-      canRetry: precheck?.can_check_in !== false,
-      canOpenSettings: blockCode === "ZALO_PERMISSION_DENIED",
-      data: { precheck }
-    });
+    freshLocationToken = "";
+    if (isRetryableLocationTokenError(blockCode, blockMsg)) {
+      return {
+        done: false,
+        retryableTokenError: true,
+        errorCode: blockCode,
+        errorMessage: blockMsg
+      };
+    }
+
+    return {
+      done: true,
+      result: createServiceResult({
+        state:
+          blockCode === "ZALO_PERMISSION_DENIED"
+            ? SDK_STATES.PERMISSION_DENIED
+            : SDK_STATES.ERROR,
+        errorCode: blockCode,
+        message: blockMsg,
+        canRetry: precheck?.can_check_in !== false,
+        canOpenSettings: blockCode === "ZALO_PERMISSION_DENIED",
+        data: { precheck }
+      })
+    };
   }
 
-  // Step 4: Gọi POST /api/attendance/check-in hoặc POST /api/attendance/check-out với location_proof_token
+  // Step 4: Gọi POST /api/attendance/check-in hoặc /check-out với location_proof_token & clientNonce mới tinh
   const idempotencyKey = generateIdempotencyKey(normalizedAction === "OUT" ? "checkout" : "checkin");
-  const clientNonce =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `nonce_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-
+  const clientNonce = createFreshClientNonce();
+  const proofToken = precheck.location_proof_token || undefined;
   const resolvedLat =
     precheck.verified_lat !== undefined && precheck.verified_lat !== null
       ? precheck.verified_lat
@@ -140,31 +231,137 @@ export async function executeSmartAttendanceFlow({
 
   const targetEndpoint = normalizedAction === "OUT" ? "/attendance/check-out" : "/attendance/check-in";
 
-  const result = await safePost(
-    targetEndpoint,
-    {
-      lat: resolvedLat,
-      lng: resolvedLng,
-      location_proof_token: precheck.location_proof_token || undefined,
-      client_nonce: clientNonce,
-      device_id: devIdentity.device_id,
-      device_name: devIdentity.device_model_name,
-      device_info: devIdentity.device_info,
-      gps_accuracy: gpsAccuracy,
-      is_fake_gps: isFakeGps,
-      work_location_type: workLocationType,
-      action_type: normalizedAction,
-      field_note: resolvedFieldNote || undefined
-    },
-    { idempotencyKey }
-  );
+  try {
+    const result = await safePost(
+      targetEndpoint,
+      {
+        lat: resolvedLat,
+        lng: resolvedLng,
+        location_proof_token: proofToken,
+        client_nonce: clientNonce,
+        device_id: devIdentity.device_id,
+        device_name: devIdentity.device_model_name,
+        device_info: devIdentity.device_info,
+        gps_accuracy: gpsAccuracy,
+        is_fake_gps: isFakeGps,
+        work_location_type: workLocationType,
+        action_type: normalizedAction,
+        field_note: resolvedFieldNote || undefined,
+        image_snapshot: imageSnapshot || undefined
+      },
+      { idempotencyKey }
+    );
+
+    return {
+      done: true,
+      result: createServiceResult({
+        state: SDK_STATES.SUCCESS,
+        data: {
+          response: result,
+          precheck
+        }
+      })
+    };
+  } catch (submitErr) {
+    freshLocationToken = "";
+    const { code, message } = extractAttendanceErrorInfo(submitErr);
+    if (isRetryableLocationTokenError(code, message)) {
+      return {
+        done: false,
+        retryableTokenError: true,
+        errorCode: code || "ZALO_LOCATION_TOKEN_EXPIRED",
+        errorMessage:
+          message ||
+          "Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới",
+        rawErr: submitErr
+      };
+    }
+
+    if (submitErr && typeof submitErr === "object" && !submitErr.code && code) {
+      submitErr.code = code;
+    }
+    throw submitErr;
+  }
+}
+
+function isFieldWorkModeLabel(workLocationType) {
+  return workLocationType === "FIELD_WORK"
+    ? "Đang lấy tọa độ GPS công trình mới..."
+    : "Đang lấy vị trí GPS Zalo mới nhất...";
+}
+
+export async function executeSmartAttendanceFlow({
+  isFieldWorkMode = false,
+  fieldNote = "",
+  actionType = "IN",
+  imageSnapshot = null,
+  onTokenRefreshing = null,
+  onStageChange = null
+} = {}) {
+  const workLocationType = isFieldWorkMode ? "FIELD_WORK" : "OFFICE";
+  const resolvedFieldNote = isFieldWorkMode ? String(fieldNote || "").trim() : "";
+  const normalizedAction = String(actionType || "IN").toUpperCase() === "OUT" ? "OUT" : "IN";
+  const stagedImage = typeof imageSnapshot === "string" && imageSnapshot.trim() ? imageSnapshot.trim() : null;
+
+  // Step 1: Kiểm tra quyền Vị trí & giải quyết Zalo Access Token + Device Identity TRƯỚC khi xin getLocation()
+  if (isZaloMiniAppRuntime()) {
+    const scopeCheck = await ensureScopePermission("scope.userLocation", {
+      requestIfNeeded: true
+    });
+    if (!scopeCheck.ok && scopeCheck.state !== SDK_STATES.FALLBACK) {
+      return createServiceResult({
+        state: scopeCheck.state,
+        errorCode: scopeCheck.errorCode || "LOCATION_PERMISSION_DENIED",
+        message:
+          scopeCheck.message ||
+          "Ứng dụng chưa được cấp quyền truy cập vị trí trên Zalo. Vui lòng bật quyền Vị trí để chấm công.",
+        canRetry: scopeCheck.canRetry,
+        canOpenSettings: scopeCheck.canOpenSettings
+      });
+    }
+  }
+
+  const MAX_TOKEN_ATTEMPTS = 2;
+  let lastOutcome = null;
+
+  for (let attempt = 0; attempt < MAX_TOKEN_ATTEMPTS; attempt++) {
+    const [accessToken, devIdentity] = await Promise.all([
+      silentResolveZaloToken(),
+      getDeviceIdentity()
+    ]);
+
+    lastOutcome = await runSingleAttendanceAttempt({
+      workLocationType,
+      resolvedFieldNote,
+      normalizedAction,
+      imageSnapshot: stagedImage,
+      accessToken,
+      devIdentity,
+      onStageChange
+    });
+
+    if (lastOutcome.done) {
+      return lastOutcome.result;
+    }
+
+    // Lần 1 gặp lỗi token hết hạn/đã sử dụng -> tự động silent refresh & gọi getLocation() mới tinh 1 lần nữa
+    if (attempt === 0 && lastOutcome.retryableTokenError) {
+      if (typeof onTokenRefreshing === "function") {
+        try {
+          onTokenRefreshing("Đang làm mới vị trí Zalo...");
+        } catch {}
+      }
+      continue;
+    }
+  }
 
   return createServiceResult({
-    state: SDK_STATES.SUCCESS,
-    data: {
-      response: result,
-      precheck
-    }
+    state: SDK_STATES.ERROR,
+    errorCode: lastOutcome?.errorCode || "ZALO_LOCATION_TOKEN_EXPIRED",
+    message:
+      lastOutcome?.errorMessage ||
+      "Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới",
+    canRetry: true
   });
 }
 

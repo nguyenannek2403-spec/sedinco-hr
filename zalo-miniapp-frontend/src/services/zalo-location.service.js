@@ -21,10 +21,14 @@ export async function getLocationPermissionStatus() {
   return checkScopePermission("scope.userLocation");
 }
 
-export async function acquireVerifiedLocation({ requestPermissionIfNeeded = true, timeoutMs = 10000 } = {}) {
+export async function acquireVerifiedLocation({
+  requestPermissionIfNeeded = true,
+  skipScopeCheck = false,
+  timeoutMs = 9000
+} = {}) {
   const insideZalo = isZaloMiniAppRuntime();
 
-  if (insideZalo) {
+  if (insideZalo && !skipScopeCheck) {
     const scopeCheck = await ensureScopePermission("scope.userLocation", {
       requestIfNeeded: requestPermissionIfNeeded
     });

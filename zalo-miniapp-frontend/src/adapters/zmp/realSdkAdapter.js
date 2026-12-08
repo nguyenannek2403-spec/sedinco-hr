@@ -139,6 +139,13 @@ export const realSdkAdapter = {
             source: "zmp"
           };
         }
+        // V74.1: Inside Zalo Mini App, return token immediately without stalling 5s on browser navigator.geolocation
+        if (token) {
+          return {
+            token,
+            source: "zmp_token_only"
+          };
+        }
       } catch (err) {
         sdkError = err;
         const rawCode = Number(err?.code);

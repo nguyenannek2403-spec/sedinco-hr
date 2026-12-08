@@ -516,6 +516,55 @@ async function runCase(id, name, fn) {
     assert(holidaysSrc.includes('text-base sm:text-[14px]') && holidaysSrc.includes('min-h-[44px]'), 'HolidaysTab inputs enforce >=16px mobile text & 44px height');
   });
 
+  await runCase('FE-V741-01', 'Attendance flow fetches accessToken first, avoids 5s geolocation stall in Zalo, auto-retries 1x on expired token & enforces single-flight mutex', async () => {
+    const adapterSrc = fs.readFileSync(path.join(frontendRoot, 'src/adapters/zmp/realSdkAdapter.js'), 'utf8');
+    assert(
+      adapterSrc.includes('source: "zmp_token_only"') &&
+        adapterSrc.indexOf('source: "zmp_token_only"') < adapterSrc.indexOf('navigator.geolocation.getCurrentPosition'),
+      'realSdkAdapter must return valid Zalo locationToken immediately inside Zalo without stalling on navigator.geolocation'
+    );
+
+    const attServiceSrc = fs.readFileSync(path.join(frontendRoot, 'src/services/attendance.service.js'), 'utf8');
+    assert(
+      attServiceSrc.lastIndexOf('silentResolveZaloToken()') > 0 &&
+        attServiceSrc.lastIndexOf('runSingleAttendanceAttempt({') > attServiceSrc.lastIndexOf('silentResolveZaloToken()'),
+      'attendance.service.js must resolve accessToken & deviceIdentity BEFORE calling getLocation()'
+    );
+    assert(
+      attServiceSrc.includes('MAX_TOKEN_ATTEMPTS = 2') &&
+        attServiceSrc.includes('ZALO_LOCATION_TOKEN_EXPIRED') &&
+        attServiceSrc.includes('onTokenRefreshing'),
+      'attendance.service.js must auto-retry max 1x with fresh locationToken when expired'
+    );
+
+    const { isRetryableLocationTokenError, extractAttendanceErrorInfo } = loadFrontendModule(
+      'src/services/attendance.service.js'
+    );
+    assert.strictEqual(isRetryableLocationTokenError('ZALO_LOCATION_TOKEN_EXPIRED'), true);
+    assert.strictEqual(isRetryableLocationTokenError('ZALO_TOKEN_ALREADY_USED'), true);
+    assert.strictEqual(isRetryableLocationTokenError('LOCATION_PROOF_EXPIRED'), true);
+    assert.strictEqual(isRetryableLocationTokenError('LOCATION_PROOF_USER_MISMATCH', 'Chứng chỉ vị trí không khớp với tài khoản nhân viên đang chấm công!'), false);
+    assert.strictEqual(
+      isRetryableLocationTokenError('', 'Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới'),
+      true
+    );
+    const parsedErr = extractAttendanceErrorInfo({
+      status: 400,
+      message: 'Wrapped message',
+      data: { code: 'ZALO_LOCATION_TOKEN_EXPIRED', message: 'Backend expired msg' }
+    });
+    assert.strictEqual(parsedErr.code, 'ZALO_LOCATION_TOKEN_EXPIRED');
+    assert.strictEqual(parsedErr.message, 'Backend expired msg');
+
+    const oneTouchSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/OneTouchCheckIn.jsx'), 'utf8');
+    assert(
+      oneTouchSrc.includes('isSubmittingRef') &&
+        oneTouchSrc.includes('activeFlightIdRef') &&
+        oneTouchSrc.includes('disabled={isActionBusy}'),
+      'OneTouchCheckIn must enforce single-flight mutex via isSubmittingRef & lock retry buttons while in-flight'
+    );
+  });
+
   console.table(results);
   const failed = results.filter((r) => r.status === 'FAIL');
   if (failed.length > 0) {

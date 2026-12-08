@@ -145,7 +145,7 @@ async function verifyAndConsumeLocationProofToken(proofToken, expectedUserId) {
     const parts = proofToken.trim().split('.');
     if (parts.length !== 3) {
         const err = new Error('Chứng chỉ xác thực vị trí không hợp lệ hoặc đã bị chỉnh sửa!');
-        err.statusCode = 401;
+        err.statusCode = 400;
         err.code = 'INVALID_LOCATION_PROOF';
         throw err;
     }
@@ -156,7 +156,7 @@ async function verifyAndConsumeLocationProofToken(proofToken, expectedUserId) {
     const expectedSigBuf = Buffer.from(expectedSig);
     if (sigBuf.length !== expectedSigBuf.length || !crypto.timingSafeEqual(sigBuf, expectedSigBuf)) {
         const err = new Error('Chứng chỉ xác thực vị trí không hợp lệ hoặc đã bị chỉnh sửa!');
-        err.statusCode = 401;
+        err.statusCode = 400;
         err.code = 'INVALID_LOCATION_PROOF';
         throw err;
     }
@@ -166,35 +166,35 @@ async function verifyAndConsumeLocationProofToken(proofToken, expectedUserId) {
         decoded = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     } catch {
         const err = new Error('Chứng chỉ xác thực vị trí không hợp lệ hoặc đã bị chỉnh sửa!');
-        err.statusCode = 401;
+        err.statusCode = 400;
         err.code = 'INVALID_LOCATION_PROOF';
         throw err;
     }
 
     if (decoded.exp && decoded.exp < Math.floor(Date.now() / 1000)) {
         const err = new Error('Phiên xác thực vị trí đã quá 60 giây. Vui lòng bấm chấm công lại để lấy vị trí mới!');
-        err.statusCode = 401;
+        err.statusCode = 400;
         err.code = 'LOCATION_PROOF_EXPIRED';
         throw err;
     }
 
     if (!decoded || decoded.type !== 'LOCATION_PROOF' || !decoded.jti) {
         const err = new Error('Cấu trúc chứng chỉ vị trí không hợp lệ!');
-        err.statusCode = 401;
+        err.statusCode = 400;
         err.code = 'INVALID_LOCATION_PROOF';
         throw err;
     }
 
     if (expectedUserId && String(decoded.user_id) !== String(expectedUserId)) {
         const err = new Error('Chứng chỉ vị trí không khớp với tài khoản nhân viên đang chấm công!');
-        err.statusCode = 401;
+        err.statusCode = 403;
         err.code = 'LOCATION_PROOF_USER_MISMATCH';
         throw err;
     }
 
     if (isTokenInReplayMap(usedLocationProofJtis, decoded.jti)) {
         const err = new Error('Chứng chỉ vị trí này đã được sử dụng trước đó. Vui lòng bấm chấm công lại!');
-        err.statusCode = 401;
+        err.statusCode = 400;
         err.code = 'LOCATION_PROOF_REPLAYED';
         throw err;
     }
@@ -202,7 +202,7 @@ async function verifyAndConsumeLocationProofToken(proofToken, expectedUserId) {
     const dbReplay = await isTokenHashInDbReplay('LOC_PROOF', decoded.jti);
     if (dbReplay.replayed) {
         const err = new Error('Chứng chỉ vị trí này đã được sử dụng trước đó. Vui lòng bấm chấm công lại!');
-        err.statusCode = 401;
+        err.statusCode = 400;
         err.code = 'LOCATION_PROOF_REPLAYED';
         throw err;
     }
@@ -280,6 +280,18 @@ async function verifyZaloAccessToken(accessToken) {
 
 const verifyZaloUserToken = verifyZaloAccessToken;
 
+const ZALO_LOCATION_TOKEN_EXPIRED_MESSAGE =
+    'Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới';
+
+function buildExpiredLocationTokenResult(extra = {}) {
+    return {
+        verified: false,
+        errorCode: 'ZALO_LOCATION_TOKEN_EXPIRED',
+        message: ZALO_LOCATION_TOKEN_EXPIRED_MESSAGE,
+        ...extra
+    };
+}
+
 /**
  * Xác thực token vị trí từ zmp-sdk getLocation() qua Zalo Graph API /v2.0/me/info (Single-Use).
  * Trả về cấu trúc chi tiết { verified, lat, lng, errorCode, message, zaloErrorCode, zaloMessage }.
@@ -318,18 +330,10 @@ async function verifyZaloLocationToken(optionsOrToken) {
             cleanToken.startsWith('test_loc_token_'))
     ) {
         if (cleanToken === 'mock_zalo_loc_expired' || cleanToken === 'test_loc_token_expired') {
-            return {
-                verified: false,
-                errorCode: 'ZALO_TOKEN_EXPIRED',
-                message: 'Token định vị Zalo đã hết hạn. Vui lòng bấm Thử lại để lấy vị trí mới!'
-            };
+            return buildExpiredLocationTokenResult();
         }
         if (isTokenInReplayMap(usedLocationTokens, cleanToken)) {
-            return {
-                verified: false,
-                errorCode: 'ZALO_TOKEN_ALREADY_USED',
-                message: 'Mã định vị Zalo đã được sử dụng trước đó. Vui lòng bấm Thử lại để lấy vị trí mới!'
-            };
+            return buildExpiredLocationTokenResult();
         }
         recordTokenUsage(usedLocationTokens, cleanToken);
 
@@ -363,19 +367,13 @@ async function verifyZaloLocationToken(optionsOrToken) {
         cleanToken.startsWith('web_gps_') ||
         cleanToken.startsWith('test_loc_token_')
     ) {
-        return {
-            verified: false,
-            errorCode: 'INVALID_ZALO_LOCATION_TOKEN',
+        return buildExpiredLocationTokenResult({
             message: 'Token định vị thử nghiệm không được phép sử dụng trên môi trường thực tế!'
-        };
+        });
     }
 
     if (isTokenInReplayMap(usedLocationTokens, cleanToken)) {
-        return {
-            verified: false,
-            errorCode: 'ZALO_TOKEN_ALREADY_USED',
-            message: 'Mã định vị Zalo đã được sử dụng. Vui lòng bấm Thử lại để lấy vị trí mới!'
-        };
+        return buildExpiredLocationTokenResult();
     }
 
     if (!cleanSecretKey) {
@@ -438,11 +436,7 @@ async function verifyZaloLocationToken(optionsOrToken) {
                     age_ms: Date.now() - tokenTimeMs,
                     location_mode: locationMode
                 });
-                return {
-                    verified: false,
-                    errorCode: 'ZALO_TOKEN_EXPIRED',
-                    message: 'Token định vị Zalo đã hết hạn (quá 2 phút). Vui lòng bấm Thử lại để lấy vị trí mới!'
-                };
+                return buildExpiredLocationTokenResult();
             }
 
             const lat = Number(data.data.latitude ?? data.data.lat);
@@ -497,16 +491,15 @@ async function verifyZaloLocationToken(optionsOrToken) {
             lowerMsg.includes('expired') ||
             lowerMsg.includes('already used') ||
             lowerMsg.includes('code is invalid') ||
+            (lowerMsg.includes('invalid') && !lowerMsg.includes('permission') && !lowerMsg.includes('scope')) ||
             zaloErrCode === -124 ||
-            zaloErrCode === -213
+            zaloErrCode === -213 ||
+            zaloErrCode === -14014
         ) {
-            return {
-                verified: false,
-                errorCode: 'ZALO_TOKEN_EXPIRED',
+            return buildExpiredLocationTokenResult({
                 zaloErrorCode: zaloErrCode,
-                zaloMessage: zaloMsg,
-                message: 'Mã định vị Zalo đã hết hạn hoặc đã được sử dụng. Vui lòng bấm Thử lại để lấy vị trí mới!'
-            };
+                zaloMessage: zaloMsg
+            });
         }
 
         if (
@@ -528,13 +521,10 @@ async function verifyZaloLocationToken(optionsOrToken) {
             };
         }
 
-        return {
-            verified: false,
-            errorCode: 'ZALO_TOKEN_EXPIRED',
+        return buildExpiredLocationTokenResult({
             zaloErrorCode: zaloErrCode,
-            zaloMessage: zaloMsg,
-            message: 'Mã định vị Zalo đã hết hạn hoặc đã được sử dụng. Vui lòng bấm Thử lại để lấy vị trí mới!'
-        };
+            zaloMessage: zaloMsg
+        });
     } catch (err) {
         const isAbort = err && (err.name === 'AbortError' || String(err.message || '').toLowerCase().includes('abort'));
         console.error('[ZaloAdapter] Lỗi kết nối Zalo Graph API /v2.0/me/info:', {

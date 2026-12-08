@@ -29,6 +29,140 @@ const {
 const { findHolidayForDate, buildHolidayDateMap } = require('../utils/vnHolidaysCatalog');
 const { generateAttendanceQrToken, verifyAttendanceQrToken } = require('../utils/qrTokenHelper');
 
+const inFlightPrecheckUsers = new Map();
+const inFlightCheckInUsers = new Map();
+const IN_FLIGHT_LOCK_TTL_MS = 60 * 1000;
+
+function tryAcquireAttendanceFlightLock(lockMap, userId) {
+    const key = String(userId || '').trim();
+    if (!key) return () => {};
+    const now = Date.now();
+    const existingTs = lockMap.get(key);
+    if (existingTs && now - existingTs < IN_FLIGHT_LOCK_TTL_MS) {
+        const err = new Error('Hệ thống đang xử lý lượt chấm công trước đó, vui lòng đợi trong giây lát!');
+        err.statusCode = 409;
+        err.code = 'ATTENDANCE_IN_PROGRESS';
+        throw err;
+    }
+    lockMap.set(key, now);
+    return () => {
+        if (lockMap.get(key) === now) {
+            lockMap.delete(key);
+        }
+    };
+}
+
+async function resolveZaloLocationTokenOnce({ zalo_location_token, zalo_access_token = '', ma_nv = '' }) {
+    const { verifyZaloLocationToken, isLocationTokenReplayed } = require('../utils/zaloAdapter');
+    const cleanLocToken = String(zalo_location_token || '').trim();
+    const locTokenHash = `LOC_TOKEN_${crypto.createHash('sha256').update(cleanLocToken).digest('hex').slice(0, 50)}`;
+
+    const existingReplayRows = await query(
+        'SELECT key_hash FROM idempotency_keys WHERE key_hash = ? AND created_at >= NOW() - INTERVAL 15 MINUTE LIMIT 1',
+        [locTokenHash]
+    ).catch(() => []);
+
+    if (isLocationTokenReplayed(cleanLocToken) || (existingReplayRows && existingReplayRows.length > 0)) {
+        return {
+            ok: false,
+            error: {
+                statusCode: 400,
+                code: 'ZALO_LOCATION_TOKEN_EXPIRED',
+                message: 'Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới'
+            }
+        };
+    }
+
+    const locResult = await verifyZaloLocationToken({
+        locationToken: cleanLocToken,
+        userAccessToken: zalo_access_token || ''
+    });
+
+    if (locResult && locResult.verified && Number.isFinite(Number(locResult.lat)) && Number.isFinite(Number(locResult.lng))) {
+        await query(
+            `INSERT INTO idempotency_keys (key_hash, actor_id, endpoint, response_status, response_body)
+             VALUES (?, ?, 'LOC_TOKEN_REPLAY_GUARD', 200, NULL)
+             ON DUPLICATE KEY UPDATE created_at = NOW(), actor_id = VALUES(actor_id)`,
+            [locTokenHash, ma_nv]
+        ).catch(() => {});
+
+        return {
+            ok: true,
+            lat: Number(locResult.lat),
+            lng: Number(locResult.lng)
+        };
+    }
+
+    const rawErrCode = locResult?.errorCode || 'ZALO_LOCATION_TOKEN_EXPIRED';
+    const normalizedCode = ['ZALO_TOKEN_EXPIRED', 'ZALO_TOKEN_ALREADY_USED', 'INVALID_ZALO_LOCATION_TOKEN'].includes(rawErrCode)
+        ? 'ZALO_LOCATION_TOKEN_EXPIRED'
+        : rawErrCode;
+
+    return {
+        ok: false,
+        error: {
+            statusCode: normalizedCode === 'ZALO_GRAPH_TIMEOUT' ? 504 : 400,
+            code: normalizedCode,
+            message:
+                locResult?.message ||
+                'Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới'
+        }
+    };
+}
+
+function assertAttendanceStateEligibility({ requestedAction, existingLog, todayHoliday, targetReqEffects }) {
+    const hasExistingCheckIn = Boolean(existingLog && existingLog.check_in_time);
+    const hasExistingCheckOut = Boolean(existingLog && existingLog.check_out_time);
+
+    if (requestedAction === 'IN') {
+        if (hasExistingCheckIn) {
+            const err = new Error('Bạn đã chấm công vào ca hôm nay rồi.');
+            err.statusCode = 409;
+            err.code = 'ALREADY_CHECKED_IN';
+            throw err;
+        }
+    } else if (requestedAction === 'OUT') {
+        if (!hasExistingCheckIn) {
+            const err = new Error('Bạn chưa chấm công vào ca hôm nay.');
+            err.statusCode = 400;
+            err.code = 'NOT_CHECKED_IN_YET';
+            throw err;
+        }
+        if (hasExistingCheckOut) {
+            const err = new Error('Bạn đã hoàn tất chấm công ra ca hôm nay rồi.');
+            err.statusCode = 409;
+            err.code = 'ALREADY_CHECKED_OUT';
+            throw err;
+        }
+    }
+
+    const targetHalfLeave = !targetReqEffects.hasFullPaidLeave && (
+        targetReqEffects.hasMorningPaidHalfLeave ||
+        targetReqEffects.hasAfternoonPaidHalfLeave ||
+        targetReqEffects.hasApprovedUnpaidHalfMorning ||
+        targetReqEffects.hasApprovedUnpaidHalfAfternoon
+    );
+
+    const effToday = computeTodayEffectiveStatus({
+        todayStr: existingLog?.record_date || targetReqEffects?.dateStr || '',
+        todayLog: existingLog,
+        holidays: todayHoliday ? [todayHoliday] : []
+    });
+    const lockedCodes = ['L', 'KL', 'OT', '1+OT'];
+    if (
+        lockedCodes.includes(effToday.effective_code) ||
+        (effToday.effective_code === 'P' && !targetHalfLeave && Number(effToday.work_credit) >= 1) ||
+        (effToday.effective_code === '1' && effToday.is_admin_adjusted)
+    ) {
+        const err = new Error(effToday.note || 'Hôm nay đã được ghi nhận công hoặc nghỉ theo quy định, không thể chấm công thêm!');
+        err.statusCode = 400;
+        err.code = 'EFFECTIVE_STATUS_LOCKED';
+        throw err;
+    }
+
+    return { hasExistingCheckIn, hasExistingCheckOut, targetHalfLeave, effToday };
+}
+
 function normalizeWorkMode(rawMode) {
     const val = String(rawMode || '').trim().toUpperCase();
     if (val === 'FIELD_WORK' || val === 'FIELD' || val === 'CONG_TRINH') {
@@ -2328,12 +2462,10 @@ class AttendanceService {
         }
 
         const ma_nv = current_user.ma_nv;
+        const releasePrecheckLock = tryAcquireAttendanceFlightLock(inFlightPrecheckUsers, ma_nv);
+        try {
         const { getVietnamDateString, getVietnamTimeString } = require('../utils/timeHelper');
-        const {
-            verifyZaloLocationToken,
-            issueLocationProofToken,
-            isLocationTokenReplayed
-        } = require('../utils/zaloAdapter');
+        const { issueLocationProofToken } = require('../utils/zaloAdapter');
 
         const today = currentTime instanceof Date ? currentTime : new Date();
         const dateStr = getVietnamDateString(today);
@@ -2386,69 +2518,6 @@ class AttendanceService {
         const matchedWifi = Boolean(cleanClientIp && ipWhitelist.includes(cleanClientIp));
         const isFieldWork = normalizeWorkMode(work_location_type) === 'FIELD_WORK';
 
-        let numLat = lat !== null && lat !== undefined && lat !== '' && Number.isFinite(Number(lat)) ? Number(lat) : null;
-        let numLng = lng !== null && lng !== undefined && lng !== '' && Number.isFinite(Number(lng)) ? Number(lng) : null;
-        let resolvedSource = (numLat !== null && numLng !== null) ? 'raw' : (matchedWifi ? 'wifi' : 'none');
-
-        // Giải mã Single-Use Zalo Location Token ĐÚNG 1 LẦN DUY NHẤT tại bước /precheck
-        let tokenVerificationError = null;
-        if (zalo_location_token && String(zalo_location_token).trim()) {
-            const cleanLocToken = String(zalo_location_token).trim();
-            const locTokenHash = `LOC_TOKEN_${crypto.createHash('sha256').update(cleanLocToken).digest('hex').slice(0, 50)}`;
-            const existingReplayRows = await query(
-                'SELECT key_hash FROM idempotency_keys WHERE key_hash = ? AND created_at >= NOW() - INTERVAL 15 MINUTE LIMIT 1',
-                [locTokenHash]
-            ).catch(() => []);
-
-            if (isLocationTokenReplayed(cleanLocToken) || (existingReplayRows && existingReplayRows.length > 0)) {
-                tokenVerificationError = {
-                    code: 'ZALO_TOKEN_ALREADY_USED',
-                    message: 'Mã định vị Zalo đã được sử dụng trước đó. Vui lòng bấm Thử lại để lấy vị trí mới!'
-                };
-            } else {
-                const locRes = await verifyZaloLocationToken({
-                    locationToken: cleanLocToken,
-                    userAccessToken: zalo_access_token || ''
-                });
-
-                if (locRes && locRes.verified && Number.isFinite(Number(locRes.lat)) && Number.isFinite(Number(locRes.lng))) {
-                    numLat = Number(locRes.lat);
-                    numLng = Number(locRes.lng);
-                    resolvedSource = 'token';
-                    await query(
-                        `INSERT INTO idempotency_keys (key_hash, actor_id, endpoint, response_status, response_body)
-                         VALUES (?, ?, 'LOC_TOKEN_REPLAY_GUARD', 200, NULL)
-                         ON DUPLICATE KEY UPDATE created_at = NOW(), actor_id = VALUES(actor_id)`,
-                        [locTokenHash, ma_nv]
-                    ).catch(() => {});
-                } else {
-                    tokenVerificationError = {
-                        code: locRes?.errorCode || 'INVALID_ZALO_LOCATION_TOKEN',
-                        message:
-                            locRes?.message ||
-                            'Token định vị Zalo không hợp lệ hoặc đã hết hạn. Vui lòng bấm Thử lại để lấy vị trí mới!'
-                    };
-                }
-            }
-        }
-
-        let matchedBranch = null;
-        let nearestBranch = allowedLocations[0] || { id: 'loc_hq_1', name: 'Trụ sở chính Đà Nẵng', lat: 16.0544, lng: 108.2022, radius: 500, attendance_method: 'GPS' };
-        let minDistanceMeters = Infinity;
-
-        if (numLat !== null && numLng !== null) {
-            for (const loc of allowedLocations) {
-                const dist = calculateDistanceMeters(numLat, numLng, Number(loc.lat), Number(loc.lng));
-                if (dist < minDistanceMeters) {
-                    minDistanceMeters = dist;
-                    nearestBranch = loc;
-                }
-                if (dist <= (Number(loc.radius) || 500) && !matchedBranch) {
-                    matchedBranch = loc;
-                }
-            }
-        }
-
         const todayLog = todayLogRows && todayLogRows[0] ? todayLogRows[0] : null;
         const todayHoliday = holRows && holRows[0] ? holRows[0] : null;
         const effToday = computeTodayEffectiveStatus({
@@ -2490,16 +2559,58 @@ class AttendanceService {
         } else if (alreadyCheckedOut) {
             blockReason = 'Bạn đã hoàn tất cả vào ca và tan ca hôm nay.';
             errorCode = 'ALREADY_CHECKED_OUT';
-        } else if (tokenVerificationError) {
-            blockReason = tokenVerificationError.message;
-            errorCode = tokenVerificationError.code;
-        } else if (!isFieldWork && !matchedBranch && !matchedWifi && numLat !== null && numLng !== null) {
-            const distRounded = Number.isFinite(minDistanceMeters) ? Math.round(minDistanceMeters) : 999999;
-            blockReason = `Bạn đang ngoài phạm vi các điểm chấm công văn phòng (Cách ${nearestBranch.name} ${distRounded}m, cho phép ${nearestBranch.radius}m). Nếu bạn đang đi thị trường/công trình, hãy chọn chế độ "Đi công trình"!`;
-            errorCode = 'OUT_OF_GEOFENCE';
-        } else if (!isFieldWork && !matchedBranch && !matchedWifi && (numLat === null || numLng === null)) {
-            blockReason = 'Chưa xác định được vị trí GPS và không thuộc mạng Wi-Fi nội bộ văn phòng.';
-            errorCode = 'EMPTY_LOCATION';
+        }
+
+        let numLat = lat !== null && lat !== undefined && lat !== '' && Number.isFinite(Number(lat)) ? Number(lat) : null;
+        let numLng = lng !== null && lng !== undefined && lng !== '' && Number.isFinite(Number(lng)) ? Number(lng) : null;
+        let resolvedSource = (numLat !== null && numLng !== null) ? 'raw' : (matchedWifi ? 'wifi' : 'none');
+
+        // Chỉ giải mã Single-Use Zalo Location Token KHI trạng thái nhân sự/kỳ công hợp lệ (tránh đốt token vô ích)
+        let tokenVerificationError = null;
+        if (!blockReason && zalo_location_token && String(zalo_location_token).trim()) {
+            const locRes = await resolveZaloLocationTokenOnce({
+                zalo_location_token,
+                zalo_access_token,
+                ma_nv
+            });
+            if (locRes.ok) {
+                numLat = locRes.lat;
+                numLng = locRes.lng;
+                resolvedSource = 'token';
+            } else {
+                tokenVerificationError = locRes.error;
+            }
+        }
+
+        let matchedBranch = null;
+        let nearestBranch = allowedLocations[0] || { id: 'loc_hq_1', name: 'Trụ sở chính Đà Nẵng', lat: 16.0544, lng: 108.2022, radius: 500, attendance_method: 'GPS' };
+        let minDistanceMeters = Infinity;
+
+        if (numLat !== null && numLng !== null) {
+            for (const loc of allowedLocations) {
+                const dist = calculateDistanceMeters(numLat, numLng, Number(loc.lat), Number(loc.lng));
+                if (dist < minDistanceMeters) {
+                    minDistanceMeters = dist;
+                    nearestBranch = loc;
+                }
+                if (dist <= (Number(loc.radius) || 500) && !matchedBranch) {
+                    matchedBranch = loc;
+                }
+            }
+        }
+
+        if (!blockReason) {
+            if (tokenVerificationError) {
+                blockReason = tokenVerificationError.message;
+                errorCode = tokenVerificationError.code;
+            } else if (!isFieldWork && !matchedBranch && !matchedWifi && numLat !== null && numLng !== null) {
+                const distRounded = Number.isFinite(minDistanceMeters) ? Math.round(minDistanceMeters) : 999999;
+                blockReason = `Bạn đang ngoài phạm vi các điểm chấm công văn phòng (Cách ${nearestBranch.name} ${distRounded}m, cho phép ${nearestBranch.radius}m). Nếu bạn đang đi thị trường/công trình, hãy chọn chế độ "Đi công trình"!`;
+                errorCode = 'OUT_OF_GEOFENCE';
+            } else if (!isFieldWork && !matchedBranch && !matchedWifi && (numLat === null || numLng === null)) {
+                blockReason = 'Chưa xác định được vị trí GPS và không thuộc mạng Wi-Fi nội bộ văn phòng.';
+                errorCode = 'EMPTY_LOCATION';
+            }
         }
 
         const checkType = (todayLog && todayLog.check_in_time && !todayLog.check_out_time) ? 'OUT' : 'IN';
@@ -2551,6 +2662,9 @@ class AttendanceService {
             server_time_vn: timeStr,
             timezone: 'Asia/Ho_Chi_Minh'
         };
+        } finally {
+            releasePrecheckLock();
+        }
     }
 
     async checkInMultiFactor({ lat, lng, location_proof_token = null, zalo_location_token, zalo_access_token = '', qr_token = null, client_nonce = null, attendance_mode = null, image_snapshot, device_id = null, device_info, device_name = null, user_agent = '', is_fake_gps = false, is_fake_device = false, gps_accuracy = null, work_location_type = 'OFFICE', field_note = '', shift_type = null, action_type = 'IN', current_user = null, ip_address = '', currentTime = null, faultInjectionHook = null }) {
@@ -2595,23 +2709,24 @@ class AttendanceService {
             throw error;
         }
 
-        // 2. Xác thực / định tuyến ảnh minh chứng chấm công qua hệ thống Media tập trung (Cloudinary / Protected Access)
+        const releaseCheckInLock = tryAcquireAttendanceFlightLock(inFlightCheckInUsers, ma_nv);
+        let uploadedAttendanceMediaAsset = null;
+        try {
+        // 2. Xác thực định dạng ảnh trước khi đụng Zalo API hoặc Cloudinary; chỉ upload lên Cloudinary SAU KHI hợp lệ toàn bộ
         let resolvedCheckInImageRef = null;
+        let pendingRawImageDataUrl = null;
         if (image_snapshot && typeof image_snapshot === 'string' && image_snapshot.trim()) {
             const trimmedImg = image_snapshot.trim();
             if (trimmedImg.startsWith('/api/media/') || trimmedImg.startsWith('https://res.cloudinary.com/')) {
                 const { validateMediaReference } = require('../utils/mediaValidator');
                 resolvedCheckInImageRef = validateMediaReference(trimmedImg, { maxInlineBytes: 155 * 1024, allowNull: true });
             } else {
-                const cloudinaryService = require('./cloudinaryService');
-                const uploaded = await cloudinaryService.uploadEvidenceMedia({
-                    file_data_url: trimmedImg,
-                    category: 'attendance_evidence',
-                    reference_date: currentTime ? undefined : getVietnamDateString(new Date()),
-                    current_user,
-                    ip_address
+                const { parseBase64ImageDataUrl } = require('../utils/mediaValidator');
+                const { getUploadSecurityConfig } = require('../config/cloudinaryConfig');
+                parseBase64ImageDataUrl(trimmedImg, {
+                    maxDecodedBytes: getUploadSecurityConfig().maxDocumentSizeBytes
                 });
-                resolvedCheckInImageRef = uploaded?.url || null;
+                pendingRawImageDataUrl = trimmedImg;
             }
         }
 
@@ -2635,7 +2750,6 @@ class AttendanceService {
             .filter(Boolean);
         const matchedWifiIp = Boolean(cleanClientIp && ipWhitelist.includes(cleanClientIp));
 
-        // 3. Xác thực Vị trí & Khóa Replay Token định vị Zalo qua idempotency_keys (TTL 15 phút)
         let location_source = 'raw';
         let is_low_trust = 1;
         let finalLat = lat;
@@ -2673,69 +2787,15 @@ class AttendanceService {
 
         const isFieldWorkReq = normalizeWorkMode(work_location_type) === 'FIELD_WORK';
 
-        if (location_proof_token && String(location_proof_token).trim()) {
-            const { verifyAndConsumeLocationProofToken } = require('../utils/zaloAdapter');
-            const proof = await verifyAndConsumeLocationProofToken(location_proof_token, ma_nv);
-            if (proof.lat !== null && proof.lat !== undefined && proof.lng !== null && proof.lng !== undefined) {
-                finalLat = proof.lat;
-                finalLng = proof.lng;
-                numLat = Number(proof.lat);
-                numLng = Number(proof.lng);
-            }
-            location_source = proof.source || 'token';
-            is_low_trust = ['token', 'token_and_qr', 'qr_verified', 'wifi'].includes(location_source) ? 0 : 1;
-        } else if (zalo_location_token) {
-            const { verifyZaloLocationToken, isLocationTokenReplayed } = require('../utils/zaloAdapter');
-            const cleanLocToken = String(zalo_location_token).trim();
-            const locTokenHash = `LOC_TOKEN_${crypto.createHash('sha256').update(cleanLocToken).digest('hex').slice(0, 50)}`;
-
-            const existingReplayRows = await query(
-                'SELECT key_hash FROM idempotency_keys WHERE key_hash = ? AND created_at >= NOW() - INTERVAL 15 MINUTE LIMIT 1',
-                [locTokenHash]
-            ).catch(() => []);
-
-            if (isLocationTokenReplayed(cleanLocToken) || (existingReplayRows && existingReplayRows.length > 0)) {
-                const replayErr = new Error('Mã định vị Zalo đã được sử dụng trước đó. Vui lòng bấm Thử lại để lấy vị trí mới!');
-                replayErr.statusCode = 400;
-                replayErr.code = 'ZALO_TOKEN_ALREADY_USED';
-                throw replayErr;
-            }
-
-            const locResult = await verifyZaloLocationToken({
-                locationToken: cleanLocToken,
-                userAccessToken: zalo_access_token || ''
-            });
-
-            if (locResult && locResult.verified && locResult.lat !== undefined && locResult.lng !== undefined) {
-                finalLat = locResult.lat;
-                finalLng = locResult.lng;
-                if (Number.isFinite(Number(finalLat)) && Number.isFinite(Number(finalLng))) {
-                    numLat = Number(finalLat);
-                    numLng = Number(finalLng);
-                }
-                location_source = 'token';
-                is_low_trust = 0;
-                await query(
-                    `INSERT INTO idempotency_keys (key_hash, actor_id, endpoint, response_status, response_body)
-                     VALUES (?, ?, 'LOC_TOKEN_REPLAY_GUARD', 200, NULL)
-                     ON DUPLICATE KEY UPDATE created_at = NOW(), actor_id = VALUES(actor_id)`,
-                    [locTokenHash, ma_nv]
-                ).catch(() => {});
-            } else {
-                const err = new Error(
-                    locResult?.message ||
-                        'Token định vị Zalo không hợp lệ, đã hết hạn hoặc bị chỉnh sửa. Vui lòng bấm Thử lại để lấy vị trí mới!'
-                );
-                err.statusCode = locResult?.errorCode === 'ZALO_GRAPH_TIMEOUT' ? 504 : 400;
-                err.code = locResult?.errorCode || 'INVALID_ZALO_LOCATION_TOKEN';
-                throw err;
-            }
+        // 2.1 Kiểm tra cờ Fake GPS / thiết bị giả lập TRƯỚC khi tiêu tốn token vị trí Zalo
+        if (is_fake_gps === true || is_fake_gps === 'true' || (gps_accuracy !== null && Number(gps_accuracy) < 0)) {
+            await triggerCriticalFraud('FAKE_GPS', 'Phát hiện phần mềm giả mạo vị trí (Mock Location / Fake GPS)');
+        }
+        if (is_fake_device === true || is_fake_device === 'true') {
+            await triggerCriticalFraud('UNREGISTERED_DEVICE', `Phát hiện thiết bị giả mạo (${deviceStr || 'Unknown Device'})`);
         }
 
-        const hasRawCoords = finalLat !== null && finalLat !== undefined && finalLat !== '' &&
-            finalLng !== null && finalLng !== undefined && finalLng !== '';
-
-        // 3.0 Kiểm tra Nonce chống Replay Request & Dynamic QR Token (nếu có)
+        // 2.2 Kiểm tra Nonce chống Replay Request & Dynamic QR Token TRƯỚC khi tiêu tốn token vị trí Zalo
         let verifiedQrInfo = null;
         let qrVerifiedBranch = null;
         let qrNonceHash = null;
@@ -2779,6 +2839,91 @@ class AttendanceService {
             }
         }
 
+        // 2.3 Kiểm tra khóa kỳ công & trạng thái IN/OUT/nghỉ/lễ TRƯỚC khi tiêu tốn token vị trí Zalo hoặc upload Cloudinary
+        const [currentYear, currentMonth] = dateStr.split('-').map(Number);
+        const isLocked = await this.isPeriodLocked(currentMonth, currentYear);
+        if (isLocked) {
+            const error = new Error(`Kỳ công Tháng ${currentMonth}/${currentYear} đã bị KHÓA SỔ. Không thể chấm công!`);
+            error.statusCode = 400;
+            error.code = 'PERIOD_LOCKED';
+            throw error;
+        }
+
+        const requestedShift = shift_type && SHIFT_DEFINITIONS[String(shift_type).trim().toUpperCase()]
+            ? String(shift_type).trim().toUpperCase()
+            : null;
+        const empAssignedShift = emp.shift_type && SHIFT_DEFINITIONS[String(emp.shift_type).trim().toUpperCase()]
+            ? String(emp.shift_type).trim().toUpperCase()
+            : 'FULL_DAY';
+        const activeShiftCode = requestedShift || empAssignedShift;
+        const currentMins = this.parseTimeToMinutes(timeStr, 480);
+        const prevDateStr = getVietnamDateString(new Date(today.getTime() - 24 * 3600 * 1000));
+
+        let preTargetDate = dateStr;
+        const preLogRows = await query(
+            'SELECT * FROM attendance_logs WHERE employee_id = ? AND record_date = ? LIMIT 1',
+            [ma_nv, preTargetDate]
+        );
+        let preExistingLog = preLogRows && preLogRows.length > 0 ? preLogRows[0] : null;
+        if (!preExistingLog && activeShiftCode === 'NIGHT_SHIFT' && currentMins < 360) {
+            const prevNightRows = await query(
+                "SELECT * FROM attendance_logs WHERE employee_id = ? AND record_date = ? AND shift_type = 'NIGHT_SHIFT' AND check_in_time IS NOT NULL AND (check_out_time IS NULL OR check_out_time = '') LIMIT 1",
+                [ma_nv, prevDateStr]
+            );
+            if (prevNightRows && prevNightRows.length > 0) {
+                preExistingLog = prevNightRows[0];
+                preTargetDate = prevDateStr;
+            }
+        }
+        const [preTargetReqEffects, preHolRows] = await Promise.all([
+            getApprovedRequestEffectsForDate(ma_nv, preTargetDate, query, cs),
+            query(
+                "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays WHERE start_date <= ? AND end_date >= ? LIMIT 1",
+                [preTargetDate, preTargetDate]
+            ).catch(() => [])
+        ]);
+        assertAttendanceStateEligibility({
+            requestedAction,
+            existingLog: preExistingLog,
+            todayHoliday: preHolRows && preHolRows[0] ? preHolRows[0] : null,
+            targetReqEffects: { ...preTargetReqEffects, dateStr: preTargetDate }
+        });
+
+        // 3. Xác thực Vị trí & Khóa Replay Token định vị Zalo ĐÚNG 1 LẦN DUY NHẤT sau khi mọi kiểm tra điều kiện đều đạt
+        if (location_proof_token && String(location_proof_token).trim()) {
+            const { verifyAndConsumeLocationProofToken } = require('../utils/zaloAdapter');
+            const proof = await verifyAndConsumeLocationProofToken(location_proof_token, ma_nv);
+            if (proof.lat !== null && proof.lat !== undefined && proof.lng !== null && proof.lng !== undefined) {
+                finalLat = proof.lat;
+                finalLng = proof.lng;
+                numLat = Number(proof.lat);
+                numLng = Number(proof.lng);
+            }
+            location_source = proof.source || 'token';
+            is_low_trust = ['token', 'token_and_qr', 'qr_verified', 'wifi'].includes(location_source) ? 0 : 1;
+        } else if (zalo_location_token) {
+            const locOutcome = await resolveZaloLocationTokenOnce({
+                zalo_location_token,
+                zalo_access_token,
+                ma_nv
+            });
+            if (!locOutcome.ok) {
+                const err = new Error(locOutcome.error.message);
+                err.statusCode = locOutcome.error.statusCode;
+                err.code = locOutcome.error.code;
+                throw err;
+            }
+            finalLat = locOutcome.lat;
+            finalLng = locOutcome.lng;
+            numLat = locOutcome.lat;
+            numLng = locOutcome.lng;
+            location_source = 'token';
+            is_low_trust = 0;
+        }
+
+        const hasRawCoords = finalLat !== null && finalLat !== undefined && finalLat !== '' &&
+            finalLng !== null && finalLng !== undefined && finalLng !== '';
+
         if (!hasRawCoords && !matchedWifiIp && !qrVerifiedBranch && !isFieldWorkReq) {
             const error = new Error('Không thể xác định tọa độ GPS hiện tại. Vui lòng bật GPS trên điện thoại, kết nối Wi-Fi Công ty hoặc bật chế độ Đi Công Trình và thử lại!');
             error.statusCode = 400;
@@ -2799,18 +2944,8 @@ class AttendanceService {
             }
         }
 
-        // 3.1 Kiểm tra cờ Fake GPS trực tiếp hoặc độ chính xác giả mạo
-        if (is_fake_gps === true || is_fake_gps === 'true' || (gps_accuracy !== null && Number(gps_accuracy) < 0)) {
-            await triggerCriticalFraud('FAKE_GPS', 'Phát hiện phần mềm giả mạo vị trí (Mock Location / Fake GPS)');
-        }
-
-        // 3.2 Ghi nhận hoạt động thiết bị (không chặn cứng khi nhân viên di chuyển giữa Văn phòng và Công trình hoặc dùng Zalo WebView)
         let is_suspicious = false;
         let suspicious_reason = null;
-
-        if (is_fake_device === true || is_fake_device === 'true') {
-            await triggerCriticalFraud('UNREGISTERED_DEVICE', `Phát hiện thiết bị giả mạo (${deviceStr || 'Unknown Device'})`);
-        }
 
         // 4. Đối soát Geofence Đa chi nhánh (allowed_locations) + IP Wi-Fi Nội bộ + Chế độ Đi Công Trình (Tự do mọi nơi, không cần đăng ký trước)
         let matchedLocation = null;
@@ -2902,25 +3037,10 @@ class AttendanceService {
             throw error;
         }
 
-        // 6. Kiểm tra kỳ công có bị khóa sổ không
-        const [currentYear, currentMonth] = dateStr.split('-').map(Number);
-        const isLocked = await this.isPeriodLocked(currentMonth, currentYear);
-        if (isLocked) {
-            const error = new Error(`Kỳ công Tháng ${currentMonth}/${currentYear} đã bị KHÓA SỔ. Không thể chấm công!`);
-            error.statusCode = 400;
-            error.code = 'PERIOD_LOCKED';
-            throw error;
-        }
-
-        // 7. Phân tích Giờ Vào / Giờ Ra theo Giờ Riêng của Nhân Viên -> Ca làm việc -> Cấu hình Công ty
-        const requestedShift = shift_type && SHIFT_DEFINITIONS[String(shift_type).trim().toUpperCase()]
-            ? String(shift_type).trim().toUpperCase()
-            : null;
-        const empAssignedShift = emp.shift_type && SHIFT_DEFINITIONS[String(emp.shift_type).trim().toUpperCase()]
-            ? String(emp.shift_type).trim().toUpperCase()
-            : 'FULL_DAY';
-        const activeShiftCode = requestedShift || empAssignedShift;
-        const preReqEffects = await getApprovedRequestEffectsForDate(ma_nv, dateStr, query, cs);
+        // 6. Kiểm tra cấu hình ca làm việc theo Giờ Riêng của Nhân Viên & upload ảnh minh chứng (nếu là base64 mới) trước transaction
+        const preReqEffects = preTargetDate === dateStr
+            ? preTargetReqEffects
+            : await getApprovedRequestEffectsForDate(ma_nv, dateStr, query, cs);
         const hasMorningHalfLeave = preReqEffects.hasMorningPaidHalfLeave || preReqEffects.hasApprovedUnpaidHalfMorning;
         const hasAfternoonHalfLeave = preReqEffects.hasAfternoonPaidHalfLeave || preReqEffects.hasApprovedUnpaidHalfAfternoon;
 
@@ -2940,9 +3060,7 @@ class AttendanceService {
         const workEndStr = resolvedSchedule.workEndStr;
         const graceMinutes = cs.grace_period_minutes !== undefined && cs.grace_period_minutes !== null ? Number(cs.grace_period_minutes) : 15;
 
-        const currentMins = this.parseTimeToMinutes(timeStr, 480);
         const shortTime = timeStr.slice(0, 5);
-        const prevDateStr = getVietnamDateString(new Date(today.getTime() - 24 * 3600 * 1000));
 
         const checkInMethod = finalLocationType === 'FIELD_WORK'
             ? 'field_checkin'
@@ -2952,7 +3070,23 @@ class AttendanceService {
             ? 'dynamic_qr'
             : 'one_touch_gps';
 
-        const txOutcome = await withTransaction(async (txQuery) => {
+        let cloudinaryService = null;
+        if (pendingRawImageDataUrl) {
+            cloudinaryService = require('./cloudinaryService');
+            const uploaded = await cloudinaryService.uploadEvidenceMedia({
+                file_data_url: pendingRawImageDataUrl,
+                category: 'attendance_evidence',
+                reference_date: currentTime ? undefined : getVietnamDateString(new Date()),
+                current_user,
+                ip_address
+            });
+            uploadedAttendanceMediaAsset = uploaded || null;
+            resolvedCheckInImageRef = uploaded?.url || null;
+        }
+
+        let txOutcome;
+        try {
+        txOutcome = await withTransaction(async (txQuery) => {
             if (faultInjectionHook && process.env.NODE_ENV === 'test') {
                 await faultInjectionHook(txQuery);
             }
@@ -3451,6 +3585,12 @@ class AttendanceService {
                 deviceWarning: devWarnObj
             };
         });
+        } catch (txErr) {
+            if (cloudinaryService && uploadedAttendanceMediaAsset) {
+                await cloudinaryService.rollbackUploadedAssets([uploadedAttendanceMediaAsset]).catch(() => {});
+            }
+            throw txErr;
+        }
 
         const {
             isCheckOut,
@@ -3569,6 +3709,9 @@ class AttendanceService {
                 device_warning: recordedDeviceWarning || null
             }
         };
+        } finally {
+            releaseCheckInLock();
+        }
     }
 
     async getSuspiciousLogs(limit = 100) {

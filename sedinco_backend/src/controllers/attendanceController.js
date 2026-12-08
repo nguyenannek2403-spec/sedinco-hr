@@ -148,6 +148,16 @@ class AttendanceController {
                 current_user: req.user,
                 ip_address: ip
             });
+            if (data && data.error_code === 'ZALO_LOCATION_TOKEN_EXPIRED') {
+                return res.status(400).json({
+                    success: false,
+                    code: 'ZALO_LOCATION_TOKEN_EXPIRED',
+                    message:
+                        data.block_reason ||
+                        'Mã định vị Zalo đã hết hạn hoặc đã được sử dụng, vui lòng bấm thử lại để lấy vị trí mới',
+                    data
+                });
+            }
             return res.json({ success: true, data });
         } catch (err) {
             next(err);
