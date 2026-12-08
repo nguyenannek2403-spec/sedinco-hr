@@ -39,7 +39,7 @@ const DEFAULT_PRESETS = ACCOUNTANT_PERMISSION_GROUPS.reduce((acc, g) => {
 }, {});
 
 const COMPACT_BTN_BASE =
-  "w-fit h-[36px] min-h-[36px] px-3.5 text-[13.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60 shrink-0";
+  "w-fit min-h-[40px] px-3.5 py-1.5 text-[13.5px] font-semibold rounded-xl whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-60 shrink-0";
 
 /**
  * SmartAccordion V63 — Bố cục 2 tầng không bao giờ cắt chữ (Zero-Truncation)
@@ -326,9 +326,9 @@ export default function AccountantPermissionView({ showToast }) {
             type="button"
             disabled={saving || loading}
             onClick={handleApplyPreset}
-            className="w-fit h-[32px] min-h-[32px] px-2.5 text-[12.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer disabled:opacity-60 shrink-0"
+            className="w-fit min-h-[40px] px-3 py-1.5 text-[12.5px] font-semibold rounded-xl whitespace-nowrap inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer disabled:opacity-60 shrink-0"
           >
-            <RotateCcw className="w-3 h-3 shrink-0" />
+            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
             <span>Mặc định</span>
           </button>
           {isAnyDirty && (
@@ -336,7 +336,7 @@ export default function AccountantPermissionView({ showToast }) {
               type="button"
               disabled={saving || loading}
               onClick={handleSave}
-              className="w-fit h-[32px] min-h-[32px] px-2.5 text-[12.5px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center gap-1 bg-[#E11D48] hover:bg-[#BE123C] text-white shadow-xs transition cursor-pointer disabled:opacity-60 shrink-0"
+              className="w-fit min-h-[40px] px-3 py-1.5 text-[12.5px] font-semibold rounded-xl whitespace-nowrap inline-flex items-center gap-1 bg-[#E11D48] hover:bg-[#BE123C] text-white shadow-xs transition cursor-pointer disabled:opacity-60 shrink-0"
             >
               {saving ? (
                 <Loader2 className="w-3 h-3 animate-spin shrink-0" />

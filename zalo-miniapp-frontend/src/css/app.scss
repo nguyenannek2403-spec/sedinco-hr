@@ -223,53 +223,45 @@ input[type="month"] {
   touch-action: pan-y;
 }
 
-/* V73.2: Khung Trung tâm Thông báo khóa hình học cố định (Mobile top-anchored & Desktop popover),
-   tuyệt đối không neo bottom-auto-height gây tụt layout khi chuyển sang tab Chưa đọc */
+/* V74: Khung Thông báo chuẩn ZaUI — neo đỉnh theo Safe Area + chiều cao co giãn tự nhiên (0px tụt layout, 0 khoảng trắng thừa) */
 .notification-center-panel {
-  top: max(
-    calc(var(--sat, 0px) + 12px),
-    calc(var(--sat, 0px) + var(--zalo-capsule-h, 0px) + 8px)
-  );
+  top: calc(max(var(--zaui-safe-area-inset-top, 0px), var(--sat, 0px)) + 52px);
   bottom: auto;
-  height: min(
-    620px,
-    calc(var(--visual-vh, 100vh) * 0.78),
-    calc(
-      var(--visual-vh, 100vh) -
-        max(
-          calc(var(--sat, 0px) + 12px),
-          calc(var(--sat, 0px) + var(--zalo-capsule-h, 0px) + 8px)
-        ) - var(--sab, 0px) - 12px
-    )
-  );
+  width: calc(100vw - 24px);
+  max-width: 440px;
+  min-height: 180px;
+  height: auto;
   max-height: calc(
-    var(--visual-vh, 100vh) -
-      max(
-        calc(var(--sat, 0px) + 12px),
-        calc(var(--sat, 0px) + var(--zalo-capsule-h, 0px) + 8px)
-      ) - var(--sab, 0px) - 12px
+    var(--visual-vh, 100dvh) -
+      max(var(--zaui-safe-area-inset-top, 0px), var(--sat, 0px)) -
+      max(var(--zaui-safe-area-inset-bottom, 0px), var(--sab, 0px), 16px) -
+      72px
   );
 }
 
-@media (min-width: 640px) {
+@media (min-width: 768px) {
   .notification-center-panel {
-    top: calc(var(--sat, 0px) + var(--header-min-h, 56px) + 10px);
+    top: calc(max(var(--zaui-safe-area-inset-top, 0px), var(--sat, 0px)) + var(--header-min-h, 56px) + 8px);
     bottom: auto;
     left: auto;
     right: 16px;
     margin-left: 0;
     margin-right: 0;
-    max-width: none;
     width: 420px;
-    height: min(
-      520px,
-      calc(var(--visual-vh, 100vh) * 0.8),
-      calc(var(--visual-vh, 100vh) - var(--sat, 0px) - var(--header-min-h, 56px) - 28px)
-    );
-    max-height: calc(
-      var(--visual-vh, 100vh) - var(--sat, 0px) - var(--header-min-h, 56px) - 28px
-    );
+    max-width: 420px;
+    min-height: 200px;
+    height: auto;
+    max-height: min(520px, calc(var(--visual-vh, 100dvh) * 0.75));
   }
+}
+
+.notif-close-btn,
+.notif-bar-btn {
+  min-height: 40px;
+}
+
+.notif-close-btn {
+  min-width: 40px;
 }
 
 .notification-scroll-area {

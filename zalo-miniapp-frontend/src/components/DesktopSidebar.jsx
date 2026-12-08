@@ -267,10 +267,10 @@ export default function DesktopSidebar({
         >
           <User className="w-4 h-4 shrink-0" />
           <div className="min-w-0 flex-1 text-left">
-            <div className="truncate text-xs font-extrabold">
+            <div className="whitespace-normal break-words text-xs font-extrabold leading-tight">
               {currentUser?.ho_ten || "Tài khoản"}
             </div>
-            <div className={`truncate text-xs ${resolvedTab === "profile" ? "text-rose-100" : "text-slate-500 dark:text-slate-400"}`}>
+            <div className={`whitespace-normal break-words text-xs leading-tight mt-0.5 ${resolvedTab === "profile" ? "text-rose-100" : "text-slate-500 dark:text-slate-400"}`}>
               Tài khoản • {currentUser?.ma_nv || "ADMIN"}
             </div>
           </div>

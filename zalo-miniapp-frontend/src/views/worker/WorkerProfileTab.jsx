@@ -391,12 +391,14 @@ export default function WorkerProfileTab({
 
         <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs">
           <div className="px-3 py-2 rounded-xl bg-[#F0F3FF] dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Clock className="w-4 h-4 text-[#E11D48] dark:text-rose-400 shrink-0" />
-              <span className="text-slate-600 dark:text-slate-300 font-semibold">Ca làm việc:</span>
-              <strong className="text-[#111C2D] dark:text-white truncate">
-                {effStart} – {effEnd} ({activeShiftLabel})
-              </strong>
+            <div className="flex items-start gap-2 min-w-0">
+              <Clock className="w-4 h-4 text-[#E11D48] dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 whitespace-normal break-words leading-snug">
+                <span className="text-slate-600 dark:text-slate-300 font-semibold mr-1">Ca làm việc:</span>
+                <strong className="text-[#111C2D] dark:text-white">
+                  {effStart} – {effEnd} ({activeShiftLabel})
+                </strong>
+              </div>
             </div>
           </div>
 
@@ -410,15 +412,15 @@ export default function WorkerProfileTab({
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
                 {!hasDeviceData ? (
-                  <Smartphone className="w-4 h-4 text-slate-400 dark:text-slate-400 shrink-0" />
+                  <Smartphone className="w-4 h-4 text-slate-400 dark:text-slate-400 shrink-0 mt-0.5" />
                 ) : hasMultiDeviceAlert ? (
-                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 ) : (
-                  <Smartphone className="w-4 h-4 text-[#16A34A] dark:text-emerald-400 shrink-0" />
+                  <Smartphone className="w-4 h-4 text-[#16A34A] dark:text-emerald-400 shrink-0 mt-0.5" />
                 )}
-                <span className="truncate">
+                <span className="whitespace-normal break-words leading-snug">
                   Thiết bị:{" "}
                   <strong className="font-bold">
                     {!hasDeviceData ? (
@@ -440,7 +442,7 @@ export default function WorkerProfileTab({
                   type="button"
                   data-testid="device-history-toggle-btn"
                   onClick={() => setShowDeviceHistory((prev) => !prev)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold text-[#0051CA] dark:text-blue-300 hover:bg-white/70 dark:hover:bg-slate-700/60 shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs font-bold text-[#0051CA] dark:text-blue-300 hover:bg-white/70 dark:hover:bg-slate-700/60 shrink-0 cursor-pointer whitespace-nowrap"
                 >
                   <span>{showDeviceHistory ? "Thu gọn" : "Xem chi tiết"}</span>
                   {showDeviceHistory ? (
@@ -457,11 +459,11 @@ export default function WorkerProfileTab({
                 {sortedDeviceHistory.map((item, idx) => (
                   <div
                     key={`${item.device_id || item.cleanModel}-${idx}`}
-                    className="flex items-center justify-between gap-2 text-xs"
+                    className="flex items-start justify-between gap-2 text-xs"
                   >
-                    <span className="font-semibold truncate">{item.cleanModel}</span>
+                    <span className="font-semibold whitespace-normal break-words min-w-0 flex-1">{item.cleanModel}</span>
                     {item.seenLabel && (
-                      <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                      <span className="font-mono text-slate-500 dark:text-slate-400 shrink-0 whitespace-nowrap">
                         {item.seenLabel}
                       </span>
                     )}
@@ -538,10 +540,10 @@ export default function WorkerProfileTab({
                 <CreditCard className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <h3 className="text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+                <h3 className="text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                   Thẻ ngân hàng nhận lương
                 </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                   Dùng để nhận chuyển khoản lương hàng tháng
                 </p>
               </div>
@@ -559,7 +561,7 @@ export default function WorkerProfileTab({
                   })()}
                   <span
                     data-testid="profile-bank-name"
-                    className="font-extrabold text-[#111C2D] dark:text-white text-right truncate"
+                    className="font-extrabold text-[#111C2D] dark:text-white text-right whitespace-normal break-words"
                   >
                     {profileUser.bank_name || profileUser.bank_code}
                   </span>

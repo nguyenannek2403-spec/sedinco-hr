@@ -1591,7 +1591,7 @@ export default function CompanySettingsTab({ showToast }) {
                         type="button"
                         onClick={() => handleRemoveWifiEntry(wifi)}
                         aria-label={`Xóa Wi-Fi ${wifi}`}
-                        className="w-fit h-[30px] min-h-[30px] px-2.5 text-[12px] font-semibold rounded-lg whitespace-nowrap inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 border border-rose-200/70 dark:border-rose-800/60 cursor-pointer shrink-0"
+                        className="w-fit min-h-[40px] px-3 py-1.5 text-[12px] font-semibold rounded-xl whitespace-nowrap inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 border border-rose-200/70 dark:border-rose-800/60 cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-3 h-3 shrink-0" />
                         <span>Xóa</span>

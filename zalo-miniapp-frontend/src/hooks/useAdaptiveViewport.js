@@ -68,6 +68,7 @@ export function useAdaptiveViewport() {
             const topPx = `${Math.round(statusBarHeight)}px`;
             root.style.setProperty("--safe-area-top", topPx);
             root.style.setProperty("--sat", topPx);
+            root.style.setProperty("--zaui-safe-area-inset-top", topPx);
           }
 
           const safeBottom = Number(sysInfo.safeArea?.bottom ?? 0);
@@ -75,6 +76,7 @@ export function useAdaptiveViewport() {
             const bottomPx = `${Math.round(safeBottom)}px`;
             root.style.setProperty("--safe-area-bottom", bottomPx);
             root.style.setProperty("--sab", bottomPx);
+            root.style.setProperty("--zaui-safe-area-inset-bottom", bottomPx);
           }
         };
 

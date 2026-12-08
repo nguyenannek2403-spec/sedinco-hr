@@ -419,7 +419,7 @@ export default function RequestsManagementTab({
             <div className="flex items-center gap-2.5 min-w-0">
               <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${opt.dotClass}`} />
               <span
-                className={`text-xs sm:text-sm font-extrabold truncate ${
+                className={`text-xs sm:text-sm font-extrabold whitespace-normal break-words text-left ${
                   isSelected
                     ? "text-[#B80035] dark:text-rose-200"
                     : "text-[#111C2D] dark:text-white"
@@ -458,7 +458,7 @@ export default function RequestsManagementTab({
           value={empPickerSearch}
           onChange={(e) => setEmpPickerSearch(e.target.value)}
           placeholder="Tìm nhanh theo họ tên hoặc khối làm việc..."
-          className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium text-[#111C2D] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#E11D48]"
+          className="w-full min-h-[44px] pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-medium text-[#111C2D] dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#E11D48]"
         />
       </div>
 
@@ -484,10 +484,10 @@ export default function RequestsManagementTab({
               <Users className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+              <div className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                 Tất cả nhân viên
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                 Hiển thị đơn từ của toàn bộ nhân sự
               </div>
             </div>
@@ -533,10 +533,10 @@ export default function RequestsManagementTab({
                     size="sm"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+                    <div className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                       {emp.ho_ten || "Nhân viên"}
                     </div>
-                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                       {deptLabel}
                     </div>
                   </div>
@@ -565,10 +565,10 @@ export default function RequestsManagementTab({
               <FileText className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-extrabold text-[#111C2D] dark:text-white truncate">
+              <h2 className="text-sm sm:text-base font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                 Đơn từ theo Nhân viên
               </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+              <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-normal break-words">
                 {statusCounts.pending > 0
                   ? `${statusCounts.pending} đơn đang chờ duyệt`
                   : "Không có đơn chờ duyệt"}
@@ -586,7 +586,7 @@ export default function RequestsManagementTab({
                   setEmployeeFilter("ALL");
                   setActivePicker(null);
                 }}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-xs font-extrabold text-[#0051CA] dark:text-blue-400 inline-flex items-center gap-1.5 transition cursor-pointer"
+                className="min-h-[44px] px-3 py-1.5 rounded-xl bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-xs font-extrabold text-[#0051CA] dark:text-blue-400 inline-flex items-center gap-1.5 transition cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 <span>Đặt lại</span>
@@ -598,7 +598,7 @@ export default function RequestsManagementTab({
               icon={RefreshCw}
               loading={loading}
               onClick={fetchEmployeeRequests}
-              className="text-xs px-3 py-2 min-h-[40px]"
+              className="text-xs px-3 py-2 min-h-[44px]"
             >
               Làm mới
             </AppButton>
@@ -623,7 +623,7 @@ export default function RequestsManagementTab({
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${activeStatusMeta.dotClass}`} />
-                <span className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+                <span className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words leading-tight text-left">
                   {activeStatusMeta.label}
                   {activeStatusCount > 0 ? ` (${activeStatusCount})` : ""}
                 </span>
@@ -658,7 +658,7 @@ export default function RequestsManagementTab({
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <Users className="w-4 h-4 text-[#E11D48] dark:text-rose-400 shrink-0" />
-                <span className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+                <span className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words leading-tight text-left">
                   {activeFilteredEmployeeObj
                     ? activeFilteredEmployeeObj.ho_ten
                     : "Tất cả nhân viên"}

@@ -802,10 +802,10 @@ export default function PayrollGridTable({
                             size="sm"
                           />
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white text-sm truncate">
+                            <div className="font-bold text-slate-900 dark:text-white text-sm whitespace-normal break-words">
                               {item.ho_ten}
                             </div>
-                            <div className="text-xs text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                            <div className="text-xs text-slate-600 dark:text-slate-300 whitespace-normal break-words mt-0.5">
                               <span className="font-mono font-semibold text-[#E11D48] dark:text-rose-300">
                                 {empId}
                               </span>

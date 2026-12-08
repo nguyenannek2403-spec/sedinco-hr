@@ -136,7 +136,7 @@ export default function SecureMediaPreview({
             <FileText className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-bold text-[#111C2D] dark:text-white truncate">
+            <div className="text-xs font-bold text-[#111C2D] dark:text-white whitespace-normal break-all">
               {filename || "Tài liệu PDF đính kèm"}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">

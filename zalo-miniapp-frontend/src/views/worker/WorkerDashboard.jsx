@@ -182,7 +182,7 @@ export default function WorkerDashboard({
           <WorkerHeader
             title={TAB_TITLES[activeTab] || "Chấm Công"}
             leftAddon={
-              <div className="hidden min-[360px]:block shrink-0">
+              <div className="hidden sm:block shrink-0">
                 <CompanyLogo size="compact" theme={isDark ? "dark" : "light"} iconOnly />
               </div>
             }
@@ -283,12 +283,11 @@ export default function WorkerDashboard({
         </div>
       </MobileAppShell>
 
-      {/* Portal Notification Center (Stitch Screen 14) */}
+      {/* Portal Notification Center (V74 ZaUI Fluid Popover) */}
       <NotificationCenterPanel
         open={isBellOpen}
         onClose={() => setIsBellOpen(false)}
-        title="Trung tâm Thông báo"
-        subtitle={unreadCount > 0 ? `${unreadCount} thông báo chưa đọc` : "Đã xem tất cả"}
+        title="Thông báo"
         mode="worker"
         notifications={notifications}
         unreadCount={unreadCount}

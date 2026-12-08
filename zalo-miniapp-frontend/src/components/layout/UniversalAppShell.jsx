@@ -28,12 +28,12 @@ export function UnifiedAppHeader({
       className={`row-start-1 w-full min-w-0 max-w-full overflow-hidden shrink-0 sedinco-glass-header border-b border-slate-200/80 dark:border-slate-800 pl-3 sm:pl-5 pr-2 sm:pr-4 u-header-safe flex items-center justify-between gap-2 select-none transition-colors duration-200 ${className}`}
       style={{
         zIndex: "var(--z-header, 40)",
-        paddingTop: "calc(var(--safe-area-top) + 8px)",
+        paddingTop: "calc(max(var(--zaui-safe-area-inset-top, 0px), var(--safe-area-top, 0px)) + 8px)",
         paddingBottom: "8px",
         ...style
       }}
     >
-      {/* Khu vực trái: Back (nếu có) + Addon + Avatar + Title/Role (truncate an toàn mọi chiều rộng) */}
+      {/* Khu vực trái: Back (nếu có) + Addon + Avatar + Title/Role (xuống dòng tự nhiên, không cắt chữ) */}
       <div className="flex-1 min-w-0 flex items-center gap-2 sm:gap-2.5">
         {typeof onBack === "function" && (
           <button
@@ -75,11 +75,11 @@ export function UnifiedAppHeader({
         )}
 
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-[#111C2D] dark:text-white truncate leading-tight">
+          <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-[#111C2D] dark:text-white whitespace-normal break-words leading-tight">
             {title}
           </h2>
           {subtitle && (
-            <div className="text-xs font-bold text-[#B80035] dark:text-rose-300 truncate leading-tight">
+            <div className="text-xs font-bold text-[#B80035] dark:text-rose-300 whitespace-normal break-words leading-tight">
               {subtitle}
             </div>
           )}
@@ -142,15 +142,15 @@ export function UnifiedBottomNav({
     <nav
       data-unified-bottom-nav="true"
       aria-label={ariaLabel}
-      className={`row-start-3 shrink-0 w-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-lg border-t border-slate-200/80 dark:border-slate-800 px-1.5 pt-1.5 u-bottom-nav-safe shadow-[0_-4px_20px_rgba(17,28,45,0.06)] transition-colors duration-200 ${
+      className={`row-start-3 shrink-0 w-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-lg border-t border-slate-200/80 dark:border-slate-800 px-1 sm:px-1.5 pt-1.5 u-bottom-nav-safe shadow-[0_-4px_20px_rgba(17,28,45,0.06)] transition-colors duration-200 ${
         hideOnDesktop ? "lg:hidden" : ""
       }`}
       style={{
         zIndex: "var(--z-bottom-nav, 45)",
-        paddingBottom: "max(var(--safe-area-bottom), 12px)"
+        paddingBottom: "calc(max(var(--zaui-safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px)) + 8px)"
       }}
     >
-      <div className={`max-w-lg mx-auto grid ${colsClass} gap-1`}>
+      <div className={`max-w-lg mx-auto grid ${colsClass} gap-0.5 sm:gap-1`}>
         {items.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
@@ -176,7 +176,11 @@ export function UnifiedBottomNav({
                   </span>
                 )}
               </div>
-              <span className="text-xs mt-0.5 leading-tight max-w-full truncate">
+              <span
+                className={`${
+                  items.length >= 5 ? "text-[11px] min-[390px]:text-xs" : "text-xs"
+                } mt-0.5 leading-tight max-w-full text-center whitespace-normal break-words`}
+              >
                 {item.shortLabel || item.label}
               </span>
             </button>
@@ -202,7 +206,7 @@ export function UniversalAppShell({
       <div
         data-app-shell="universal"
         data-role={role}
-        className={`flex w-full overflow-hidden bg-[#F1F5F9] dark:bg-[#0B1120] text-[#111C2D] dark:text-slate-100 font-sans relative transition-colors duration-200 ${containerClassName}`}
+        className={`flex w-full overflow-hidden bg-[#F4F5F6] dark:bg-[#0B1120] text-[#111C2D] dark:text-slate-100 font-sans relative transition-colors duration-200 ${containerClassName}`}
         style={{ height: "var(--visual-vh)", maxHeight: "var(--visual-vh)" }}
       >
         {sidebar}
@@ -228,7 +232,7 @@ export function UniversalAppShell({
     <div
       data-app-shell="universal"
       data-role={role}
-      className={`w-full overflow-hidden bg-[#F1F5F9] dark:bg-[#0B1120] text-[#111C2D] dark:text-slate-100 font-sans grid relative transition-colors duration-200 ${containerClassName}`}
+      className={`w-full overflow-hidden bg-[#F4F5F6] dark:bg-[#0B1120] text-[#111C2D] dark:text-slate-100 font-sans grid relative transition-colors duration-200 ${containerClassName}`}
       style={{
         height: "var(--visual-vh)",
         maxHeight: "var(--visual-vh)",

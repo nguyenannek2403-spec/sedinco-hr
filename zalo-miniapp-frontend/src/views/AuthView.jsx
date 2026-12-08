@@ -34,11 +34,11 @@ export default function AuthView({
 
   return (
     <div
-      className="bg-[#F1F5F9] dark:bg-[#0B1120] flex flex-col px-4 overflow-x-hidden transition-colors duration-200 relative"
+      className="bg-[#F4F5F6] dark:bg-[#0B1120] flex flex-col px-4 overflow-x-hidden transition-colors duration-200 relative"
       style={{
-        minHeight: "var(--visual-vh)",
-        paddingTop: "calc(var(--safe-area-top) + 8px)",
-        paddingBottom: "max(var(--safe-area-bottom), 12px)",
+        minHeight: "var(--visual-vh, 100dvh)",
+        paddingTop: "calc(max(var(--zaui-safe-area-inset-top, 0px), var(--safe-area-top, 0px)) + 8px)",
+        paddingBottom: "max(var(--zaui-safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px), 16px)",
         paddingLeft: "max(var(--safe-area-left, 0px), 16px)",
         paddingRight: "max(var(--safe-area-right, 0px), 16px)"
       }}
@@ -51,11 +51,11 @@ export default function AuthView({
         <ThemeToggleButton compact />
       </div>
 
-      {/* Khối đăng nhập trung tâm theo Sedinco Pulse */}
+      {/* Khối đăng nhập trung tâm theo Sedinco Pulse / ZaUI */}
       <div className="flex-1 flex items-center justify-center w-full relative z-10">
         <div
           data-testid="auth-login-card"
-          className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-[28px] p-6 sm:p-7 shadow-[0_12px_36px_-8px_rgba(17,28,45,0.08)] dark:shadow-2xl transition-colors duration-200"
+          className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 sm:p-7 shadow-[0_12px_36px_-8px_rgba(17,28,45,0.08)] dark:shadow-2xl transition-colors duration-200"
         >
           {/* Logo + Tên Công ty + Tên Ứng dụng + 1 dòng ngữ cảnh nội bộ */}
           <div className="flex flex-col items-center text-center">
@@ -130,7 +130,7 @@ export default function AuthView({
                           type="button"
                           data-testid={`recent-username-chip-${item}`}
                           onClick={() => handleSelectRecentUsername(item)}
-                          className="pl-3 pr-2 py-2 min-h-[44px] truncate max-w-[160px] cursor-pointer text-left"
+                          className="pl-3 pr-2 py-2 min-h-[44px] whitespace-normal break-all cursor-pointer text-left"
                         >
                           {item}
                         </button>
@@ -140,7 +140,7 @@ export default function AuthView({
                             data-testid={`remove-recent-username-${item}`}
                             onClick={() => onRemoveRecentUsername(item)}
                             aria-label={`Xóa tài khoản gợi ý ${item}`}
-                            className="pr-2.5 pl-1.5 py-2 min-w-[38px] min-h-[44px] text-slate-500 hover:text-rose-700 dark:text-slate-400 dark:hover:text-rose-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                            className="pr-2.5 pl-1.5 py-2 min-w-[40px] min-h-[44px] text-slate-500 hover:text-rose-700 dark:text-slate-400 dark:hover:text-rose-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>

@@ -128,18 +128,18 @@ export default function BankPickerDropdown({
           <BankBrandLogo bank={selectedBank} />
           {selectedBank ? (
             <div className="min-w-0 flex-1">
-              <div className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+              <div className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                 {selectedBank.shortName}{" "}
                 <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400">
                   ({selectedBank.code})
                 </span>
               </div>
-              <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
+              <div className="text-xs text-slate-600 dark:text-slate-400 whitespace-normal break-words">
                 {selectedBank.fullName}
               </div>
             </div>
           ) : (
-            <span className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-semibold truncate">
+            <span className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-semibold whitespace-normal break-words">
               {placeholder}
             </span>
           )}
@@ -193,15 +193,15 @@ export default function BankPickerDropdown({
                   >
                     <BankBrandLogo bank={bank} />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                           {bank.shortName}
                         </span>
                         <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono text-xs font-bold">
                           {bank.code}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                      <div className="text-xs text-slate-600 dark:text-slate-400 whitespace-normal break-words">
                         {bank.fullName}
                       </div>
                     </div>

@@ -62,7 +62,7 @@
   --space-8: 32px;
   --space-10: 40px;
 
-  /* 8. Border Radius Tokens */
+  /* 8. Border Radius Tokens (Aligned with ZaUI corner_08 / corner_12 / corner_16) */
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
@@ -79,7 +79,7 @@
   --font-secondary: 0.875rem;
   --font-caption: 0.75rem;
 
-  /* 10. Sedinco Pulse Brand & Semantic Color Tokens (Light Mode Default) */
+  /* 10. Sedinco Pulse Brand & ZaUI / ZDS Semantic Color Tokens (Light Mode Default) */
   --brand-primary: #E11D48;
   --brand-primary-hover: #BE123C;
   --brand-primary-deep: #B80035;
@@ -87,16 +87,16 @@
   --brand-zalo: #0068FF;
   --brand-cobalt: #0051CA;
 
-  /* 4-Level Surface Architecture (Unified Light) */
-  --surface-canvas: #F9F9FF;
+  /* 4-Level Surface Architecture (ZaUI Neutral Canvas #F4F5F6 + Elevated White Cards) */
+  --surface-canvas: #F4F5F6;
   --surface-panel: #F0F3FF;
   --surface-card: #FFFFFF;
   --surface-elevated: #FFFFFF;
-  --surface-0: #F1F5F9;
+  --surface-0: #F4F5F6;
   --surface-1: #FFFFFF;
-  --surface-2: #E8EEF6;
+  --surface-2: #E9EBED;
   --surface-3: #FFFFFF;
-  --surface-base: #F1F5F9;
+  --surface-base: #F4F5F6;
   --surface-muted: #F0F3FF;
 
   /* Text Hierarchy */

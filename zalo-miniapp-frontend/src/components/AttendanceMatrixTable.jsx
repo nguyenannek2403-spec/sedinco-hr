@@ -679,10 +679,10 @@ export default function AttendanceMatrixTable({
                           size="md"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="font-extrabold text-[#111C2D] dark:text-white text-sm sm:text-base truncate leading-snug">
+                          <div className="font-extrabold text-[#111C2D] dark:text-white text-sm sm:text-base whitespace-normal break-words leading-snug">
                             {emp.ho_ten}
                           </div>
-                          <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold truncate mt-0.5">
+                          <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold whitespace-normal break-words mt-0.5">
                             {deptLabel}
                           </div>
                         </div>
@@ -764,10 +764,10 @@ export default function AttendanceMatrixTable({
                           size="sm"
                         />
                         <div className="min-w-0">
-                          <div className="text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+                          <div className="text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                             {activeDetailEmp.ho_ten}
                           </div>
-                          <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">
+                          <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                             {deptLabel} • Tháng {String(month).padStart(2, "0")}/{year}
                           </div>
                         </div>

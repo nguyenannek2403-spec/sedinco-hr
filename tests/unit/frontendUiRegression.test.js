@@ -185,7 +185,12 @@ async function runCase(id, name, fn) {
     assert(tokensCss.includes('--z-nested-modal: 80'), '--z-nested-modal should be 80');
     assert(tokensCss.includes('--z-confirm: 85'), '--z-confirm should be 85');
     assert(tokensCss.includes('--z-toast: 95'), '--z-toast should be 95');
-    assert(tokensCss.includes('--surface-base:'), '--surface-base token should exist');
+    assert(tokensCss.includes('--surface-base: #F4F5F6'), '--surface-base token should align with ZaUI #F4F5F6 neutral canvas');
+
+    const shellSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/layout/UniversalAppShell.jsx'), 'utf8');
+    assert(shellSrc.includes('bg-[#F4F5F6]'), 'UniversalAppShell uses ZaUI #F4F5F6 canvas');
+    assert(shellSrc.includes('--zaui-safe-area-inset-bottom'), 'UniversalAppShell honors --zaui-safe-area-inset-bottom');
+    assert(!/className="[^"]*truncate/.test(shellSrc), 'UniversalAppShell must not truncate header/bottom-nav labels');
 
     const assetsDir = path.join(frontendRoot, 'www/assets');
     const cssFiles = fs.existsSync(assetsDir)
@@ -305,13 +310,15 @@ async function runCase(id, name, fn) {
     const popoverMatch = notifHtml.match(/data-testid="notification-popover"[^>]*>/);
     assert(popoverMatch, 'NotificationCenterPanel renders data-testid="notification-popover"');
     assert(!/style="[^"]*bottom:/i.test(popoverMatch[0]), 'NotificationCenterPanel card must not inline-style bottom');
-    assert(!popoverMatch[0].includes('[bottom:calc('), 'NotificationCenterPanel must not anchor mobile bottom with auto height (V73.2 layout drop fix)');
+    assert(!popoverMatch[0].includes('[bottom:calc('), 'NotificationCenterPanel must not anchor mobile bottom (no layout drop)');
+    assert(!popoverMatch[0].includes('sm:h-[520px]') && !popoverMatch[0].includes('min-h-[420px]'), 'NotificationCenterPanel uses fluid ZaUI height (no giant empty whitespace)');
     assert(
       popoverMatch[0].includes('notification-center-panel') &&
         popoverMatch[0].includes('bottom-auto') &&
-        popoverMatch[0].includes('sm:w-[420px]') &&
-        popoverMatch[0].includes('sm:h-[520px]'),
-      'NotificationCenterPanel enforces fixed top-anchored geometry on both mobile & desktop'
+        popoverMatch[0].includes('min-h-[180px]') &&
+        popoverMatch[0].includes('md:w-[420px]') &&
+        popoverMatch[0].includes('md:min-h-[200px]'),
+      'NotificationCenterPanel enforces ZaUI top-anchored fluid geometry on both mobile & desktop'
     );
     assert(
       notifHtml.includes('data-notif-tier="header"') &&
@@ -319,12 +326,17 @@ async function runCase(id, name, fn) {
         notifHtml.includes('data-notif-tier="list"') &&
         notifHtml.includes('notification-scroll-area') &&
         notifHtml.includes('[scrollbar-gutter:stable]'),
-      'NotificationCenterPanel uses locked 3-tier layout & stable scrollbar gutter'
+      'NotificationCenterPanel uses 3-tier ZaUI layout & stable scrollbar gutter'
     );
+    assert(!notifHtml.includes('truncate') && !notifHtml.includes('Đã xem tất cả'), 'NotificationCenterPanel eliminates all truncated status strings');
     assert(
-      notifHtml.includes('whitespace-normal break-words') &&
+      notifHtml.includes('Thông báo') &&
+        notifHtml.includes('Tất cả') &&
+        notifHtml.includes('Chưa đọc') &&
+        notifHtml.includes('Đọc tất cả') &&
+        notifHtml.includes('whitespace-normal break-words') &&
         notifHtml.includes('Nhắc nhở bảo mật: Đổi mật khẩu mặc định'),
-      'NotificationCenterPanel preserves V73 password reminder card with zero-truncation wrapping'
+      'NotificationCenterPanel renders concise ZaUI controls & V73 password reminder card without truncation'
     );
     assert(notifHtml.includes('animate-fade-in-backdrop'), 'NotificationCenterPanel uses non-jumping backdrop fade');
 
@@ -355,13 +367,13 @@ async function runCase(id, name, fn) {
     assert(
       emptyUnreadHtml.includes('data-testid="notif-mark-all-read-btn"') &&
         emptyUnreadHtml.includes('invisible pointer-events-none'),
-      'Mark-all-read slot remains statically mounted & invisible at unreadCount=0 so header height never collapses'
+      'Mark-all-read slot remains statically mounted & invisible at unreadCount=0 so tab bar never shifts'
     );
     assert(
       emptyUnreadHtml.includes('data-testid="notif-empty-state"') &&
-        emptyUnreadHtml.includes('h-full') &&
-        emptyUnreadHtml.includes('Bạn đã đọc tất cả thông báo'),
-      'Empty "Chưa đọc" state is centered inside full Tier-3 height with friendly message'
+        emptyUnreadHtml.includes('py-8 px-6') &&
+        emptyUnreadHtml.includes('Không có thông báo chưa đọc'),
+      'Empty "Chưa đọc" state uses compact py-8 ZaUI layout with concise copy'
     );
   });
 

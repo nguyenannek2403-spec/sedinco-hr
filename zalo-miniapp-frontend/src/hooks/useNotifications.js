@@ -78,18 +78,15 @@ export function useNotifications({ limit = 50, autoFetch = true, onError = null 
 
   const changeFilter = useCallback(
     (nextFilter) => {
-      const normalized = nextFilter === "unread" || nextFilter === "read" ? nextFilter : "all";
+      const normalized = nextFilter === "unread" ? "unread" : "all";
       const prevFilter = filterRef.current;
       if (normalized === prevFilter) return;
 
-      // Chuyển tab mượt trong khung chiều cao cố định, không để item cũ sai tab chớp lên rồi tụt
+      // Chuyển tab mượt trong khung neo đỉnh, không để item cũ sai tab chớp lên
       setHasMore(false);
       setNotifications((prev) => {
         if (prevFilter === "all" && normalized === "unread") {
           return prev.filter((item) => Number(item.is_read || 0) === 0);
-        }
-        if (prevFilter === "all" && normalized === "read") {
-          return prev.filter((item) => Number(item.is_read || 0) === 1);
         }
         return [];
       });

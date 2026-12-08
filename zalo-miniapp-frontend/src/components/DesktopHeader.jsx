@@ -5,6 +5,7 @@ import { ThemeToggleButton } from "../context/ThemeContext";
 import { useNotifications } from "../hooks/useNotifications";
 import NotificationCenterPanel from "./NotificationCenterPanel";
 import { UnifiedAppHeader } from "./layout/UniversalAppShell";
+import { UserAvatar } from "./ui";
 
 /**
  * DesktopHeader — Google Stitch "Sedinco Pulse" Single-Row Executive TopAppBar (Screens 6–14)
@@ -151,23 +152,33 @@ export default function DesktopHeader({
             ? currentUser?.ho_ten || "Quản trị viên"
             : `${currentUser?.ho_ten || "Kế toán"} • ${ROLE_LABELS[effectiveRole] || "Kế toán"}`
         }
-        avatarUser={{
-          ...(currentUser || {}),
-          ho_ten: currentUser?.ho_ten || currentUser?.username || currentUser?.ma_nv || "Admin"
-        }}
-        onAvatarClick={typeof handleSelectTab === "function" ? () => handleSelectTab("profile") : null}
+        avatarUser={null}
         leftAddon={
-          typeof onOpenMobileMenu === "function" ? (
+          <div className="flex items-center gap-2 shrink-0">
+            {typeof onOpenMobileMenu === "function" && (
+              <button
+                type="button"
+                onClick={onOpenMobileMenu}
+                aria-label="Mở danh mục quản trị"
+                title="Danh mục điều hành"
+                className="lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 p-2 rounded-xl bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-[#111C2D] dark:text-slate-100 inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
+              >
+                <Menu className="w-4 h-4 text-[#E11D48] dark:text-rose-400 shrink-0" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={onOpenMobileMenu}
-              aria-label="Mở danh mục quản trị"
-              title="Danh mục điều hành"
-              className="lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 p-2 rounded-xl bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-[#111C2D] dark:text-slate-100 inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
+              onClick={typeof handleSelectTab === "function" ? () => handleSelectTab("profile") : undefined}
+              aria-label="Hồ sơ tài khoản"
+              className="hidden sm:inline-flex min-w-[44px] min-h-[44px] p-1 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 items-center justify-center shrink-0 cursor-pointer transition-colors"
             >
-              <Menu className="w-4 h-4 text-[#E11D48] dark:text-rose-400 shrink-0" />
+              <UserAvatar
+                name={currentUser?.ho_ten || currentUser?.username || currentUser?.ma_nv || "Admin"}
+                avatarUrl={currentUser?.avatar_url}
+                size="xs"
+              />
             </button>
-          ) : null
+          </div>
         }
         actions={
           <>
@@ -256,8 +267,7 @@ export default function DesktopHeader({
         open={showAlertPanel}
         onClose={() => setShowAlertPanel(false)}
         mode="desktop"
-        title={`Trung tâm Thông báo (${totalBellCount} chưa đọc)`}
-        subtitle="Lưu đầy đủ lịch sử • Bấm để xem chi tiết"
+        title="Thông báo"
         notifications={notifications}
         unreadCount={totalBellCount}
         readCount={readCount}

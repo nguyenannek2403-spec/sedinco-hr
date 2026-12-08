@@ -1022,7 +1022,7 @@ export default function EmployeeManagementTab({
 
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#F0F3FF] dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-xs font-bold text-[#111C2D] dark:text-slate-200 max-w-full">
                         <Building2 className="w-3 h-3 text-[#0051CA] dark:text-blue-400 shrink-0" />
-                        <span className="truncate">{empDept}</span>
+                        <span className="whitespace-normal break-words">{empDept}</span>
                       </span>
                     </div>
                   </div>
@@ -1414,7 +1414,7 @@ export default function EmployeeManagementTab({
                     )}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-sm font-extrabold text-[#111C2D] dark:text-white truncate">
+                    <div className="text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                       {detailForm.ho_ten || detailEmp.ho_ten}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -2106,7 +2106,7 @@ export default function EmployeeManagementTab({
                         disabled={uploadingEmployeeDoc || savingDetail}
                         onClick={() => detailDocInputRef.current?.click()}
                         data-testid="detail-emp-doc-pick-btn"
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white hover:bg-blue-50 dark:bg-slate-900 dark:hover:bg-blue-950/50 border border-blue-200 dark:border-blue-700 text-xs font-bold text-[#0051CA] dark:text-blue-300 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        className="min-h-[42px] px-3 py-1.5 rounded-xl bg-white hover:bg-blue-50 dark:bg-slate-900 dark:hover:bg-blue-950/50 border border-blue-200 dark:border-blue-700 text-xs font-bold text-[#0051CA] dark:text-blue-300 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         <span>Chọn giấy tờ (Ảnh/PDF)</span>
@@ -2181,7 +2181,7 @@ export default function EmployeeManagementTab({
                       {pendingEmployeeDocs.map((pdoc) => (
                         <div key={pdoc.id} className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-800/60 space-y-1.5">
                           <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-bold text-[#111C2D] dark:text-white truncate">{pdoc.filename}</span>
+                            <span className="font-bold text-[#111C2D] dark:text-white whitespace-normal break-all min-w-0 flex-1">{pdoc.filename}</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -2224,7 +2224,7 @@ export default function EmployeeManagementTab({
                     {employeeDocuments.map((doc) => (
                       <div key={doc.asset_uuid} className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2">
                         <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-bold text-[#111C2D] dark:text-white truncate">
+                          <span className="font-bold text-[#111C2D] dark:text-white whitespace-normal break-all min-w-0 flex-1">
                             {doc.original_filename || doc.asset_uuid}
                           </span>
                           {isAdmin && (

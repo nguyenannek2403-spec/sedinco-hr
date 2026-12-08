@@ -794,7 +794,7 @@ export default function SalarySlipModal({
             <span>Đóng</span>
           </button>
 
-          <h2 className="flex-1 min-w-0 text-center font-extrabold text-sm sm:text-base text-[#111C2D] dark:text-white truncate">
+          <h2 className="flex-1 min-w-0 text-center font-extrabold text-sm sm:text-base text-[#111C2D] dark:text-white whitespace-normal break-words leading-snug">
             Phiếu lương T{monthLabelPadded}/{nam}
           </h2>
 
@@ -826,7 +826,7 @@ export default function SalarySlipModal({
               data-testid="payslip-tab-summary"
               data-active={activeTab === "summary" ? "true" : "false"}
               onClick={() => setActiveTab("summary")}
-              className={`min-h-[44px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap truncate ${
+              className={`min-h-[44px] py-2 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-normal text-center leading-tight ${
                 activeTab === "summary"
                   ? "bg-white dark:bg-slate-900 text-[#B80035] dark:text-rose-300 shadow-sm"
                   : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
@@ -839,7 +839,7 @@ export default function SalarySlipModal({
               data-testid="payslip-tab-daily"
               data-active={activeTab === "daily" ? "true" : "false"}
               onClick={() => setActiveTab("daily")}
-              className={`min-h-[44px] py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap truncate ${
+              className={`min-h-[44px] py-2 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-normal text-center leading-tight ${
                 activeTab === "daily"
                   ? "bg-white dark:bg-slate-900 text-[#B80035] dark:text-rose-300 shadow-sm"
                   : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
@@ -963,10 +963,10 @@ export default function SalarySlipModal({
                       size="md"
                     />
                     <div className="min-w-0">
-                      <h3 className="font-extrabold text-base sm:text-lg text-white truncate">
+                      <h3 className="font-extrabold text-base sm:text-lg text-white whitespace-normal break-words">
                         {item.ho_ten}
                       </h3>
-                      <p className="text-xs text-rose-100 truncate">
+                      <p className="text-xs text-rose-100 whitespace-normal break-words">
                         {maNv} • {item.department || "Khối Công trình"}
                       </p>
                     </div>
@@ -1071,7 +1071,7 @@ export default function SalarySlipModal({
                       <div className="pl-3 border-l-2 border-purple-200 dark:border-purple-800 space-y-1 text-xs text-slate-600 dark:text-slate-300">
                         {holidayBreakdownList.map((hb, hbIdx) => (
                           <div key={`${hb.date || hbIdx}-${hbIdx}`} className="flex justify-between gap-2">
-                            <span className="truncate">
+                            <span className="whitespace-normal break-words min-w-0 flex-1">
                               • {hb.holiday_name} ({hb.multiplier_label}, {formatViWorkday(hb.work_credit)} công)
                             </span>
                             <span className="font-mono font-semibold text-purple-700 dark:text-purple-300 whitespace-nowrap shrink-0">

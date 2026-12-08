@@ -169,22 +169,27 @@ export default function AppModal({
         ? "items-center justify-center p-3 sm:p-4"
         : "items-end sm:items-center justify-center p-0 sm:p-4";
 
-  // Safe top offset for backdrop
+  // Safe top & bottom offset for backdrop chuẩn ZaUI Safe Area
   const backdropStyle = {
     zIndex: effectiveZIndex,
     paddingTop: isFullScreen
       ? "0px"
-      : "max(calc(var(--safe-area-top, 0px) + var(--overlay-top-gap, 12px)), calc(var(--safe-area-top, 0px) + var(--zalo-capsule-h, 0px) + 8px))"
+      : "max(calc(max(var(--zaui-safe-area-inset-top, 0px), var(--safe-area-top, 0px)) + var(--overlay-top-gap, 12px)), calc(max(var(--zaui-safe-area-inset-top, 0px), var(--safe-area-top, 0px)) + var(--zalo-capsule-h, 0px) + 8px))",
+    paddingBottom: isFullScreen
+      ? "0px"
+      : isBottomSheet
+        ? "0px"
+        : "max(calc(max(var(--zaui-safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px)) + 12px), 16px)"
   };
 
   // Panel classes & max-height
   const panelShapeClass = isFullScreen
-    ? `w-full ${maxWidthClass} h-[var(--visual-vh,100dvh)] max-h-[var(--visual-vh,100dvh)] sm:h-auto sm:max-h-[90dvh] rounded-none sm:rounded-3xl border-0 sm:border`
+    ? `w-full ${maxWidthClass} h-[var(--visual-vh,100dvh)] max-h-[var(--visual-vh,100dvh)] sm:h-auto sm:max-h-[90dvh] rounded-none sm:rounded-2xl border-0 sm:border`
     : isDrawer
-      ? `w-full ${maxWidthClass} sm:h-full max-h-[calc(var(--visual-vh,100dvh)-var(--safe-area-top,0px)-var(--zalo-capsule-h,0px)-12px)] sm:max-h-full rounded-t-3xl sm:rounded-l-3xl sm:rounded-tr-none border-t sm:border-t-0 sm:border-l`
+      ? `w-full ${maxWidthClass} sm:h-full max-h-[calc(var(--visual-vh,100dvh)-max(var(--zaui-safe-area-inset-top,0px),var(--safe-area-top,0px))-var(--zalo-capsule-h,0px)-12px)] sm:max-h-full rounded-t-2xl sm:rounded-l-2xl sm:rounded-tr-none border-t sm:border-t-0 sm:border-l`
       : isDialog || align === "center"
         ? `w-full ${maxWidthClass} ${maxHeightClass} rounded-2xl sm:rounded-3xl border`
-        : `w-full ${maxWidthClass} ${maxHeightClass} rounded-t-3xl sm:rounded-3xl border-t sm:border`;
+        : `w-full ${maxWidthClass} ${maxHeightClass} rounded-t-2xl sm:rounded-2xl border-t sm:border`;
 
   const panelEnterAnimClass =
     isFullScreen || isBottomSheet ? "animate-sheet-up sm:animate-fade-in" : "animate-fade-in";
@@ -194,7 +199,7 @@ export default function AppModal({
       ? undefined
       : {
           maxHeight:
-            "calc(var(--visual-vh, 100dvh) - max(calc(var(--safe-area-top, 0px) + var(--overlay-top-gap, 12px)), calc(var(--safe-area-top, 0px) + var(--zalo-capsule-h, 0px) + 8px)) - 12px)"
+            "calc(var(--visual-vh, 100dvh) - max(calc(max(var(--zaui-safe-area-inset-top, 0px), var(--safe-area-top, 0px)) + var(--overlay-top-gap, 12px)), calc(max(var(--zaui-safe-area-inset-top, 0px), var(--safe-area-top, 0px)) + var(--zalo-capsule-h, 0px) + 8px)) - max(var(--zaui-safe-area-inset-bottom, 0px), var(--safe-area-bottom, 0px), 16px) - 16px)"
         };
 
   return createPortal(
@@ -265,13 +270,13 @@ export default function AppModal({
                   {title && (
                     <h3
                       id={titleId}
-                      className="font-extrabold text-base sm:text-lg text-[#111C2D] dark:text-white leading-snug break-words line-clamp-2"
+                      className="font-extrabold text-base sm:text-lg text-[#111C2D] dark:text-white leading-snug whitespace-normal break-words"
                     >
                       {title}
                     </h3>
                   )}
                   {subtitle && (
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5 leading-snug break-words line-clamp-2">
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5 leading-snug whitespace-normal break-words">
                       {subtitle}
                     </p>
                   )}

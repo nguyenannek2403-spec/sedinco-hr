@@ -467,7 +467,7 @@ export default function BankTransferModal({
                 <span className="text-slate-500 dark:text-slate-400 font-medium">Ngân hàng</span>
                 <div className="flex items-center gap-2 min-w-0">
                   {resolvedBankMeta && <BankBrandLogo bank={resolvedBankMeta} sizeClass="w-7 h-7" />}
-                  <span className="font-extrabold text-[#111C2D] dark:text-white text-right truncate">
+                  <span className="font-extrabold text-[#111C2D] dark:text-white text-right whitespace-normal break-words">
                     {effectiveBank.bank_name || resolvedBankMeta?.shortName || effectiveBank.bank_code}
                   </span>
                 </div>
