@@ -627,6 +627,84 @@ async function runCase(id, name, fn) {
     );
   });
 
+  await runCase('FE-V76-HISTORY-PARITY-01', 'V76 moves forgot-checkout 1-tap alert to bottom of Lịch công, removes dead code & unifies Accountant 3 subtabs', () => {
+    // 1) Dead orphan files deleted
+    assert(
+      !fs.existsSync(path.join(frontendRoot, 'src/services/zalo-auth.service.js')) &&
+        !fs.existsSync(path.join(frontendRoot, 'src/utils/imageCompressor.js')) &&
+        !fs.existsSync(path.join(frontendRoot, 'src/utils/imageHelper.js')),
+      '3 orphan dead-code files must be deleted'
+    );
+
+    // 2) OneTouchCheckIn no longer renders forgot-checkout warning; dashboards remove duplicate fixCheckoutInfo modals
+    const oneTouchSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/OneTouchCheckIn.jsx'), 'utf8');
+    const workerDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerDashboard.jsx'), 'utf8');
+    const desktopDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/desktop/DesktopDashboard.jsx'), 'utf8');
+    const historySrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerHistoryTab.jsx'), 'utf8');
+
+    assert(
+      !oneTouchSrc.includes('forgottenCheckout') && !oneTouchSrc.includes('onOpenFixCheckoutRequest'),
+      'OneTouchCheckIn must not contain forgot-checkout banner or prop'
+    );
+    assert(
+      !workerDashSrc.includes('fixCheckoutInfo') && !workerDashSrc.includes('checkInSyncKey'),
+      'WorkerDashboard must remove redundant fixCheckoutInfo modal and checkInSyncKey'
+    );
+    assert(
+      !desktopDashSrc.includes('fixCheckoutInfo') &&
+        desktopDashSrc.includes('accountant-my-attendance-pill') &&
+        desktopDashSrc.includes('accountant-my-history-pill') &&
+        desktopDashSrc.includes('accountant-my-requests-pill') &&
+        desktopDashSrc.includes('compactPadding={true}'),
+      'DesktopDashboard must split Accountant my_attendance into 3 subtabs (Chấm công | Lịch công | Đơn từ) with compactPadding parity'
+    );
+    assert(
+      !historySrc.includes('"07:30"') &&
+        historySrc.includes('Ca 1 (Sáng)') &&
+        historySrc.includes('Ca 2 (Chiều)') &&
+        historySrc.includes('worker-day-pending-supplement-notice'),
+      'WorkerHistoryTab must remove hardcoded 07:30 fallback, show Ca 1/Ca 2 breakdown, and surface pending supplement notice'
+    );
+
+    // 3) SSR render WorkerHistoryTab with bottom forgot-checkout 1-tap card (pending vs actionable)
+    const dom = setupMockDom();
+    const globals = { document: dom.doc, window: dom.win, localStorage: dom.localStorageMock };
+    const { ThemeProvider } = loadFrontendModule('src/context/ThemeContext.jsx', globals);
+    const WorkerHistoryTab = loadFrontendModule('src/views/worker/WorkerHistoryTab.jsx', globals).default;
+
+    const historyHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(WorkerHistoryTab, {
+          currentUser: { ma_nv: 'NV001', ho_ten: 'Nguyễn Văn A' },
+          onOpenPayslip: () => {},
+          initialData: {
+            logs: [],
+            summary: { total_work_days: 12, on_time_count: 11, late_count: 1, total_late_minutes: 5, total_ot_hours: 2, effective_shift_start: '08:00', effective_shift_end: '17:30' },
+            unclosed_records: [
+              { iso_date: '2026-11-10', short_date: '10/11', check_in_time: '08:02:00', has_pending_request: false },
+              { iso_date: '2026-11-09', short_date: '09/11', check_in_time: '08:05:00', has_pending_request: true, pending_request_status: 'pending' }
+            ]
+          }
+        })
+      )
+    );
+    assert(
+      historyHtml.includes('data-testid="worker-history-forgot-checkout-section"') &&
+        historyHtml.includes('Thiếu giờ ra: 2 ngày') &&
+        historyHtml.includes('data-testid="forgot-checkout-fix-btn-2026-11-10"') &&
+        historyHtml.includes('data-testid="forgot-checkout-pending-badge-2026-11-09"') &&
+        !historyHtml.includes('data-testid="forgot-checkout-fix-btn-2026-11-09"') &&
+        !historyHtml.includes('Chuẩn:'),
+      'WorkerHistoryTab renders bottom forgot-checkout 1-tap card with pending duplicate guard and no redundant header Chuẩn badge'
+    );
+    assert(
+      historyHtml.indexOf('worker-history-forgot-checkout-section') > historyHtml.indexOf('history-open-payslip-btn'),
+      'Forgot-checkout section must sit cleanly at the bottom of Lịch công'
+    );
+  });
+
   console.table(results);
   const failed = results.filter((r) => r.status === 'FAIL');
   if (failed.length > 0) {

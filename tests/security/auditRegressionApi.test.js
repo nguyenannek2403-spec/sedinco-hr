@@ -808,6 +808,62 @@ async function runApiCase(id, name, fn) {
             }
         });
 
+        // 20. V76: getMyAttendance excludes ADMIN_ADJUSTED_FULL from unclosed_records and tracks pending compensation requests to prevent duplicate submissions
+        await runApiCase('REG-V76-HISTORY-UNCLOSED-PENDING', 'V76: GET /attendance/me filters unclosed_records & surfaces pending compensation status', async () => {
+            try {
+                await harness.request('POST', '/employees', {
+                    token: adminToken,
+                    body: { ma_nv: 'TEST_V76_HIST', ho_ten: 'Nguyen Van Lich Cong V76', phone: '0977551176', role: 'worker', luong_cb: 12000000 }
+                });
+                const histTok = await harness.tokenFor('TEST_V76_HIST');
+
+                await query(
+                    `INSERT INTO attendance_logs (employee_id, record_date, check_in_time, check_out_time, status, duration_status, work_credit, morning_worked_minutes, afternoon_worked_minutes)
+                     VALUES
+                       ('TEST_V76_HIST', '2026-11-10', '08:02:00', NULL, '0.5', 'FORGOT_CHECKOUT_MORNING', 0.5, 238, 0),
+                       ('TEST_V76_HIST', '2026-11-11', '08:00:00', NULL, '1', 'ADMIN_ADJUSTED_FULL', 1.0, 240, 240)`
+                );
+
+                const beforeRes = await harness.request('GET', '/attendance/me?month=11&year=2026', { token: histTok });
+                assert.strictEqual(beforeRes.status, 200);
+                const unclosedBefore = beforeRes.body?.data?.unclosed_records || [];
+                assert(unclosedBefore.some((r) => r.iso_date === '2026-11-10' && r.has_pending_request === false), `Expected 2026-11-10 unclosed with has_pending_request=false, got ${JSON.stringify(unclosedBefore)}`);
+                assert(!unclosedBefore.some((r) => r.iso_date === '2026-11-11'), 'ADMIN_ADJUSTED_FULL day must NOT appear in unclosed_records');
+
+                // Submit pending compensation request for 2026-11-10
+                const reqRes = await harness.request('POST', '/requests', {
+                    token: histTok,
+                    body: {
+                        request_type: 'ATTENDANCE_COMPENSATION',
+                        request_date: '2026-11-10',
+                        correction_mode: 'CHECK_OUT',
+                        check_in_time: '08:02',
+                        check_out_time: '17:30',
+                        reason: 'Quen cham gio ra ngay 10/11 V76'
+                    }
+                });
+                assert(reqRes.status === 200 || reqRes.status === 201, `Expected 200/201 creating compensation request, got ${reqRes.status}: ${JSON.stringify(reqRes.body)}`);
+
+                const afterRes = await harness.request('GET', '/attendance/me?month=11&year=2026', { token: histTok });
+                assert.strictEqual(afterRes.status, 200);
+                const unclosedAfter = afterRes.body?.data?.unclosed_records || [];
+                const item10 = unclosedAfter.find((r) => r.iso_date === '2026-11-10');
+                assert(item10 && item10.has_pending_request === true && item10.pending_request_status === 'pending', `Expected has_pending_request=true after submission, got ${JSON.stringify(item10)}`);
+
+                const log10 = (afterRes.body?.data?.logs || []).find((l) => String(l.record_date_iso || l.record_date).slice(0, 10) === '2026-11-10');
+                assert(log10 && log10.has_pending_compensation === true, 'Day log must set has_pending_compensation=true');
+                assert(
+                    Array.isArray(log10.linked_requests) &&
+                        log10.linked_requests.some((r) => String(r.status).toLowerCase() === 'pending'),
+                    'Day log linked_requests must surface pending request status'
+                );
+            } finally {
+                await query("DELETE FROM requests WHERE employee_id = 'TEST_V76_HIST'").catch(() => {});
+                await query("DELETE FROM attendance_logs WHERE employee_id = 'TEST_V76_HIST'").catch(() => {});
+                await query("DELETE FROM employees WHERE ma_nv = 'TEST_V76_HIST'").catch(() => {});
+            }
+        });
+
         console.table(results);
         const failed = results.filter((r) => r.status === 'FAIL');
         if (failed.length > 0) {

@@ -1342,9 +1342,9 @@ class AttendanceService {
             employeeId: ma_nv
         }).catch(() => null);
 
-        const { startDateStr, endDateStr } = getMonthDateBounds(m, y);
+        const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
         const notificationService = require('./notificationService');
-        const [csRows, logs, holidays, otRegs, todayLogRows, nameMap] = await Promise.all([
+        const [csRows, logs, holidays, otRegs, todayLogRows, nameMap, monthNonApprovedReqs] = await Promise.all([
             query('SELECT * FROM company_settings LIMIT 1').catch(() => []),
             query(
                 `SELECT DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
@@ -1389,7 +1389,24 @@ class AttendanceService {
                  LIMIT 1`,
                 [ma_nv, todayStr]
             ),
-            notificationService.getPersonnelDisplayMap(query)
+            notificationService.getPersonnelDisplayMap(query),
+            query(
+                `SELECT id, employee_id, request_type, reason, status,
+                        correction_mode, check_in_time, check_out_time,
+                        shift_scope, estimated_units, estimated_hours, approved_by,
+                        DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                        DATE_FORMAT(start_datetime, '%Y-%m-%d') as start_date_iso,
+                        DATE_FORMAT(end_datetime, '%Y-%m-%d') as end_date_iso
+                 FROM requests
+                 WHERE employee_id = ?
+                   AND status IN ('pending', 'rejected')
+                   AND (
+                       (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+                       OR (request_date >= ? AND request_date < ?)
+                   )
+                 ORDER BY id DESC`,
+                [ma_nv, `${monthEndInclusive} 23:59:59`, `${startDateStr} 00:00:00`, startDateStr, endDateStr]
+            ).catch(() => [])
         ]);
 
         const cs = (csRows && csRows[0]) ? csRows[0] : {};
@@ -1449,18 +1466,83 @@ class AttendanceService {
             return true;
         });
 
-        const existingDates = new Set(validLogs.map((l) => String(l.record_date || '').slice(0, 10)).filter(Boolean));
-        const mapLinkedRequestsClean = (list) => (list || []).map((lr) => {
-            const appName = lr.approved_by
-                ? notificationService.resolveDisplayActorName(lr.approved_by, nameMap, 'Quản trị viên')
-                : null;
-            return { ...lr, approved_by: appName, approved_by_name: appName, approver_name: appName };
+        const isCompensationReqType = (rawType) => {
+            const up = String(rawType || '').trim().toUpperCase();
+            return (
+                up === 'ATTENDANCE_COMPENSATION' ||
+                up === 'SUPPLEMENT' ||
+                up === 'FIX_CHECKOUT' ||
+                up.includes('BỔ SUNG CÔNG') ||
+                up.includes('BO SUNG CONG') ||
+                up.includes('QUÊN CHẤM') ||
+                up.includes('QUEN CHAM')
+            );
+        };
+
+        const nonApprovedByIso = new Map();
+        (monthNonApprovedReqs || []).forEach((r) => {
+            const sIso = r.start_date_iso || r.request_date_iso;
+            const eIso = r.end_date_iso || sIso;
+            if (!sIso) return;
+            const cleanItem = {
+                id: r.id,
+                request_type: r.request_type,
+                status: r.status,
+                shift_scope: r.shift_scope || null,
+                correction_mode: r.correction_mode || null,
+                reason: r.reason || '',
+                approved_by: r.approved_by || null
+            };
+            const pushDate = (isoKey) => {
+                if (!isoKey || isoKey < startDateStr || isoKey >= endDateStr) return;
+                if (!nonApprovedByIso.has(isoKey)) nonApprovedByIso.set(isoKey, []);
+                nonApprovedByIso.get(isoKey).push(cleanItem);
+            };
+            if (!eIso || eIso <= sIso) {
+                pushDate(sIso);
+            } else {
+                const startD = new Date(`${sIso}T00:00:00Z`);
+                const endD = new Date(`${eIso}T00:00:00Z`);
+                if (!Number.isNaN(startD.getTime()) && !Number.isNaN(endD.getTime())) {
+                    const maxSpan = 31;
+                    for (let step = 0; step <= maxSpan; step += 1) {
+                        const cur = new Date(startD.getTime() + step * 86400000);
+                        if (cur > endD) break;
+                        pushDate(cur.toISOString().slice(0, 10));
+                    }
+                } else {
+                    pushDate(sIso);
+                }
+            }
         });
+
+        const existingDates = new Set(validLogs.map((l) => String(l.record_date || '').slice(0, 10)).filter(Boolean));
+        const mapLinkedRequestsClean = (list, extraList = []) => {
+            const seen = new Set();
+            const merged = [];
+            [...(list || []), ...(extraList || [])].forEach((lr) => {
+                if (!lr) return;
+                const dedupKey = lr.id !== undefined && lr.id !== null
+                    ? `id:${lr.id}`
+                    : `${lr.request_type || ''}:${lr.status || ''}:${lr.reason || ''}`;
+                if (seen.has(dedupKey)) return;
+                seen.add(dedupKey);
+                const appName = lr.approved_by
+                    ? notificationService.resolveDisplayActorName(lr.approved_by, nameMap, 'Quản trị viên')
+                    : null;
+                merged.push({ ...lr, approved_by: appName, approved_by_name: appName, approver_name: appName });
+            });
+            return merged;
+        };
         const enrichedLogs = validLogs.map((l) => {
             const iso = String(l.record_date || '').slice(0, 10);
             const matchedHol = holidayMap[iso] || findHolidayForDate(holidays || [], iso);
             const modes = parseAttendanceModes(l);
             const c = calcByIso.get(iso);
+            const mergedLinked = mapLinkedRequestsClean(c ? c.linked_requests : [], nonApprovedByIso.get(iso) || []);
+            const hasPendingComp = mergedLinked.some(
+                (r) => String(r.status || '').toLowerCase() === 'pending' && isCompensationReqType(r.request_type)
+            );
             const noteText = c
                 ? c.attendance_note
                 : (matchedHol && String(l.status || '').toUpperCase() === 'L'
@@ -1495,7 +1577,8 @@ class AttendanceService {
                 early_penalty_amount: c ? c.early_penalty_amount : 0,
                 net_day_income: c ? c.net_day_income : 0,
                 daily_earned_amount: c ? c.daily_earned_amount : 0,
-                linked_requests: mapLinkedRequestsClean(c ? c.linked_requests : []),
+                linked_requests: mergedLinked,
+                has_pending_compensation: hasPendingComp,
                 work_location_type: modes.is_field_work ? 'FIELD_WORK' : (l.work_location_type || 'OFFICE'),
                 check_in_mode: modes.check_in_mode,
                 check_out_mode: modes.check_out_mode,
@@ -1602,7 +1685,8 @@ class AttendanceService {
               }
             : null;
 
-        // Phát hiện ngày làm việc gần nhất trước hôm nay bị Quên Bấm Giờ Ra (check_in_time IS NOT NULL AND check_out_time IS NULL)
+        // V76: Phát hiện toàn bộ các ngày trước hôm nay bị Quên Bấm Giờ Ra (loại trừ ngày Admin đã chốt đủ công / kế toán tự động)
+        // kèm kiểm tra xem đã có đơn bổ sung đang chờ duyệt hay chưa để chống gửi trùng
         const unclosedPrevRows = await query(
             `SELECT id,
                     DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
@@ -1615,23 +1699,64 @@ class AttendanceService {
                AND record_date < ?
                AND check_in_time IS NOT NULL
                AND (check_out_time IS NULL OR check_out_time = '')
+               AND COALESCE(UPPER(duration_status), '') NOT IN ('ADMIN_ADJUSTED_FULL', 'AUTO_ACCOUNTANT')
              ORDER BY record_date DESC
-             LIMIT 1`,
+             LIMIT 10`,
             [ma_nv, todayStr]
         );
 
-        const unclosedPreviousRecord = unclosedPrevRows && unclosedPrevRows.length > 0
-            ? unclosedPrevRows[0]
-            : null;
+        const pendingCompByIso = new Map();
+        if (unclosedPrevRows && unclosedPrevRows.length > 0) {
+            const unclosedDates = unclosedPrevRows.map((r) => r.iso_date).filter(Boolean);
+            if (unclosedDates.length > 0) {
+                const placeholders = unclosedDates.map(() => '?').join(',');
+                const pendingRows = await query(
+                    `SELECT id, request_type, status,
+                            DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                            DATE_FORMAT(start_datetime, '%Y-%m-%d') as start_date_iso
+                     FROM requests
+                     WHERE employee_id = ?
+                       AND status = 'pending'
+                       AND (request_date IN (${placeholders}) OR DATE(start_datetime) IN (${placeholders}))
+                     ORDER BY id DESC`,
+                    [ma_nv, ...unclosedDates, ...unclosedDates]
+                ).catch(() => []);
+                (pendingRows || []).forEach((pr) => {
+                    if (!isCompensationReqType(pr.request_type)) return;
+                    const key = pr.request_date_iso || pr.start_date_iso;
+                    if (key && !pendingCompByIso.has(key)) {
+                        pendingCompByIso.set(key, pr);
+                    }
+                });
+            }
+        }
+
+        const unclosedRecords = (unclosedPrevRows || []).map((row) => {
+            const pendingReq = pendingCompByIso.get(row.iso_date) || null;
+            return {
+                ...row,
+                work_credit: row.work_credit !== null && row.work_credit !== undefined
+                    ? Number(row.work_credit)
+                    : null,
+                has_pending_request: Boolean(pendingReq),
+                pending_request_id: pendingReq ? pendingReq.id : null,
+                pending_request_status: pendingReq ? pendingReq.status : null
+            };
+        });
+
+        const unclosedPreviousRecord =
+            unclosedRecords.find((r) => !r.has_pending_request) ||
+            (unclosedRecords.length > 0 ? unclosedRecords[0] : null);
         const forgottenCheckout = unclosedPreviousRecord
             ? {
                   iso_date: unclosedPreviousRecord.iso_date,
                   short_date: unclosedPreviousRecord.short_date,
                   check_in_time: unclosedPreviousRecord.check_in_time,
                   duration_status: unclosedPreviousRecord.duration_status || null,
-                  work_credit: unclosedPreviousRecord.work_credit !== null && unclosedPreviousRecord.work_credit !== undefined
-                      ? Number(unclosedPreviousRecord.work_credit)
-                      : null
+                  work_credit: unclosedPreviousRecord.work_credit,
+                  has_pending_request: Boolean(unclosedPreviousRecord.has_pending_request),
+                  pending_request_id: unclosedPreviousRecord.pending_request_id || null,
+                  pending_request_status: unclosedPreviousRecord.pending_request_status || null
               }
             : null;
 
@@ -1657,6 +1782,7 @@ class AttendanceService {
             today_effective_status,
             forgotten_checkout: forgottenCheckout,
             unclosed_previous_record: unclosedPreviousRecord,
+            unclosed_records: unclosedRecords,
             accountant_manual_checkin: empRow.role === 'accountant' ? Boolean(accountantManualCheckin) : null,
             shift_type: empShiftCode,
             shift_info: {

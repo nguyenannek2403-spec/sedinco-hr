@@ -56,8 +56,8 @@ export default function OneTouchCheckIn({
   todayAttendance = null,
   todayEffective = null,
   onCheckInSuccess,
-  onOpenFixCheckoutRequest,
   isLockedPeriod = false,
+  compactPadding = false,
   showToast = null
 }) {
   const { isDark } = useTheme();
@@ -83,7 +83,6 @@ export default function OneTouchCheckIn({
   const [liveTodayRecord, setLiveTodayRecord] = useState(todayAttendance);
   const [liveTodayEffective, setLiveTodayEffective] = useState(todayEffective);
   const [initialStatusLoading, setInitialStatusLoading] = useState(!todayAttendance && !todayEffective);
-  const [forgottenCheckout, setForgottenCheckout] = useState(null);
   const [attendanceSummary, setAttendanceSummary] = useState({
     on_time_count: 0,
     effective_shift_start: "",
@@ -184,7 +183,6 @@ export default function OneTouchCheckIn({
         : [];
 
       if (rawData && !Array.isArray(rawData)) {
-        setForgottenCheckout(rawData.unclosed_previous_record || rawData.forgotten_checkout || null);
         setShiftInfo(rawData.shift_info || null);
         if (rawData.summary) {
           setAttendanceSummary((prev) => ({
@@ -192,8 +190,6 @@ export default function OneTouchCheckIn({
             ...rawData.summary
           }));
         }
-      } else {
-        setForgottenCheckout(null);
       }
 
       const resolvedEffective =
@@ -850,7 +846,7 @@ export default function OneTouchCheckIn({
     ) : null;
 
   return (
-    <div className="w-full px-3.5 pt-2 flex flex-col space-y-3">
+    <div className={`w-full ${compactPadding ? "px-0 pt-1" : "px-3.5 pt-2"} flex flex-col space-y-3`}>
       {/* SECTION 1: COMPACT DIGITAL CLOCK & SUN/MOON GREETING BAR */}
       <div className="bg-[#F0F3FF] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
@@ -1160,25 +1156,7 @@ export default function OneTouchCheckIn({
         </div>
       )}
 
-      {/* NHẮC QUÊN GIỜ RA CỦA NGÀY CŨ + THÔNG BÁO CÔNG TY */}
-      {forgottenCheckout && (
-        <button
-          type="button"
-          onClick={() => onOpenFixCheckoutRequest && onOpenFixCheckoutRequest(forgottenCheckout)}
-          className="w-full p-3.5 rounded-2xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 border border-amber-300 dark:border-amber-500/50 text-left flex items-start gap-2.5 transition cursor-pointer"
-        >
-          <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-          <div className="flex-1 min-w-0 text-xs leading-relaxed">
-            <p className="font-bold text-amber-900 dark:text-amber-200">
-              ⚠️ Phát hiện ngày {forgottenCheckout.short_date} bạn có chấm công Vào ({String(forgottenCheckout.check_in_time).slice(0, 5)}) nhưng quên bấm Giờ Ra!
-            </p>
-            <span className="inline-block mt-1 font-bold text-amber-700 dark:text-amber-300 underline">
-              👉 Bấm vào đây để gửi đơn bổ sung giờ ra 1 chạm
-            </span>
-          </div>
-        </button>
-      )}
-
+      {/* THÔNG BÁO CÔNG TY */}
       {companyMeta?.announcement_text && String(companyMeta.announcement_text).trim() && (
         <div className="w-full bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/40 rounded-2xl px-4 py-3 text-left space-y-1 shadow-sm">
           <div className="flex items-center justify-between gap-2">

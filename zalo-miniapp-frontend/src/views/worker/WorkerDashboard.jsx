@@ -4,7 +4,6 @@ import OneTouchCheckIn from "../../components/OneTouchCheckIn";
 import WorkerHistoryTab from "./WorkerHistoryTab";
 import WorkerRequestsTab from "./WorkerRequestsTab";
 import WorkerProfileTab from "./WorkerProfileTab";
-import SmartLeaveRequestModal from "../../components/SmartLeaveRequestModal";
 import SalarySlipModal from "../../components/SalarySlipModal";
 import CompanyLogo from "../../components/CompanyLogo";
 import { ThemeToggleButton, useTheme } from "../../context/ThemeContext";
@@ -37,9 +36,7 @@ export default function WorkerDashboard({
 }) {
   const { isDark } = useTheme();
   const [activeTab, setActiveTab] = useState("checkin");
-  const [fixCheckoutInfo, setFixCheckoutInfo] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [checkInSyncKey, setCheckInSyncKey] = useState(0);
 
   const {
     filter: notifFilter,
@@ -226,7 +223,6 @@ export default function WorkerDashboard({
         <div key={activeTab} className="animate-tab-enter">
           {activeTab === "checkin" && (
             <OneTouchCheckIn
-              key={`worker-checkin-${checkInSyncKey}`}
               currentUser={currentUser}
               showToast={showToast}
               onCheckInSuccess={(res) => {
@@ -236,7 +232,6 @@ export default function WorkerDashboard({
                   showToast(res.autoShiftMsg, "success");
                 }
               }}
-              onOpenFixCheckoutRequest={(record) => setFixCheckoutInfo(record)}
             />
           )}
 
@@ -248,6 +243,10 @@ export default function WorkerDashboard({
                 refreshSignal={refreshTick}
                 onOpenPayslip={openPayslip}
                 onOpenPeriodPayslip={openPayslip}
+                onRequestsChanged={() => {
+                  setRefreshTick((t) => t + 1);
+                  fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
+                }}
               />
             </div>
           )}
@@ -316,27 +315,6 @@ export default function WorkerDashboard({
             fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
           }}
           onClose={() => setPayslipModal((p) => ({ ...p, open: false }))}
-        />
-      )}
-
-      {/* Modal Bổ Sung Giờ Ra 1 Chạm khi phát hiện quên Check-out */}
-      {fixCheckoutInfo && (
-        <SmartLeaveRequestModal
-          currentUser={currentUser}
-          initialDate={fixCheckoutInfo.iso_date || fixCheckoutInfo.work_date || ""}
-          initialMode="ATTENDANCE_COMPENSATION"
-          initialCorrectionMode="CHECK_OUT"
-          initialCheckInTime={fixCheckoutInfo.check_in_time ? String(fixCheckoutInfo.check_in_time).slice(0, 5) : ""}
-          initialCheckOutTime=""
-          initialReason={`Ngày ${fixCheckoutInfo.short_date} em đã chấm công Vào lúc ${String(fixCheckoutInfo.check_in_time || "").slice(0, 5)} nhưng quên bấm Giờ Ra. Kính mong Admin duyệt bổ sung giờ ra.`}
-          onClose={() => setFixCheckoutInfo(null)}
-          onRequestSubmitted={() => {
-            setFixCheckoutInfo(null);
-            setCheckInSyncKey((k) => k + 1);
-            setRefreshTick((t) => t + 1);
-            fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
-            if (showToast) showToast("Đã gửi đơn bổ sung giờ ra thành công!", "success");
-          }}
         />
       )}
     </>

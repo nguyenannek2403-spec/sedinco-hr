@@ -31,26 +31,63 @@ import { AppButton, AppModal, StatusBadge, SkeletonList } from "../../components
 
 const WEEKDAYS = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
 
+function isCompensationRequestType(rawType) {
+  const up = String(rawType || "").trim().toUpperCase();
+  return (
+    up === "ATTENDANCE_COMPENSATION" ||
+    up === "SUPPLEMENT" ||
+    up === "FIX_CHECKOUT" ||
+    up.includes("BỔ SUNG CÔNG") ||
+    up.includes("BO SUNG CONG") ||
+    up.includes("QUÊN CHẤM") ||
+    up.includes("QUEN CHAM")
+  );
+}
+
+function formatViDateDdMmYyyy(isoDate) {
+  const clean = String(isoDate || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  const [y, m, d] = clean.split("-");
+  return `${d}/${m}/${y}`;
+}
+
+function formatShiftMinutesLabel(minutes) {
+  const m = Math.max(0, Math.round(Number(minutes) || 0));
+  if (m <= 0) return "0 phút";
+  const hrs = Math.floor(m / 60);
+  const rem = m % 60;
+  if (hrs > 0 && rem > 0) return `${hrs}g ${rem}p`;
+  if (hrs > 0) return `${hrs} giờ`;
+  return `${rem} phút`;
+}
+
 /**
- * WorkerHistoryTab — Google Stitch "Sedinco Pulse" Screen 3 (Lịch công & Bảng chấm công)
- * - Pill Month Navigator + "Chuẩn: 26 công" badge
- * - 3 KPI Summary Cards in a Row (Tổng công, Đúng giờ, Đi muộn)
- * - Heatmap Card with pulsing red dot header, 7-column grid, perforated cutout divider & 7-item legend
- * - Perforated Daily Attendance Ticket Cards ("Chi tiết ngày công gần nhất") + "Tạo giải trình ->"
- * - Bottom full-width Crimson CTA ("Xem Bảng lương & Bảng công chi tiết")
+ * WorkerHistoryTab — V76 Unified Work Calendar (Lịch công & Bảng chấm công)
+ * - Dùng chung đồng nhất 100% cho cả Nhân viên (worker) và Kế toán (accountant khi bật quyền chấm công)
+ * - Gồm: Thanh chọn tháng 1 hàng gọn -> 3 KPI tổng hợp -> Heatmap 7 cột -> CTA Bảng lương
+ *   -> Khối Cảnh báo quên chấm công ra 1 chạm (có trạng thái Đã gửi đơn - Chờ duyệt) ở phần dưới cùng
  */
 export default function WorkerHistoryTab({
   currentUser,
   showToast,
   refreshSignal = 0,
   onOpenPayslip = null,
-  onOpenPeriodPayslip = null
+  onOpenPeriodPayslip = null,
+  onRequestsChanged = null,
+  initialData = null
 }) {
   const handleOpenPayslip = onOpenPayslip || onOpenPeriodPayslip;
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [year, setYear] = useState(new Date().getFullYear());
-  const [logs, setLogs] = useState([]);
-  const [summary, setSummary] = useState(null);
+  const [logs, setLogs] = useState(() =>
+    Array.isArray(initialData?.logs) ? initialData.logs : []
+  );
+  const [summary, setSummary] = useState(() => initialData?.summary || null);
+  const [unclosedRecords, setUnclosedRecords] = useState(() => {
+    if (Array.isArray(initialData?.unclosed_records)) return initialData.unclosed_records;
+    if (initialData?.unclosed_previous_record) return [initialData.unclosed_previous_record];
+    return [];
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -58,6 +95,7 @@ export default function WorkerHistoryTab({
   const [correctionModalDate, setCorrectionModalDate] = useState(null);
 
   const fetchHistory = useCallback(async () => {
+    if (initialData) return;
     setLoading(true);
     setError(null);
     try {
@@ -68,16 +106,24 @@ export default function WorkerHistoryTab({
           : res.data.logs || res.data.days || [];
         setLogs(list);
         setSummary(res.data.summary || null);
+        if (Array.isArray(res.data.unclosed_records)) {
+          setUnclosedRecords(res.data.unclosed_records);
+        } else if (res.data.unclosed_previous_record || res.data.forgotten_checkout) {
+          setUnclosedRecords([res.data.unclosed_previous_record || res.data.forgotten_checkout]);
+        } else {
+          setUnclosedRecords([]);
+        }
       } else {
         setLogs([]);
         setSummary(null);
+        setUnclosedRecords([]);
       }
     } catch (err) {
       setError(err.message || "Không thể tải lịch sử chấm công");
     } finally {
       setLoading(false);
     }
-  }, [month, year]);
+  }, [month, year, initialData]);
 
   useEffect(() => {
     fetchHistory();
@@ -148,25 +194,62 @@ export default function WorkerHistoryTab({
       ),
     [calendarCells]
   );
-  const forgotCheckoutCount = useMemo(
-    () =>
-      calendarCells.filter((c) => {
-        if (c.empty || !c.log) return false;
-        const dur = String(c.log.duration_status || "").toUpperCase();
-        return (
-          dur === "FORGOT_CHECKOUT_MORNING" ||
-          dur === "FORGOT_CHECKOUT_AFTERNOON" ||
-          Boolean(
-            !c.isToday &&
-              c.log.check_in_time &&
-              !c.log.check_out_time &&
-              dur !== "ADMIN_ADJUSTED_FULL" &&
-              dur !== "AUTO_ACCOUNTANT"
-          )
+  const forgotCheckoutItems = useMemo(() => {
+    const byIso = new Map();
+
+    // 1) Nguồn chính từ backend `unclosed_records` (gồm cả ngày cuối tháng trước nếu chưa đóng)
+    (unclosedRecords || []).forEach((rec) => {
+      const iso = normalizePureIsoDate(rec?.iso_date || rec?.record_date || rec?.work_date);
+      if (!iso) return;
+      const dur = String(rec?.duration_status || "").toUpperCase();
+      if (dur === "ADMIN_ADJUSTED_FULL" || dur === "AUTO_ACCOUNTANT") return;
+      byIso.set(iso, {
+        iso_date: iso,
+        short_date: rec.short_date || `${iso.slice(8, 10)}/${iso.slice(5, 7)}`,
+        full_date: formatViDateDdMmYyyy(iso),
+        check_in_time: rec.check_in_time || null,
+        has_pending_request: Boolean(rec.has_pending_request),
+        pending_request_id: rec.pending_request_id || null
+      });
+    });
+
+    // 2) Bổ sung / đối chiếu với các ô quên chấm ra của tháng đang xem
+    calendarCells.forEach((c) => {
+      if (c.empty || !c.log) return;
+      const dur = String(c.log.duration_status || "").toUpperCase();
+      const isForgot =
+        dur === "FORGOT_CHECKOUT_MORNING" ||
+        dur === "FORGOT_CHECKOUT_AFTERNOON" ||
+        Boolean(
+          !c.isToday &&
+            c.log.check_in_time &&
+            !c.log.check_out_time &&
+            dur !== "ADMIN_ADJUSTED_FULL" &&
+            dur !== "AUTO_ACCOUNTANT"
         );
-      }).length,
-    [calendarCells]
-  );
+      if (!isForgot) return;
+
+      const linked = Array.isArray(c.log.linked_requests) ? c.log.linked_requests : [];
+      const hasPendingFromLog = Boolean(
+        c.log.has_pending_compensation ||
+          linked.some(
+            (r) => String(r?.status || "").toLowerCase() === "pending" && isCompensationRequestType(r?.request_type)
+          )
+      );
+      const prev = byIso.get(c.isoDate);
+      byIso.set(c.isoDate, {
+        iso_date: c.isoDate,
+        short_date: prev?.short_date || `${c.isoDate.slice(8, 10)}/${c.isoDate.slice(5, 7)}`,
+        full_date: formatViDateDdMmYyyy(c.isoDate),
+        check_in_time: prev?.check_in_time || c.log.check_in_time || null,
+        has_pending_request: Boolean(prev?.has_pending_request || hasPendingFromLog),
+        pending_request_id: prev?.pending_request_id || null
+      });
+    });
+
+    return Array.from(byIso.values()).sort((a, b) => b.iso_date.localeCompare(a.iso_date));
+  }, [unclosedRecords, calendarCells]);
+
   const earnedDays =
     summary?.total_work_days !== undefined && summary?.total_work_days !== null
       ? Number(summary.total_work_days) || 0
@@ -175,8 +258,8 @@ export default function WorkerHistoryTab({
 
   return (
     <div className="space-y-4 pb-8">
-      {/* STITCH SCREEN 3 — SECTION 1: PILL MONTH NAVIGATOR & STANDARD WORKDAYS BADGE */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* SECTION 1: COMPACT 1-ROW MONTH NAVIGATOR & REFRESH BUTTON */}
+      <div className="flex items-center justify-between gap-2">
         <div className="inline-flex items-center bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-full p-1 shadow-xs">
           <button
             type="button"
@@ -202,25 +285,26 @@ export default function WorkerHistoryTab({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span className="px-3 py-1.5 rounded-full bg-[#FFE4E6] dark:bg-rose-950/70 border border-rose-200/80 dark:border-rose-800/60 text-xs font-extrabold text-[#B80035] dark:text-rose-300">
-            Chuẩn: {formatViWorkday(stdDays)} công
-          </span>
-          <AppButton
-            variant="secondary"
-            icon={RefreshCw}
-            loading={loading}
-            onClick={fetchHistory}
-            aria-label="Làm mới lịch công"
-            className="min-w-[44px] px-2.5 py-1.5 rounded-full"
-          />
-        </div>
+        <AppButton
+          variant="secondary"
+          icon={RefreshCw}
+          loading={loading}
+          onClick={fetchHistory}
+          aria-label="Làm mới lịch công"
+          className="min-w-[44px] px-2.5 py-1.5 rounded-full shrink-0"
+        />
       </div>
 
-      {/* STITCH SCREEN 3 — SECTION 2: 3 KPI SUMMARY CARDS IN A ROW */}
+      {/* SINGLE UNIFIED ERROR BANNER */}
       {error && (
-        <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2">
-          <span>{error}</span>
+        <div
+          data-testid="worker-history-error-banner"
+          className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="whitespace-normal break-words">{error}</span>
+          </div>
           <AppButton variant="danger" size="compact" onClick={fetchHistory}>
             Thử lại
           </AppButton>
@@ -310,20 +394,6 @@ export default function WorkerHistoryTab({
         {/* Lưới Ngày */}
         {loading ? (
           <SkeletonList rows={3} label="Đang tải Heatmap tháng..." />
-        ) : error ? (
-          <div className="p-3 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-xl text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-            <AppButton
-              variant="danger"
-              onClick={fetchHistory}
-              className="text-xs px-3 py-1.5 shrink-0"
-            >
-              Thử lại
-            </AppButton>
-          </div>
         ) : (
           <div className="grid grid-cols-7 gap-1.5">
             {calendarCells.map((cell) => {
@@ -402,23 +472,9 @@ export default function WorkerHistoryTab({
             <span>Chủ nhật / Chưa tới</span>
           </span>
         </div>
-
-        {forgotCheckoutCount > 0 && (
-          <div
-            data-testid="worker-history-forgot-checkout-alert"
-            className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 flex flex-wrap items-center gap-2 text-xs text-amber-900 dark:text-amber-200 whitespace-normal break-words"
-          >
-            <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-xs font-extrabold shrink-0">
-              Quên chấm ra
-            </span>
-            <span className="flex-1 min-w-0 font-semibold leading-snug">
-              Có {forgotCheckoutCount} ngày thiếu giờ ra ca — chạm vào ô ngày để xem chi tiết &amp; tạo đơn bổ sung công.
-            </span>
-          </div>
-        )}
       </div>
 
-      {/* STITCH SCREEN 3 — SECTION 5: BOTTOM FULL-WIDTH CRIMSON PAYSLIP CTA */}
+      {/* SECTION 4: BOTTOM FULL-WIDTH CRIMSON PAYSLIP CTA */}
       {typeof handleOpenPayslip === "function" && (
         <AppButton
           data-testid="history-open-payslip-btn"
@@ -430,6 +486,85 @@ export default function WorkerHistoryTab({
         >
           Xem Bảng lương &amp; Bảng công chi tiết T{month}/{year}
         </AppButton>
+      )}
+
+      {/* SECTION 5 (V76): CẢNH BÁO QUÊN CHẤM CÔNG RA & GỬI ĐƠN BỔ SUNG 1 CHẠM Ở PHẦN DƯỚI LỊCH CÔNG */}
+      {forgotCheckoutItems.length > 0 && (
+        <section
+          data-testid="worker-history-forgot-checkout-section"
+          className="rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-300/90 dark:border-amber-700/70 p-3.5 sm:p-4 space-y-2.5 shadow-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <h4 className="text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100 whitespace-normal break-words">
+                Cảnh báo quên chấm công ra
+              </h4>
+            </div>
+            <span
+              data-testid="worker-history-forgot-checkout-count"
+              className="px-2.5 py-0.5 rounded-full bg-amber-500 text-white text-xs font-extrabold whitespace-nowrap shrink-0"
+            >
+              Thiếu giờ ra: {forgotCheckoutItems.length} ngày
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {forgotCheckoutItems.map((item) => {
+              const checkInShort = item.check_in_time
+                ? String(item.check_in_time).slice(0, 5)
+                : "--:--";
+              return (
+                <div
+                  key={item.iso_date}
+                  data-testid={`forgot-checkout-row-${item.iso_date}`}
+                  className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200/90 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5 text-xs">
+                    <p className="font-extrabold text-slate-900 dark:text-white whitespace-normal break-words leading-snug">
+                      Ngày {item.full_date} • Vào lúc {checkInShort} (chưa có Giờ Ra)
+                    </p>
+                    <p className="text-slate-600 dark:text-slate-300 font-medium whitespace-normal break-words leading-snug">
+                      {item.has_pending_request
+                        ? "Bạn đã gửi đơn bổ sung giờ ra cho ngày này và đang chờ Quản trị duyệt."
+                        : "Ấn vào nút bên dưới để gửi đơn bổ sung giờ ra 1 chạm (đã tự điền sẵn ngày và giờ vào)."}
+                    </p>
+                  </div>
+
+                  {item.has_pending_request ? (
+                    <span
+                      data-testid={`forgot-checkout-pending-badge-${item.iso_date}`}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-sky-300 dark:border-sky-700 text-[#0051CA] dark:text-sky-200 text-xs font-extrabold whitespace-normal break-words shrink-0"
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Đã gửi đơn — Chờ duyệt</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`forgot-checkout-fix-btn-${item.iso_date}`}
+                      onClick={() =>
+                        setCorrectionModalDate({
+                          iso: item.iso_date,
+                          shortDate: item.short_date,
+                          log: {
+                            check_in_time: item.check_in_time,
+                            check_out_time: null
+                          },
+                          customReason: `Ngày ${item.short_date} em đã chấm công Vào lúc ${checkInShort} nhưng quên bấm Giờ Ra. Kính mong Admin duyệt bổ sung giờ ra.`
+                        })
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 active:scale-[0.99] text-white text-xs font-extrabold shadow-xs transition cursor-pointer whitespace-normal break-words shrink-0"
+                    >
+                      <FilePlus2 className="w-4 h-4 shrink-0" />
+                      <span>Gửi đơn bổ sung</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* MODAL CHI TIẾT 1 NGÀY + NÚT BỔ SUNG CÔNG 1 CHẠM */}
@@ -452,6 +587,19 @@ export default function WorkerHistoryTab({
         const dayFin = selectedDayDetail
           ? resolveDailyFinancials(detailLog, unitDayWage, detailStyle?.credit || 0)
           : null;
+        const hasPendingCompForDay = Boolean(
+          detailLog?.has_pending_compensation ||
+            (dayFin?.linkedRequests || []).some(
+              (r) =>
+                String(r?.status || "").toLowerCase() === "pending" &&
+                isCompensationRequestType(r?.request_type)
+            )
+        );
+        const morningMins = Number(detailLog?.morning_worked_minutes || 0);
+        const afternoonMins = Number(detailLog?.afternoon_worked_minutes || 0);
+        const showTwoShiftBreakdown = Boolean(
+          detailLog && (detailLog.check_in_time || morningMins > 0 || afternoonMins > 0)
+        );
         const showCorrectionBtn = Boolean(
           selectedDayDetail &&
             !selectedDayDetail.isFuture &&
@@ -488,20 +636,30 @@ export default function WorkerHistoryTab({
             footer={
               <div className="space-y-2">
                 {showCorrectionBtn && (
-                  <AppButton
-                    data-testid="worker-day-create-supplement-btn"
-                    variant="warning"
-                    fullWidth
-                    icon={FilePlus2}
-                    onClick={() => {
-                      const iso = selectedDayDetail.isoDate;
-                      const existingLog = selectedDayDetail.log;
-                      setSelectedDayDetail(null);
-                      setCorrectionModalDate({ iso, log: existingLog });
-                    }}
-                  >
-                    Tạo đơn bổ sung công
-                  </AppButton>
+                  hasPendingCompForDay ? (
+                    <div
+                      data-testid="worker-day-pending-supplement-notice"
+                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-sky-300 dark:border-sky-700 text-[#0051CA] dark:text-sky-200 text-xs font-extrabold flex items-center justify-center gap-1.5 text-center whitespace-normal break-words"
+                    >
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span>Đã gửi đơn bổ sung — đang chờ Quản trị duyệt</span>
+                    </div>
+                  ) : (
+                    <AppButton
+                      data-testid="worker-day-create-supplement-btn"
+                      variant="warning"
+                      fullWidth
+                      icon={FilePlus2}
+                      onClick={() => {
+                        const iso = selectedDayDetail.isoDate;
+                        const existingLog = selectedDayDetail.log;
+                        setSelectedDayDetail(null);
+                        setCorrectionModalDate({ iso, log: existingLog });
+                      }}
+                    >
+                      Tạo đơn bổ sung công
+                    </AppButton>
+                  )
                 )}
                 <AppButton
                   variant="secondary"
@@ -557,6 +715,40 @@ export default function WorkerHistoryTab({
                     </span>
                   </div>
                 </div>
+
+                {showTwoShiftBreakdown && (
+                  <div
+                    data-testid="worker-day-two-shift-breakdown"
+                    className="grid grid-cols-2 gap-2.5"
+                  >
+                    <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-0.5">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block">
+                        Ca 1 (Sáng)
+                      </span>
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white block whitespace-normal break-words">
+                        {morningMins > 0
+                          ? formatShiftMinutesLabel(morningMins)
+                          : detailDur === "AFTERNOON_ONLY"
+                          ? "Không làm ca sáng"
+                          : "Chưa ghi nhận"}
+                      </span>
+                    </div>
+                    <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-0.5">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block">
+                        Ca 2 (Chiều)
+                      </span>
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white block whitespace-normal break-words">
+                        {afternoonMins > 0
+                          ? formatShiftMinutesLabel(afternoonMins)
+                          : isForgotCheckout
+                          ? "Thiếu giờ ra ca"
+                          : detailDur === "MORNING_ONLY"
+                          ? "Không làm ca chiều"
+                          : "Chưa ghi nhận"}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {/* 2-Tier Transparent Financial Breakdown Card */}
                 {showBreakdownCard && (
@@ -737,7 +929,7 @@ export default function WorkerHistoryTab({
         );
       })()}
 
-      {/* MODAL BỔ SUNG CÔNG TỰ ĐỘNG ĐIỀN NGÀY TỪ HEATMAP */}
+      {/* MODAL BỔ SUNG CÔNG TỰ ĐỘNG ĐIỀN NGÀY TỪ HEATMAP / CẢNH BÁO QUÊN CHẤM RA */}
       {correctionModalDate && (
         <SmartLeaveRequestModal
           currentUser={currentUser}
@@ -753,18 +945,24 @@ export default function WorkerHistoryTab({
           initialCheckInTime={
             correctionModalDate?.log?.check_in_time
               ? String(correctionModalDate.log.check_in_time).slice(0, 5)
-              : "07:30"
+              : summary?.effective_shift_start || "08:00"
           }
           initialCheckOutTime={
             correctionModalDate?.log?.check_out_time
               ? String(correctionModalDate.log.check_out_time).slice(0, 5)
-              : "17:30"
+              : summary?.effective_shift_end || "17:30"
           }
-          initialReason={`Đề nghị bổ sung công ngày ${typeof correctionModalDate === "string" ? correctionModalDate : correctionModalDate.iso}`}
+          initialReason={
+            correctionModalDate?.customReason ||
+            `Đề nghị bổ sung công ngày ${formatViDateDdMmYyyy(
+              typeof correctionModalDate === "string" ? correctionModalDate : correctionModalDate.iso
+            )}`
+          }
           onClose={() => setCorrectionModalDate(null)}
           onRequestSubmitted={() => {
             setCorrectionModalDate(null);
             fetchHistory();
+            if (typeof onRequestsChanged === "function") onRequestsChanged();
             if (showToast) showToast("Đã gửi đơn bổ sung công thành công!", "success");
           }}
         />
