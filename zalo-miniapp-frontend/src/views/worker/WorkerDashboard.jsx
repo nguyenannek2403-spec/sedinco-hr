@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useEffect } from "react";
 import { Clock, Calendar, FileText, User, Bell } from "lucide-react";
 import OneTouchCheckIn from "../../components/OneTouchCheckIn";
-import RealtimeAttendanceAlertCard from "../../components/RealtimeAttendanceAlertCard";
+import FloatingAttendanceReminder from "../../components/FloatingAttendanceReminder";
 import WorkerHistoryTab from "./WorkerHistoryTab";
 import WorkerRequestsTab from "./WorkerRequestsTab";
 import WorkerProfileTab from "./WorkerProfileTab";
@@ -165,19 +165,8 @@ export default function WorkerDashboard({
     });
   }, []);
 
-  const handleQuickAttendanceFromAlert = useCallback(() => {
+  const handleNavigateToAttendanceTab = useCallback(() => {
     setActiveTab("checkin");
-    if (typeof window !== "undefined" && typeof document !== "undefined") {
-      window.setTimeout(() => {
-        const btn = document.getElementById("btn-start-checkin");
-        if (btn) {
-          try {
-            btn.scrollIntoView({ behavior: "smooth", block: "center" });
-            btn.focus({ preventScroll: true });
-          } catch {}
-        }
-      }, 80);
-    }
   }, []);
 
   const navItems = [
@@ -239,14 +228,6 @@ export default function WorkerDashboard({
           />
         }
       >
-        <div className="px-3.5 pt-3 empty:hidden">
-          <RealtimeAttendanceAlertCard
-            currentUser={currentUser}
-            refreshSignal={refreshTick}
-            onActionClick={handleQuickAttendanceFromAlert}
-          />
-        </div>
-
         <div key={activeTab} className="animate-tab-enter">
           {activeTab === "checkin" && (
             <OneTouchCheckIn
@@ -304,6 +285,13 @@ export default function WorkerDashboard({
           )}
         </div>
       </MobileAppShell>
+
+      <FloatingAttendanceReminder
+        currentUser={currentUser}
+        isOnAttendanceTab={activeTab === "checkin"}
+        refreshSignal={refreshTick}
+        onNavigateToAttendance={handleNavigateToAttendanceTab}
+      />
 
       {/* Portal Notification Center (V74 ZaUI Fluid Popover) */}
       <NotificationCenterPanel
