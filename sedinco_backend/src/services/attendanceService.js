@@ -2027,6 +2027,50 @@ class AttendanceService {
         const isPeriodLocked = Boolean(lockRows && lockRows[0] && lockRows[0].is_locked);
         const shiftDef = SHIFT_DEFINITIONS[empShiftCode] || SHIFT_DEFINITIONS.FULL_DAY;
 
+        // V76: Hỗ trợ ca đêm vắt qua 00:00 (VD 22:00–06:00) — kiểm tra bản ghi ca đêm mở từ hôm qua
+        let overnightOpenShift = null;
+        if (empShiftCode === 'NIGHT_SHIFT' && !(todayRaw && todayRaw.check_in_time)) {
+            const parseHHMMToMins = (hhmm) => {
+                const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})/);
+                return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+            };
+            const nsStart = parseHHMMToMins(schedule.workStartStr);
+            const nsEnd = parseHHMMToMins(schedule.workEndStr);
+            const nowVnMins = vnParts.hour * 60 + vnParts.minute;
+            if (nsStart !== null && nsEnd !== null && nsEnd <= nsStart && nowVnMins <= nsEnd + 120) {
+                const prevDate = new Date(refDate.getTime() - 24 * 3600 * 1000);
+                const prevStr = getVietnamDateString(prevDate);
+                const prevRows = await query(
+                    `SELECT DATE_FORMAT(record_date, '%Y-%m-%d') as record_date, check_in_time, check_out_time
+                     FROM attendance_logs
+                     WHERE employee_id = ? AND record_date = ?
+                       AND check_in_time IS NOT NULL AND (check_out_time IS NULL OR check_out_time = '')
+                     LIMIT 1`,
+                    [ma_nv, prevStr]
+                ).catch(() => []);
+                if (prevRows && prevRows[0]) {
+                    overnightOpenShift = {
+                        record_date: prevRows[0].record_date,
+                        check_in_time: prevRows[0].check_in_time,
+                        shift_end: schedule.workEndStr
+                    };
+                }
+            }
+        }
+
+        const waiverWindows = (reqEffects.waiverWindows || [])
+            .filter((w) => Number.isFinite(Number(w?.startMins)) && Number.isFinite(Number(w?.endMins)))
+            .map((w) => ({
+                start_mins: Number(w.startMins),
+                end_mins: Number(w.endMins),
+                type: String(w.type || 'WAIVER')
+            }));
+
+        const effectiveHasCheckedIn = Boolean((todayRaw && todayRaw.check_in_time) || overnightOpenShift);
+        const effectiveHasCheckedOut = overnightOpenShift
+            ? false
+            : Boolean(todayRaw && todayRaw.check_out_time);
+
         return {
             date: todayStr,
             role: effectiveRole,
@@ -2039,6 +2083,15 @@ class AttendanceService {
             today_record,
             today_effective_status,
             is_period_locked: isPeriodLocked,
+            shift_type: empShiftCode,
+            shift_info: {
+                ...shiftDef,
+                start: schedule.workStartStr,
+                end: schedule.workEndStr,
+                effective_start: schedule.workStartStr,
+                effective_end: schedule.workEndStr,
+                is_custom: schedule.hasCustomSchedule
+            },
             effective_shift_start: schedule.workStartStr,
             effective_shift_end: schedule.workEndStr,
             alert_context: {
@@ -2049,6 +2102,8 @@ class AttendanceService {
                 shift_type: empShiftCode,
                 shift_label: shiftDef.label,
                 sessions,
+                waiver_windows: waiverWindows,
+                overnight_open_shift: overnightOpenShift,
                 grace_period_minutes: Number(cs.grace_period_minutes) || 0,
                 is_sunday: isTodaySunday,
                 is_holiday: Boolean(today_effective_status?.is_holiday),
@@ -2057,10 +2112,10 @@ class AttendanceService {
                 has_approved_full_leave: hasApprovedFullLeave,
                 has_morning_leave: hasMorningLeave,
                 has_afternoon_leave: hasAfternoonLeave,
-                has_checked_in: Boolean(todayRaw && todayRaw.check_in_time),
-                has_checked_out: Boolean(todayRaw && todayRaw.check_out_time),
-                check_in_time: todayRaw?.check_in_time || null,
-                check_out_time: todayRaw?.check_out_time || null,
+                has_checked_in: effectiveHasCheckedIn,
+                has_checked_out: effectiveHasCheckedOut,
+                check_in_time: overnightOpenShift?.check_in_time || todayRaw?.check_in_time || null,
+                check_out_time: overnightOpenShift ? null : (todayRaw?.check_out_time || null),
                 effective_code: today_effective_status?.effective_code || 'NONE'
             }
         };

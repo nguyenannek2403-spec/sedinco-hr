@@ -18,9 +18,7 @@ import {
   loadRecentUsernamesSync,
   loadRecentUsernames,
   pushRecentUsername,
-  removeRecentUsername as removeStoredRecentUsername,
-  loadSkipPasswordChange,
-  saveSkipPasswordChange
+  removeRecentUsername as removeStoredRecentUsername
 } from "../services/authService";
 import { getDeviceIdentity, getDeviceIdentitySync, normalizeCleanDeviceName } from "../utils/deviceIdentity";
 
@@ -31,10 +29,18 @@ function mapRawUserToSession(rawUser, validToken) {
     resolvedRole = rawUser.role;
   } else if (u === "ADMIN" || rawUser?.username === "admin") {
     resolvedRole = ROLES.ADMIN;
-  } else if (u === "NV002" || (rawUser?.chuc_danh && rawUser.chuc_danh.toLowerCase().includes("kế toán"))) {
+  } else if (rawUser?.chuc_danh && rawUser.chuc_danh.toLowerCase().includes("kế toán")) {
     resolvedRole = ROLES.ACCOUNTANT;
   }
   const isPureAdmin = resolvedRole === ROLES.ADMIN;
+  const resolvedAttendanceEnabled =
+    rawUser?.attendance_enabled !== undefined && rawUser?.attendance_enabled !== null
+      ? Boolean(rawUser.attendance_enabled)
+      : resolvedRole === ROLES.WORKER
+      ? true
+      : resolvedRole === ROLES.ACCOUNTANT
+      ? Boolean(rawUser?.dynamic_permissions?.accountant_manual_checkin)
+      : false;
 
   return {
     resolvedRole,
@@ -78,6 +84,7 @@ function mapRawUserToSession(rawUser, validToken) {
       bank_account_name: isPureAdmin ? null : (rawUser?.bank_account_name || null),
       email: rawUser?.email || `${u.toLowerCase()}@sedinco.vn`,
       role: resolvedRole,
+      attendance_enabled: resolvedAttendanceEnabled,
       dynamic_permissions: rawUser?.dynamic_permissions || {},
       must_change_password: Boolean(rawUser?.must_change_password),
       token: validToken
@@ -96,7 +103,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
   const [currentUser, setCurrentUser] = useState(null);
   const [activeRole, setActiveRole] = useState(ROLES.WORKER);
   const [mustChangePassword, setMustChangePassword] = useState(false);
-  const [skippedPasswordChange, setSkippedPasswordChange] = useState(false);
   const [isHydratingSession, setIsHydratingSession] = useState(true);
   const [sessionNetworkError, setSessionNetworkError] = useState("");
   const [recentUsernames, setRecentUsernames] = useState(() => loadRecentUsernamesSync());
@@ -123,7 +129,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     setCurrentUser(null);
     setActiveRole(ROLES.WORKER);
     setMustChangePassword(false);
-    setSkippedPasswordChange(false);
     setSessionNetworkError("");
     setIsHydratingSession(false);
     if (showRevokedError && reasonMsg) {
@@ -131,14 +136,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     }
     return reasonMsg;
   }, []);
-
-  const skipPasswordChange = useCallback(async () => {
-    setSkippedPasswordChange(true);
-    const userKey = currentUser?.ma_nv || currentUser?.username;
-    if (userKey) {
-      await saveSkipPasswordChange(userKey, true);
-    }
-  }, [currentUser]);
 
   // Tự động kiểm tra JWT từ nativeStorage khi mở app -> gọi GET /api/me để xác thực token_version, role & permissions mới nhất
   const hydrateSession = useCallback(async () => {
@@ -199,14 +196,7 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
           lastVerifiedTokenRef.current = stored.token;
           await saveStoredSession(stored.token, safeUser);
 
-          const userKey = safeUser.ma_nv || safeUser.username;
           const mustChange = Boolean(safeUser.must_change_password);
-          let hasSkipped = false;
-          if (mustChange && userKey) {
-            hasSkipped = await loadSkipPasswordChange(userKey);
-          } else if (userKey) {
-            await saveSkipPasswordChange(userKey, false);
-          }
 
           if (safeUser.theme_preference) {
             onThemeSyncRef.current?.(safeUser);
@@ -218,7 +208,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
           setCurrentUser(safeUser);
           setActiveRole(resolvedRole);
           setMustChangePassword(mustChange);
-          setSkippedPasswordChange(mustChange ? hasSkipped : false);
           setSessionNetworkError("");
           setLoginError("");
           return;
@@ -393,10 +382,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
 
         lastVerifiedTokenRef.current = validToken;
         await saveStoredSession(validToken, safeUser);
-        const userKey = safeUser.ma_nv || safeUser.username;
-        if (userKey) {
-          await saveSkipPasswordChange(userKey, false);
-        }
         const updatedRecents = await pushRecentUsername(rawIdentifier);
 
         setRecentUsernames(updatedRecents);
@@ -404,7 +389,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
         setCurrentUser(safeUser);
         setActiveRole(resolvedRole);
         setMustChangePassword(safeUser.must_change_password);
-        setSkippedPasswordChange(false);
         return safeUser;
       } else {
         const msg = res?.message || "Tài khoản hoặc mật khẩu không chính xác!";
@@ -439,13 +423,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     }
     if (updatedFields && typeof updatedFields.must_change_password === "boolean") {
       setMustChangePassword(updatedFields.must_change_password);
-      if (!updatedFields.must_change_password) {
-        setSkippedPasswordChange(false);
-        const userKey = merged.ma_nv || merged.username;
-        if (userKey) {
-          saveSkipPasswordChange(userKey, false).catch(() => {});
-        }
-      }
     }
   }, []);
 
@@ -457,8 +434,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     setActiveRole,
     mustChangePassword,
     setMustChangePassword,
-    skippedPasswordChange,
-    skipPasswordChange,
     isHydratingSession,
     sessionNetworkError,
     retrySessionHydration: hydrateSession,

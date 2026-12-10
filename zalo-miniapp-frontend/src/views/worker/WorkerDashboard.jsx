@@ -9,6 +9,7 @@ import CompanyLogo from "../../components/CompanyLogo";
 import { ThemeToggleButton, useTheme } from "../../context/ThemeContext";
 import { useNotifications } from "../../hooks/useNotifications";
 import NotificationCenterPanel from "../../components/NotificationCenterPanel";
+import ShiftNotificationModal from "../../components/ShiftNotificationModal";
 import { UnifiedBottomNav } from "../../components/layout/UniversalAppShell";
 import MobileAppShell from "../../layouts/MobileAppShell";
 import WorkerHeader from "../../layouts/WorkerHeader";
@@ -317,6 +318,15 @@ export default function WorkerDashboard({
           onClose={() => setPayslipModal((p) => ({ ...p, open: false }))}
         />
       )}
+
+      {/* V76 Dynamic Per-User Shift Notification Modal */}
+      <ShiftNotificationModal
+        currentUser={currentUser}
+        isOnAttendanceTab={activeTab === "checkin"}
+        hasBlockingOverlay={Boolean(isBellOpen || payslipModal.open)}
+        refreshSignal={refreshTick}
+        onGoToAttendance={() => setActiveTab("checkin")}
+      />
     </>
   );
 }

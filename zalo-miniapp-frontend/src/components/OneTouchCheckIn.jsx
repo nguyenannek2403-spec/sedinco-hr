@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { safeGet } from "../utils/api";
 import { formatViWorkday } from "../utils/viNumberFormat";
-import { getVietnamTodayIso } from "../utils/workdayUtils";
 import { useSpamClickGuard, SPAM_WARNING_MESSAGE } from "../hooks/useAttendanceCheckIn";
 import { useTheme } from "../context/ThemeContext";
 import { attendanceService } from "../services/attendance.service";
@@ -157,14 +156,8 @@ export default function OneTouchCheckIn({
 
   const fetchTodayStatus = useCallback(async () => {
     try {
-      const todayIso = getVietnamTodayIso();
-      const [todayMonY, todayMonM] = todayIso.split("-").map(Number);
-      const [todayRes, attRes, compRes] = await Promise.all([
+      const [todayRes, compRes] = await Promise.all([
         safeGet("/attendance/today").catch(() => null),
-        safeGet("/attendance/me", {
-          month: todayMonM,
-          year: todayMonY
-        }),
         safeGet("/company").catch(() => null)
       ]);
       if (compRes?.success && compRes.data) {
@@ -173,37 +166,21 @@ export default function OneTouchCheckIn({
       }
 
       const todayPayload = todayRes?.data || null;
-      const rawData = attRes?.data;
-      const list = Array.isArray(rawData)
-        ? rawData
-        : Array.isArray(rawData?.logs)
-        ? rawData.logs
-        : Array.isArray(rawData?.days)
-        ? rawData.days
-        : [];
-
-      if (rawData && !Array.isArray(rawData)) {
-        setShiftInfo(rawData.shift_info || null);
-        if (rawData.summary) {
+      if (todayPayload) {
+        if (todayPayload.shift_info) {
+          setShiftInfo(todayPayload.shift_info);
+        }
+        if (todayPayload.effective_shift_start || todayPayload.effective_shift_end) {
           setAttendanceSummary((prev) => ({
             ...prev,
-            ...rawData.summary
+            effective_shift_start: todayPayload.effective_shift_start || prev.effective_shift_start,
+            effective_shift_end: todayPayload.effective_shift_end || prev.effective_shift_end
           }));
         }
       }
 
-      const resolvedEffective =
-        todayPayload?.today_effective_status ||
-        (rawData && !Array.isArray(rawData) && rawData.today_effective_status) ||
-        null;
-      setLiveTodayEffective(resolvedEffective);
-
-      const hasEffectiveRec = todayPayload && Object.prototype.hasOwnProperty.call(todayPayload, "today_record");
-      const todayRec = hasEffectiveRec
-        ? todayPayload.today_record
-        : (rawData && !Array.isArray(rawData) && rawData.today_record) ||
-          list.find((r) => String(r.work_date || r.record_date || "").slice(0, 10) === todayIso) ||
-          null;
+      setLiveTodayEffective(todayPayload?.today_effective_status || null);
+      const todayRec = todayPayload?.today_record || null;
       setLiveTodayRecord(todayRec);
       if (!todayRec || !todayRec.check_in_time) {
         setLastCheckAction(null);

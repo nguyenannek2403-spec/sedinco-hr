@@ -864,6 +864,61 @@ async function runApiCase(id, name, fn) {
             }
         });
 
+        // 21. V76 Shift Modal Context: custom shift T_vào/T_ra, waiver_windows, shift_info, and overnight NIGHT_SHIFT lookup
+        await runApiCase('REG-V76-SHIFT-MODAL-WAIVER-NIGHT', 'V76: GET /attendance/today exposes custom shift_info, waiver_windows & overnight NIGHT_SHIFT state', async () => {
+            const { getVietnamDateString } = require(path.join(backendRoot, 'src/utils/timeHelper'));
+            const attendanceService = require(path.join(backendRoot, 'src/services/attendanceService'));
+            const todayIso = getVietnamDateString(new Date());
+            try {
+                await harness.request('POST', '/employees', {
+                    token: adminToken,
+                    body: { ma_nv: 'TEST_V76_CUSTOM', ho_ten: 'Tran Custom Ca V76', phone: '0977551177', role: 'worker', luong_cb: 12000000 }
+                });
+                await query(
+                    "UPDATE employees SET shift_type = 'FULL_DAY', custom_start_time = '08:30', custom_end_time = '17:00' WHERE ma_nv = 'TEST_V76_CUSTOM'"
+                );
+                await query(
+                    `INSERT INTO requests (employee_id, request_type, request_date, start_datetime, end_datetime, shift_scope, estimated_units, reason, status, approved_by)
+                     VALUES ('TEST_V76_CUSTOM', 'CONG_TAC', ?, ?, ?, 'MORNING', 0.5, 'Cong tac sang V76', 'approved', 'admin')`,
+                    [todayIso, `${todayIso} 08:30:00`, `${todayIso} 12:00:00`]
+                );
+
+                const customTok = await harness.tokenFor('TEST_V76_CUSTOM');
+                const customRes = await harness.request('GET', '/attendance/today', { token: customTok });
+                assert.strictEqual(customRes.status, 200);
+                assert.strictEqual(customRes.body?.data?.shift_info?.effective_end, '17:00', 'shift_info.effective_end must reflect custom_end_time');
+                assert(Array.isArray(customRes.body?.data?.alert_context?.waiver_windows) && customRes.body.data.alert_context.waiver_windows.length >= 1, 'Approved waiver/business-trip must populate waiver_windows');
+                assert.strictEqual(customRes.body?.data?.alert_context?.has_morning_leave, true, 'Morning business trip must set has_morning_leave=true');
+                assert.strictEqual(customRes.body?.data?.alert_context?.sessions?.length, 1, 'Only afternoon session remains active');
+                assert.strictEqual(customRes.body?.data?.alert_context?.sessions?.[0]?.end, '17:00', 'Remaining afternoon session must use custom end 17:00');
+
+                // Overnight NIGHT_SHIFT open from yesterday (22:00 - 06:00) queried at 06:15 next morning
+                await harness.request('POST', '/employees', {
+                    token: adminToken,
+                    body: { ma_nv: 'TEST_V76_NIGHT', ho_ten: 'Le Ca Dem V76', phone: '0977551178', role: 'worker', luong_cb: 12000000 }
+                });
+                await query(
+                    "UPDATE employees SET shift_type = 'NIGHT_SHIFT', custom_start_time = '22:00', custom_end_time = '06:00' WHERE ma_nv = 'TEST_V76_NIGHT'"
+                );
+                await query(
+                    `INSERT INTO attendance_logs (employee_id, record_date, check_in_time, check_out_time, status, shift_type)
+                     VALUES ('TEST_V76_NIGHT', '2026-12-09', '22:01:00', NULL, 'WORKING', 'NIGHT_SHIFT')`
+                );
+                const nightCtx = await attendanceService.getTodayEffectiveStatus(
+                    'TEST_V76_NIGHT',
+                    new Date('2026-12-10T06:15:00+07:00')
+                );
+                assert(nightCtx.alert_context?.overnight_open_shift, 'Overnight NIGHT_SHIFT open from yesterday must be detected at 06:15');
+                assert.strictEqual(nightCtx.alert_context.overnight_open_shift.shift_end, '06:00');
+                assert.strictEqual(nightCtx.alert_context.has_checked_in, true);
+                assert.strictEqual(nightCtx.alert_context.has_checked_out, false);
+            } finally {
+                await query("DELETE FROM requests WHERE employee_id IN ('TEST_V76_CUSTOM', 'TEST_V76_NIGHT')").catch(() => {});
+                await query("DELETE FROM attendance_logs WHERE employee_id IN ('TEST_V76_CUSTOM', 'TEST_V76_NIGHT')").catch(() => {});
+                await query("DELETE FROM employees WHERE ma_nv IN ('TEST_V76_CUSTOM', 'TEST_V76_NIGHT')").catch(() => {});
+            }
+        });
+
         console.table(results);
         const failed = results.filter((r) => r.status === 'FAIL');
         if (failed.length > 0) {

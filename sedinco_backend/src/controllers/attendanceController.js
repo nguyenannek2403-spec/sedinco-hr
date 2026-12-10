@@ -128,10 +128,6 @@ class AttendanceController {
             const {
                 lat,
                 lng,
-                zalo_location_token,
-                location_token,
-                zalo_access_token,
-                access_token,
                 work_location_type,
                 work_mode,
                 field_note,
@@ -142,8 +138,6 @@ class AttendanceController {
             const data = await attendanceService.precheckAttendanceBranch({
                 lat,
                 lng,
-                zalo_location_token: zalo_location_token || location_token,
-                zalo_access_token: zalo_access_token || access_token,
                 work_location_type: work_location_type || work_mode,
                 field_note,
                 device_id: device_id || req.headers['x-device-id'] || null,
@@ -162,11 +156,6 @@ class AttendanceController {
             const {
                 lat,
                 lng,
-                location_proof_token,
-                zalo_location_token,
-                location_token,
-                zalo_access_token,
-                access_token,
                 qr_token,
                 client_nonce,
                 attendance_mode,
@@ -189,9 +178,6 @@ class AttendanceController {
             const result = await attendanceService.checkInMultiFactor({
                 lat,
                 lng,
-                location_proof_token,
-                zalo_location_token: zalo_location_token || location_token,
-                zalo_access_token: zalo_access_token || access_token,
                 qr_token,
                 client_nonce,
                 attendance_mode,
@@ -221,11 +207,6 @@ class AttendanceController {
             const {
                 lat,
                 lng,
-                location_proof_token,
-                zalo_location_token,
-                location_token,
-                zalo_access_token,
-                access_token,
                 qr_token,
                 client_nonce,
                 attendance_mode,
@@ -245,9 +226,6 @@ class AttendanceController {
             const result = await attendanceService.checkInMultiFactor({
                 lat,
                 lng,
-                location_proof_token,
-                zalo_location_token: zalo_location_token || location_token,
-                zalo_access_token: zalo_access_token || access_token,
                 qr_token,
                 client_nonce,
                 attendance_mode,

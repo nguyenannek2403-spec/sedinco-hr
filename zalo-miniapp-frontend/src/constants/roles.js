@@ -171,3 +171,33 @@ export const hasPermission = (role, permissionKey, dynamicPermissions = {}) => {
   const perm = ROLE_PERMISSIONS[normalizedRole] || ROLE_PERMISSIONS[ROLES.WORKER];
   return !!perm[permissionKey];
 };
+
+/**
+ * V76 Single Source of Truth — Kiểm tra tài khoản hiện tại có được bật chức năng tự chấm công không:
+ * - worker: luôn bật (true)
+ * - accountant: CHỈ bật khi Admin bật quyền động `accountant_manual_checkin === true`
+ * - admin: tuyệt đối không tự chấm công (false)
+ */
+export const canRoleSelfCheckIn = (user, dynamicPermissions = null) => {
+  if (!user) return false;
+  const rawRole = String(user.role || "").trim().toLowerCase();
+  const normalizedRole = rawRole === "employee" ? ROLES.WORKER : rawRole;
+  if (normalizedRole === ROLES.ADMIN) return false;
+  if (normalizedRole === ROLES.WORKER) return true;
+  if (normalizedRole === ROLES.ACCOUNTANT) {
+    if (
+      dynamicPermissions &&
+      Object.prototype.hasOwnProperty.call(dynamicPermissions, "accountant_manual_checkin")
+    ) {
+      return Boolean(dynamicPermissions.accountant_manual_checkin);
+    }
+    if (
+      user.dynamic_permissions &&
+      Object.prototype.hasOwnProperty.call(user.dynamic_permissions, "accountant_manual_checkin")
+    ) {
+      return Boolean(user.dynamic_permissions.accountant_manual_checkin);
+    }
+    return Boolean(user.attendance_enabled);
+  }
+  return Boolean(user.attendance_enabled);
+};

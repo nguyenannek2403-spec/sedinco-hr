@@ -705,6 +705,198 @@ async function runCase(id, name, fn) {
     );
   });
 
+  await runCase('FE-V76-SHIFT-MODAL-01', 'V76 ShiftNotificationModal: all 9 edge cases, ZaUI compliance, single-responsibility & dead-code cleanup', () => {
+    const dom = setupMockDom();
+    const globals = { document: dom.doc, window: dom.win, localStorage: dom.localStorageMock };
+    const { ThemeProvider } = loadFrontendModule('src/context/ThemeContext.jsx', globals);
+    const { canRoleSelfCheckIn } = loadFrontendModule('src/constants/roles.js', globals);
+    const engine = loadFrontendModule('src/utils/shiftNotificationEngine.js', globals);
+    const ShiftNotificationModal = loadFrontendModule('src/components/ShiftNotificationModal.jsx', globals).default;
+
+    // Edge Case 1: Strict 3-role permission gating via unified helper
+    assert.strictEqual(canRoleSelfCheckIn({ role: 'worker' }), true);
+    assert.strictEqual(canRoleSelfCheckIn({ role: 'accountant', dynamic_permissions: { accountant_manual_checkin: false } }), false);
+    assert.strictEqual(canRoleSelfCheckIn({ role: 'accountant' }, { accountant_manual_checkin: true }), true);
+    assert.strictEqual(canRoleSelfCheckIn({ role: 'admin', attendance_enabled: true }, { accountant_manual_checkin: true }), false);
+
+    const customShiftData = {
+      date: '2026-12-10',
+      attendance_enabled: true,
+      excluded_admin: false,
+      is_period_locked: false,
+      alert_context: {
+        date: '2026-12-10',
+        attendance_enabled: true,
+        shift_type: 'FULL_DAY',
+        shift_label: 'Ca hành chính',
+        sessions: [
+          { key: 'MORNING', label: 'Ca sáng', start: '08:30', end: '12:00' },
+          { key: 'AFTERNOON', label: 'Ca chiều', start: '13:30', end: '17:00' }
+        ],
+        waiver_windows: [],
+        overnight_open_shift: null,
+        is_sunday: false,
+        is_holiday: false,
+        is_period_locked: false,
+        has_approved_full_leave: false,
+        has_checked_in: false,
+        has_checked_out: false,
+        effective_code: 'NONE'
+      }
+    };
+    const vnMs = (hh, mm, ss = 0) =>
+      Date.parse(`2026-12-10T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}+07:00`);
+    const worker = { role: 'worker', ma_nv: 'NV01' };
+    const accOff = { role: 'accountant', dynamic_permissions: { accountant_manual_checkin: false } };
+    const accOn = { role: 'accountant', dynamic_permissions: { accountant_manual_checkin: true } };
+    const admin = { role: 'admin', username: 'admin' };
+
+    // Edge Case 2: Sunday, Holiday, Approved Full Leave & Approved Waiver Window suppress modal
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: { ...customShiftData, alert_context: { ...customShiftData.alert_context, is_sunday: true } }, user: worker, nowMs: vnMs(8, 40) }).shouldShow, false);
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: { ...customShiftData, alert_context: { ...customShiftData.alert_context, is_holiday: true } }, user: worker, nowMs: vnMs(8, 40) }).shouldShow, false);
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: { ...customShiftData, alert_context: { ...customShiftData.alert_context, has_approved_full_leave: true } }, user: worker, nowMs: vnMs(8, 40) }).shouldShow, false);
+    const waivedData = { ...customShiftData, alert_context: { ...customShiftData.alert_context, waiver_windows: [{ start_mins: 510, end_mins: 570, type: 'DI_MUON' }] } };
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: waivedData, user: worker, nowMs: vnMs(8, 45) }).shouldShow, false, 'Approved late waiver suppresses LATE modal');
+
+    // Edge Case 4: Exact 3 dynamic windows around custom T_vào (08:30) and T_ra (17:00)
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(8, 10) }).shouldShow, false, 'Outside -15m pre-shift window');
+    const up = engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(8, 16) });
+    assert.strictEqual(up.shouldShow, true);
+    assert.strictEqual(up.state, 'UPCOMING');
+    assert(up.formattedDuration === '14 phút 00 giây', `Expected 14m countdown, got ${up.formattedDuration}`);
+
+    const late = engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(8, 40) });
+    assert.strictEqual(late.shouldShow, true);
+    assert.strictEqual(late.state, 'LATE');
+    assert.strictEqual(late.formattedDuration, '10 phút 00 giây');
+
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(10, 5) }).shouldShow, false, 'Past +90m morning late window');
+
+    // Edge Case 3: Check-in / Check-out actual status gating
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(17, 5) }).shouldShow, false, 'Not checked in -> must NOT show checkout modal');
+    const checkedInData = { ...customShiftData, alert_context: { ...customShiftData.alert_context, has_checked_in: true, check_in_time: '08:28:00' } };
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: checkedInData, user: worker, nowMs: vnMs(8, 40) }).shouldShow, false, 'Already checked in -> must NOT show late check-in modal');
+    const coDue = engine.evaluateShiftNotification({ todayData: checkedInData, user: worker, nowMs: vnMs(17, 5) });
+    assert.strictEqual(coDue.shouldShow, true);
+    assert.strictEqual(coDue.state, 'CHECKOUT_DUE');
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: checkedInData, user: worker, nowMs: vnMs(19, 5) }).shouldShow, false, 'Past +120m checkout window');
+    const checkedOutData = { ...checkedInData, alert_context: { ...checkedInData.alert_context, has_checked_out: true, check_out_time: '17:06:00' } };
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: checkedOutData, user: worker, nowMs: vnMs(17, 10) }).shouldShow, false, 'Already checked out -> hidden');
+
+    // Edge Case 5: 2-shift afternoon rollover + overnight NIGHT_SHIFT checkout
+    const pmUp = engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(13, 20) });
+    assert.strictEqual(pmUp.shouldShow, true);
+    assert.strictEqual(pmUp.state, 'UPCOMING');
+    assert.strictEqual(pmUp.shiftKey, 'AFTERNOON');
+
+    const nightOpenData = {
+      ...customShiftData,
+      alert_context: {
+        ...customShiftData.alert_context,
+        shift_type: 'NIGHT_SHIFT',
+        has_checked_in: true,
+        has_checked_out: false,
+        overnight_open_shift: { record_date: '2026-12-09', check_in_time: '22:00:00', shift_end: '06:00' }
+      }
+    };
+    const nightOut = engine.evaluateShiftNotification({ todayData: nightOpenData, user: worker, nowMs: vnMs(6, 10) });
+    assert.strictEqual(nightOut.shouldShow, true);
+    assert.strictEqual(nightOut.state, 'CHECKOUT_DUE');
+    assert.strictEqual(nightOut.ackKey, '2026-12-09_NIGHT_OUT');
+
+    // Edge Case 6: Defer ("Để sau") frequency cap + 1-time escalation UPCOMING -> LATE
+    const memMap = new Map();
+    const mockStorage = {
+      getItem: (k) => (memMap.has(k) ? memMap.get(k) : null),
+      setItem: (k, v) => memMap.set(k, String(v))
+    };
+    engine.acknowledgeShiftNotification('2026-12-10_MORNING_IN', 'UPCOMING', mockStorage);
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(8, 25), storage: mockStorage }).shouldShow, false, 'Deferred UPCOMING stays hidden while still early');
+    const escalated = engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(8, 35), storage: mockStorage });
+    assert.strictEqual(escalated.shouldShow, true, 'Crossing into LATE allows 1-time escalation after early defer');
+    assert.strictEqual(escalated.state, 'LATE');
+    engine.acknowledgeShiftNotification('2026-12-10_MORNING_IN', 'LATE', mockStorage);
+    assert.strictEqual(engine.evaluateShiftNotification({ todayData: customShiftData, user: worker, nowMs: vnMs(8, 45), storage: mockStorage }).shouldShow, false, 'Deferred LATE stays hidden for rest of shift');
+
+    // Edge Cases 7, 8, 9: SSR ZaUI rendering, anti-overlap, single responsibility & dead-code cleanup
+    const modalLateHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(ThemeProvider, null, React.createElement(ShiftNotificationModal, {
+        currentUser: worker,
+        initialTodayData: customShiftData,
+        initialNowMs: vnMs(8, 40),
+        onGoToAttendance: () => {}
+      }))
+    );
+    assert(
+      modalLateHtml.includes('shift-modal-go-checkin-btn') &&
+        modalLateHtml.includes('Đi tới chấm công') &&
+        modalLateHtml.includes('Để sau') &&
+        modalLateHtml.includes('min-h-[48px]') &&
+        modalLateHtml.includes('min-h-[44px]') &&
+        modalLateHtml.includes('whitespace-normal break-words') &&
+        modalLateHtml.includes('Đã trễ 10 phút 00 giây') &&
+        !modalLateHtml.includes('truncate'),
+      'ShiftNotificationModal renders ZaUI senior-friendly dialog with >=48px/44px buttons & zero truncation'
+    );
+
+    const modalBlockedHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(ThemeProvider, null, React.createElement(ShiftNotificationModal, {
+        currentUser: worker,
+        hasBlockingOverlay: true,
+        initialTodayData: customShiftData,
+        initialNowMs: vnMs(8, 40)
+      }))
+    );
+    assert.strictEqual(modalBlockedHtml, '', 'Edge Case 7: Must not overlap when another modal/overlay is open');
+
+    const modalAccOnHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(ThemeProvider, null, React.createElement(ShiftNotificationModal, {
+        currentUser: accOn,
+        dynamicPermissions: { accountant_manual_checkin: true },
+        initialTodayData: customShiftData,
+        initialNowMs: vnMs(8, 16)
+      }))
+    );
+    assert(modalAccOnHtml.includes('Còn 14 phút 00 giây'), 'Enabled Accountant renders ShiftNotificationModal identically to Worker');
+
+    const modalAccOffHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(ThemeProvider, null, React.createElement(ShiftNotificationModal, {
+        currentUser: accOff,
+        dynamicPermissions: { accountant_manual_checkin: false },
+        initialTodayData: customShiftData,
+        initialNowMs: vnMs(8, 40)
+      }))
+    );
+    assert.strictEqual(modalAccOffHtml, '', 'Disabled Accountant must render nothing');
+
+    const modalAdminHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(ThemeProvider, null, React.createElement(ShiftNotificationModal, {
+        currentUser: admin,
+        initialTodayData: customShiftData,
+        initialNowMs: vnMs(8, 40)
+      }))
+    );
+    assert.strictEqual(modalAdminHtml, '', 'Admin must render nothing');
+
+    const modalSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/ShiftNotificationModal.jsx'), 'utf8');
+    const oneTouchSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/OneTouchCheckIn.jsx'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(frontendRoot, 'src/pages/index.jsx'), 'utf8');
+    const useAuthSrc = fs.readFileSync(path.join(frontendRoot, 'src/hooks/useAuth.js'), 'utf8');
+
+    assert(
+      !modalSrc.includes('/attendance/check-in') &&
+        !modalSrc.includes('/attendance/check-out') &&
+        !modalSrc.includes('executeSmartAttendanceFlow') &&
+        !modalSrc.includes('chooseImage') &&
+        modalSrc.includes('getActiveModalCount()') &&
+        modalSrc.includes('clearInterval(timerId)'),
+      'ShiftNotificationModal strictly follows Single Responsibility UI, anti-overlap & clean timer cleanup'
+    );
+    assert(!oneTouchSrc.includes('"/attendance/me"'), 'OneTouchCheckIn removes redundant /attendance/me fetch');
+    assert(!indexSrc.includes('skippedPasswordChange') && !indexSrc.includes('skipPasswordChange'), 'HomePage removes unused skip-password destructures');
+    assert(useAuthSrc.includes('attendance_enabled:') && !useAuthSrc.includes('u === "NV002"'), 'useAuth preserves attendance_enabled and removes legacy NV002 fallback');
+  });
+
   console.table(results);
   const failed = results.filter((r) => r.status === 'FAIL');
   if (failed.length > 0) {

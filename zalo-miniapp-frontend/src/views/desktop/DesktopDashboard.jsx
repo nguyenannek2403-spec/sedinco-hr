@@ -12,7 +12,8 @@ import WorkerHistoryTab from "../worker/WorkerHistoryTab";
 import WorkerRequestsTab from "../worker/WorkerRequestsTab";
 import OneTouchCheckIn from "../../components/OneTouchCheckIn";
 import SalarySlipModal from "../../components/SalarySlipModal";
-import { getDefaultTabForRole, isTabAllowedForRole, ROLES, ROLE_LABELS } from "../../constants/roles";
+import ShiftNotificationModal from "../../components/ShiftNotificationModal";
+import { canRoleSelfCheckIn, getDefaultTabForRole, isTabAllowedForRole, ROLES, ROLE_LABELS } from "../../constants/roles";
 import { safeGet, safePut } from "../../utils/api";
 import { useLocalMediaPicker } from "../../hooks/useLocalMediaPicker";
 import { AppButton, UserAvatar, BottomSheet } from "../../components/ui";
@@ -989,6 +990,21 @@ export default function DesktopDashboard({
             setRefreshTick((t) => t + 1);
           }}
           onClose={() => setPersonalPayslipModal((p) => ({ ...p, open: false }))}
+        />
+      )}
+
+      {/* V76 Dynamic Per-User Shift Notification Modal — CHỈ bật cho Kế toán khi Admin bật quyền chấm công */}
+      {resolvedRole === ROLES.ACCOUNTANT && canRoleSelfCheckIn(currentUser, effectiveDynamicPerms) && (
+        <ShiftNotificationModal
+          currentUser={currentUser}
+          dynamicPermissions={effectiveDynamicPerms}
+          isOnAttendanceTab={effectiveTab === "my_attendance" && myAttendanceSubTab === "attendance"}
+          hasBlockingOverlay={Boolean(isMobileMenuOpen || personalPayslipModal.open)}
+          refreshSignal={refreshTick}
+          onGoToAttendance={() => {
+            setCurrentTab("my_attendance");
+            setMyAttendanceSubTab("attendance");
+          }}
         />
       )}
     </>
