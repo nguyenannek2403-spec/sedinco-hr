@@ -66,9 +66,6 @@ function buildRequestTimeRangeText(req) {
 export default function WorkerRequestsTab({
   currentUser,
   showToast,
-  prefillFixDate = "",
-  prefillCheckInTime = "",
-  onClearPrefill = null,
   onRequestsChanged = null
 }) {
   const [requests, setRequests] = useState([]);
@@ -77,7 +74,6 @@ export default function WorkerRequestsTab({
   const [error, setError] = useState(null);
   const [filterStatus, setFilterStatus] = useState("all");
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalInitialType, setModalInitialType] = useState("P");
   const [confirmCancel, setConfirmCancel] = useState({ open: false, id: null });
   const [cancelling, setCancelling] = useState(false);
   const cancelInFlightRef = useRef(false);
@@ -132,13 +128,6 @@ export default function WorkerRequestsTab({
     };
   }, [fetchMyRequests]);
 
-  useEffect(() => {
-    if (prefillFixDate) {
-      setModalInitialType("ATTENDANCE_COMPENSATION");
-      setIsModalOpen(true);
-    }
-  }, [prefillFixDate]);
-
   const handleCancelRequest = (id) => {
     setConfirmCancel({ open: true, id });
   };
@@ -190,24 +179,17 @@ export default function WorkerRequestsTab({
 
   return (
     <div className="space-y-3.5 pb-8">
-      {/* Header + 1 nút Tạo đơn duy nhất */}
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-lg font-extrabold text-[#111C2D] dark:text-white tracking-tight">
-          Đơn từ
-        </h2>
-        <AppButton
-          data-testid="create-request-btn"
-          variant="primary"
-          icon={Plus}
-          onClick={() => {
-            setModalInitialType("P");
-            setIsModalOpen(true);
-          }}
-          className="shrink-0 whitespace-nowrap rounded-xl"
-        >
-          Tạo đơn
-        </AppButton>
-      </div>
+      {/* 1 nút Tạo đơn duy nhất (tiêu đề "Đơn Từ" đã nằm trên Header) */}
+      <AppButton
+        data-testid="create-request-btn"
+        variant="primary"
+        fullWidth
+        icon={Plus}
+        onClick={() => setIsModalOpen(true)}
+        className="min-h-[46px] rounded-xl font-extrabold"
+      >
+        Tạo đơn mới
+      </AppButton>
 
       {/* Thẻ ngang siêu gọn: Quỹ phép Tháng M/YYYY */}
       {leaveBalance && (
@@ -272,7 +254,7 @@ export default function WorkerRequestsTab({
           <EmptyState
             icon={FileText}
             title="Chưa có đơn từ nào trong danh mục này."
-            description="Bấm nút + Tạo đơn ở góc trên để gửi đơn mới."
+            description="Bấm nút + Tạo đơn mới ở phía trên để gửi đơn."
           />
         ) : (
           filtered.map((req) => {
@@ -425,18 +407,11 @@ export default function WorkerRequestsTab({
           currentUser={currentUser}
           existingRequests={requests}
           leaveBalance={leaveBalance}
-          initialMode={modalInitialType}
-          initialDate={prefillFixDate || undefined}
-          initialCorrectionMode={prefillCheckInTime ? "CHECK_OUT" : "CHECK_OUT"}
-          initialCheckInTime={prefillCheckInTime || undefined}
+          initialMode="P"
           showToast={showToast}
-          onClose={() => {
-            setIsModalOpen(false);
-            if (typeof onClearPrefill === "function") onClearPrefill();
-          }}
+          onClose={() => setIsModalOpen(false)}
           onRequestSubmitted={() => {
             setIsModalOpen(false);
-            if (typeof onClearPrefill === "function") onClearPrefill();
             fetchMyRequests();
             if (typeof onRequestsChanged === "function") {
               onRequestsChanged({ action: "created" });

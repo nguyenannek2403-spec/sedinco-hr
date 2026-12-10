@@ -897,6 +897,127 @@ async function runCase(id, name, fn) {
     assert(useAuthSrc.includes('attendance_enabled:') && !useAuthSrc.includes('u === "NV002"'), 'useAuth preserves attendance_enabled and removes legacy NV002 fallback');
   });
 
+  await runCase('FE-REG-12', 'V77 Cross-Role Redundancy, FontScale & Dead Code Cleanup', async () => {
+    // 1. FontScale system removed cleanly across app + index.html resets legacy scale
+    assert(
+      !fs.existsSync(path.join(frontendRoot, 'src/context/FontScaleContext.jsx')),
+      'FontScaleContext.jsx must be deleted'
+    );
+    const indexHtml = fs.readFileSync(path.join(frontendRoot, 'index.html'), 'utf8');
+    const appScss = fs.readFileSync(path.join(frontendRoot, 'src/css/app.scss'), 'utf8');
+    const layoutSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/layout.jsx'), 'utf8');
+    const desktopDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/desktop/DesktopDashboard.jsx'), 'utf8');
+    const indexPageSrc = fs.readFileSync(path.join(frontendRoot, 'src/pages/index.jsx'), 'utf8');
+    assert(
+      indexHtml.includes("localStorage.removeItem('sedinco_font_scale')") &&
+        indexHtml.includes("root.removeAttribute('data-font-scale')") &&
+        indexHtml.includes("root.style.fontSize = ''"),
+      'index.html must clean up legacy sedinco_font_scale and restore default 16px root'
+    );
+    assert(!appScss.includes('data-font-scale='), 'app.scss must remove data-font-scale CSS overrides');
+    assert(!layoutSrc.includes('FontScaleProvider'), 'layout.jsx must not wrap FontScaleProvider');
+    assert(!desktopDashSrc.includes('FontScaleSelector') && !desktopDashSrc.includes('onClearCache') && !desktopDashSrc.includes('showMobileBottomNav'), 'DesktopDashboard removes FontScaleSelector and dead props');
+    assert(!indexPageSrc.includes('useFontScale') && !indexPageSrc.includes('onClearCache'), 'pages/index.jsx removes useFontScale and onClearCache');
+
+    // 2. WorkerProfileTab SSR + single-API verification
+    const WorkerProfileTab = loadFrontendModule('src/views/worker/WorkerProfileTab.jsx').default;
+    const profileHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(WorkerProfileTab, {
+        currentUser: {
+          ma_nv: 'NV007',
+          ho_ten: 'Trần Văn Bảy',
+          chuc_danh: 'Kỹ thuật viên',
+          department: 'Khối Công trình',
+          phone: '0912345678',
+          role: 'worker',
+          shift_type: 'MORNING_SHIFT'
+        },
+        onLogout: () => {},
+        onChangePasswordRequest: () => {}
+      })
+    );
+    assert(
+      profileHtml.includes('Trần Văn Bảy') &&
+        profileHtml.includes('Đang hoạt động') &&
+        profileHtml.includes('07:30') &&
+        profileHtml.includes('12:00') &&
+        profileHtml.includes('Thẻ ngân hàng nhận lương') &&
+        profileHtml.includes('Tài khoản &amp; Mật khẩu') &&
+        profileHtml.includes('Đăng xuất'),
+      'WorkerProfileTab keeps core personal info, shift hours, bank card, password and logout'
+    );
+    assert(
+      !profileHtml.includes('NV007') &&
+        !profileHtml.includes('Thống kê Công tháng') &&
+        !profileHtml.includes('Phiếu lương Tháng') &&
+        !profileHtml.includes('Cỡ chữ') &&
+        !profileHtml.includes('<h2'),
+      'WorkerProfileTab omits ma_nv badge, duplicate attendance stats, duplicate payslip, font scale and duplicate h2'
+    );
+    const profileSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerProfileTab.jsx'), 'utf8');
+    assert(
+      profileSrc.includes('"/auth/me"') &&
+        !profileSrc.includes('"/attendance/me"') &&
+        !profileSrc.includes('"/payroll/me"') &&
+        !profileSrc.includes('"/notifications/my"'),
+      'WorkerProfileTab calls only /auth/me (eliminating 3 redundant API calls)'
+    );
+
+    // 3. WorkerHistoryTab hosts the moved salary status banner cleanly
+    const historySrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerHistoryTab.jsx'), 'utf8');
+    assert(
+      historySrc.includes('"/payroll/me"') &&
+        historySrc.includes('pending-salary-report-banner') &&
+        historySrc.includes('REPORT_SENT') &&
+        historySrc.includes('CONFIRMED') &&
+        historySrc.includes('PAID'),
+      'WorkerHistoryTab displays salary payout status banner above payslip CTA'
+    );
+
+    // 4. WorkerRequestsTab removes duplicate h2 and dead prefill props
+    const requestsSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerRequestsTab.jsx'), 'utf8');
+    assert(
+      !requestsSrc.includes('prefillFixDate') &&
+        !requestsSrc.includes('prefillCheckInTime') &&
+        !requestsSrc.includes('onClearPrefill') &&
+        !requestsSrc.includes('<h2'),
+      'WorkerRequestsTab removes dead prefill props and duplicate h2 heading'
+    );
+
+    // 5. DesktopHeader & DesktopSidebar deduplication
+    const headerSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/DesktopHeader.jsx'), 'utf8');
+    const sidebarSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/DesktopSidebar.jsx'), 'utf8');
+    assert(
+      !headerSrc.includes('Tài Khoản & Cỡ Chữ') &&
+        !headerSrc.includes('KeyRound') &&
+        !headerSrc.includes('LogOut') &&
+        headerSrc.includes('onChangePasswordRequest'),
+      'DesktopHeader removes duplicate password/logout buttons & old title while preserving Bell password navigation'
+    );
+    assert(
+      !sidebarSrc.includes('currentUser?.ma_nv || "ADMIN"') &&
+        sidebarSrc.includes('ROLE_LABELS[effectiveRole]'),
+      'DesktopSidebar displays clean role label instead of login ID/ma_nv'
+    );
+
+    // 6. Dead exports cleaned in authService & attendance.service while keeping fetchDynamicBranchQr
+    const authSvcSrc = fs.readFileSync(path.join(frontendRoot, 'src/services/authService.js'), 'utf8');
+    const attSvcSrc = fs.readFileSync(path.join(frontendRoot, 'src/services/attendance.service.js'), 'utf8');
+    assert(
+      !authSvcSrc.includes('loadSkipPasswordChange') &&
+        !authSvcSrc.includes('saveSkipPasswordChange') &&
+        !authSvcSrc.includes('resolveSession') &&
+        !authSvcSrc.includes('loginWithCredentials') &&
+        !authSvcSrc.includes('logoutSession'),
+      'authService.js removes 5 unused exports'
+    );
+    assert(
+      !attSvcSrc.includes('fetchTodayAndMonthlyStatus') &&
+        attSvcSrc.includes('fetchDynamicBranchQr'),
+      'attendance.service.js removes unused fetchTodayAndMonthlyStatus while keeping fetchDynamicBranchQr'
+    );
+  });
+
   console.table(results);
   const failed = results.filter((r) => r.status === 'FAIL');
   if (failed.length > 0) {

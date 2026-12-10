@@ -11,7 +11,6 @@ import { BrowserRouter, Routes } from "react-router-dom";
 
 import HomePage from "../pages/index";
 import { ThemeProvider, useTheme } from "../context/ThemeContext";
-import { FontScaleProvider } from "../context/FontScaleContext";
 import { useAdaptiveViewport } from "../hooks/useAdaptiveViewport";
 
 // Error Boundary to prevent blank screens on uncaught render errors
@@ -195,9 +194,7 @@ const Layout = () => {
   return (
     <ErrorBoundary>
       <ThemeProvider>
-        <FontScaleProvider>
-          <ThemedApp />
-        </FontScaleProvider>
+        <ThemedApp />
       </ThemeProvider>
     </ErrorBoundary>
   );

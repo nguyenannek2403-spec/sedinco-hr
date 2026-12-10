@@ -21,13 +21,9 @@
           root.style.colorScheme = mode;
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute('content', mode === 'dark' ? '#090d16' : '#f9f9ff');
-          var rawScale = Number(localStorage.getItem('sedinco_font_scale') || 100);
-          var rootPxMap = { 100: 16, 110: 17, 125: 18, 150: 19.5, 175: 21, 200: 22 };
-          var scale = rootPxMap[rawScale] ? rawScale : 100;
-          root.setAttribute('data-font-scale', String(scale));
-          if (scale !== 100) {
-            root.style.fontSize = rootPxMap[scale] + 'px';
-          }
+          localStorage.removeItem('sedinco_font_scale');
+          root.removeAttribute('data-font-scale');
+          root.style.fontSize = '';
         } catch (e) {}
       })();
     </script>

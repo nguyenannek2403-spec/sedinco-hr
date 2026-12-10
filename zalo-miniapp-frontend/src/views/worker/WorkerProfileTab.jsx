@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
 import {
-  DollarSign,
   Smartphone,
   Lock,
   LogOut,
@@ -11,7 +10,6 @@ import {
   Mail,
   Clock,
   Building2,
-  Calendar,
   AlertTriangle,
   CreditCard,
   Edit3,
@@ -23,23 +21,22 @@ import {
 } from "lucide-react";
 import { safeGet, safePut } from "../../utils/api";
 import { useLocalMediaPicker } from "../../hooks/useLocalMediaPicker";
-import SalarySlipModal from "../../components/SalarySlipModal";
 import BankCardModal from "../../components/BankCardModal";
 import { BankBrandLogo } from "../../components/BankPickerDropdown";
 import { findBankByCodeOrBin } from "../../utils/vietnamBanks";
 import { getShiftLabel } from "../../utils/viLabels";
-import { formatViWorkday, formatViNumber } from "../../utils/viNumberFormat";
-import {
-  getVietnamTodayIso,
-  normalizePureIsoDate,
-  resolveHeatmapCellMeta
-} from "../../utils/workdayUtils";
 import {
   parseKnownDevices,
   sanitizeSingleDeviceModelName
 } from "../../utils/deviceIdentity";
 import { AppButton, UserAvatar } from "../../components/ui";
-import { FontScaleSelector } from "../../context/FontScaleContext";
+
+const SHIFT_DEFAULT_HOURS = {
+  FULL_DAY: { start: "08:00", end: "17:30" },
+  MORNING_SHIFT: { start: "07:30", end: "12:00" },
+  AFTERNOON_SHIFT: { start: "13:30", end: "17:30" },
+  NIGHT_SHIFT: { start: "18:00", end: "22:00" }
+};
 
 function formatDeviceSeenShort(isoStr) {
   if (!isoStr) return "";
@@ -57,11 +54,8 @@ export default function WorkerProfileTab({
   onLogout,
   onUserUpdated,
   showToast,
-  onChangePasswordRequest,
-  onOpenPayslip = null,
-  onOpenPeriodPayslip = null
+  onChangePasswordRequest
 }) {
-  const handleOpenPayslipProp = onOpenPayslip || onOpenPeriodPayslip;
   const avatarPicker = useLocalMediaPicker({
     allowPdf: false,
     squareCrop: true,
@@ -72,110 +66,22 @@ export default function WorkerProfileTab({
       if (typeof showToast === "function") showToast(msg, "error");
     }
   });
-  const [fallbackSlipOpen, setFallbackSlipOpen] = useState(false);
-  const [fallbackSlipPeriod, setFallbackSlipPeriod] = useState(() => ({
-    month: new Date().getMonth() + 1,
-    year: new Date().getFullYear()
-  }));
   const [bankModalOpen, setBankModalOpen] = useState(false);
   const [avatarSaving, setAvatarSaving] = useState(false);
   const [showDeviceHistory, setShowDeviceHistory] = useState(false);
   const [syncedUser, setSyncedUser] = useState(null);
-  const [salaryStatusMeta, setSalaryStatusMeta] = useState(null);
-  const [attendanceSummary, setAttendanceSummary] = useState({
-    total_work_days: 0,
-    on_time_count: 0,
-    late_count: 0,
-    total_late_minutes: 0,
-    total_ot_hours: 0,
-    effective_shift_start: "",
-    effective_shift_end: ""
-  });
 
   useEffect(() => {
     if (currentUser?.role === "admin") return undefined;
     let active = true;
-    const now = new Date();
-    const curM = now.getMonth() + 1;
-    const curY = now.getFullYear();
-    Promise.all([
-      safeGet("/attendance/me", {
-        month: curM,
-        year: curY
-      }).catch(() => null),
-      safeGet("/auth/me", {}, { cancelPrevious: false }).catch(() => null),
-      safeGet("/payroll/me", {
-        month: curM,
-        year: curY
-      }, { cancelPrevious: false }).catch(() => null),
-      safeGet("/notifications/my", {
-        filter: "unread",
-        limit: 10
-      }, { cancelPrevious: false }).catch(() => null)
-    ]).then(([attRes, meRes, payRes, notifRes]) => {
-      if (!active) return;
-      const rawAtt = attRes?.data;
-      const attList = Array.isArray(rawAtt)
-        ? rawAtt
-        : Array.isArray(rawAtt?.logs)
-        ? rawAtt.logs
-        : Array.isArray(rawAtt?.days)
-        ? rawAtt.days
-        : [];
-      const todayIso = getVietnamTodayIso();
-      const computedWorkDays = attList.reduce((sum, r) => {
-        const iso = normalizePureIsoDate(r?.record_date_iso || r?.record_date || r?.date);
-        const isSun = iso ? new Date(`${iso}T00:00:00Z`).getUTCDay() === 0 : false;
-        const meta = resolveHeatmapCellMeta({ log: r, isoDate: iso, todayIso, isSunday: isSun });
-        return sum + (Number(meta.credit) || 0);
-      }, 0);
-      if (rawAtt && !Array.isArray(rawAtt) && rawAtt.summary) {
-        setAttendanceSummary((prev) => ({
-          ...prev,
-          ...rawAtt.summary,
-          total_work_days:
-            rawAtt.summary.total_work_days !== undefined && rawAtt.summary.total_work_days !== null
-              ? Number(rawAtt.summary.total_work_days) || 0
-              : computedWorkDays
-        }));
-      } else if (attList.length > 0) {
-        setAttendanceSummary((prev) => ({ ...prev, total_work_days: computedWorkDays }));
-      }
-      if (meRes?.success && meRes?.data) {
-        setSyncedUser(meRes.data);
-      }
-
-      const unreadList = notifRes?.data?.notifications || notifRes?.notifications || [];
-      const reportNotif = Array.isArray(unreadList)
-        ? unreadList.find((n) => n?.type === "SALARY_REPORT_SENT" || n?.category === "salary_report")
-        : null;
-      const mySlip = payRes?.success && payRes?.data ? payRes.data : null;
-
-      if (mySlip && mySlip.payout_status === "REPORT_SENT") {
-        setSalaryStatusMeta({
-          payout_status: "REPORT_SENT",
-          month: Number(mySlip.thang || curM),
-          year: Number(mySlip.nam || curY),
-          netSalary: mySlip.netSalary
-        });
-      } else if (reportNotif && reportNotif.ref_month && reportNotif.ref_year) {
-        setSalaryStatusMeta({
-          payout_status: "REPORT_SENT",
-          month: Number(reportNotif.ref_month),
-          year: Number(reportNotif.ref_year),
-          netSalary: null
-        });
-      } else if (mySlip && mySlip.payout_status) {
-        setSalaryStatusMeta({
-          payout_status: mySlip.payout_status,
-          month: Number(mySlip.thang || curM),
-          year: Number(mySlip.nam || curY),
-          netSalary: mySlip.netSalary
-        });
-      } else {
-        setSalaryStatusMeta(null);
-      }
-    });
+    safeGet("/auth/me", {}, { cancelPrevious: false })
+      .then((meRes) => {
+        if (!active) return;
+        if (meRes?.success && meRes?.data) {
+          setSyncedUser(meRes.data);
+        }
+      })
+      .catch(() => null);
     return () => {
       active = false;
     };
@@ -226,23 +132,12 @@ export default function WorkerProfileTab({
     }
   };
 
-  const handleOpenSalarySlip = (overrideM = null, overrideY = null) => {
-    const now = new Date();
-    const targetM = Number(overrideM || now.getMonth() + 1);
-    const targetY = Number(overrideY || now.getFullYear());
-    if (typeof handleOpenPayslipProp === "function") {
-      handleOpenPayslipProp(targetM, targetY);
-    } else {
-      setFallbackSlipPeriod({ month: targetM, year: targetY });
-      setFallbackSlipOpen(true);
-    }
-  };
-
-  const activeShiftLabel = getShiftLabel(profileUser?.shift_type);
-  const effStart = attendanceSummary?.effective_shift_start || profileUser?.custom_start_time || "08:00";
-  const effEnd = attendanceSummary?.effective_shift_end || profileUser?.custom_end_time || "17:30";
-  const currentMonthNum = new Date().getMonth() + 1;
-  const currentYearNum = new Date().getFullYear();
+  const activeShiftCode = String(profileUser?.shift_type || "FULL_DAY").trim().toUpperCase();
+  const activeShiftLabel = getShiftLabel(activeShiftCode);
+  const shiftDefault = SHIFT_DEFAULT_HOURS[activeShiftCode] || SHIFT_DEFAULT_HOURS.FULL_DAY;
+  const effStart = String(profileUser?.custom_start_time || shiftDefault.start).slice(0, 5);
+  const effEnd = String(profileUser?.custom_end_time || shiftDefault.end).slice(0, 5);
+  const displayPhone = profileUser?.phone || profileUser?.dien_thoai || currentUser?.phone || currentUser?.dien_thoai || "";
 
   const knownDevicesRaw = Array.isArray(profileUser?.device_history)
     ? profileUser.device_history
@@ -276,17 +171,6 @@ export default function WorkerProfileTab({
 
   return (
     <div className="space-y-3.5 pb-8">
-      {/* Header gọn */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-extrabold text-[#111C2D] dark:text-white tracking-tight">
-          Tài khoản
-        </h2>
-        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700 text-xs font-extrabold text-[#16A34A] dark:text-emerald-300 shrink-0 whitespace-nowrap">
-          <span className="w-2 h-2 rounded-full bg-[#16A34A] shrink-0" />
-          <span className="whitespace-nowrap">Đang hoạt động</span>
-        </span>
-      </div>
-
       {/* Thông tin nhân sự */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex items-start gap-3.5">
@@ -363,8 +247,9 @@ export default function WorkerProfileTab({
               <h3 className="text-base sm:text-lg font-extrabold text-[#111C2D] dark:text-white leading-snug break-words">
                 {profileUser?.ho_ten || currentUser?.ho_ten || "Cán bộ công nhân viên"}
               </h3>
-              <span className="px-2 py-0.5 rounded-full bg-[#FFE4E6] dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-xs font-mono font-extrabold text-[#B80035] dark:text-rose-300">
-                {profileUser?.ma_nv || currentUser?.ma_nv}
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700 text-xs font-extrabold text-[#16A34A] dark:text-emerald-300 shrink-0 whitespace-nowrap">
+                <span className="w-2 h-2 rounded-full bg-[#16A34A] shrink-0" />
+                <span className="whitespace-nowrap">Đang hoạt động</span>
               </span>
             </div>
             <p className="text-xs sm:text-sm font-bold text-[#E11D48] dark:text-rose-400">
@@ -375,10 +260,12 @@ export default function WorkerProfileTab({
                 <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <span>{profileUser?.department || currentUser?.department || "Khối Công trình"}</span>
               </span>
-              <span className="inline-flex items-center gap-1 font-mono">
-                <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>{profileUser?.phone || profileUser?.dien_thoai || profileUser?.login_username || currentUser?.phone || currentUser?.dien_thoai || currentUser?.login_username || currentUser?.ma_nv}</span>
-              </span>
+              {displayPhone && (
+                <span className="inline-flex items-center gap-1 font-mono">
+                  <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>{displayPhone}</span>
+                </span>
+              )}
             </div>
             {(profileUser?.email || currentUser?.email) && (
               <div className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
@@ -475,59 +362,6 @@ export default function WorkerProfileTab({
         </div>
       </div>
 
-      {/* Phiếu lương tháng */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-        {salaryStatusMeta?.payout_status === "REPORT_SENT" && (
-          <button
-            type="button"
-            data-testid="pending-salary-report-banner"
-            onClick={() => handleOpenSalarySlip(salaryStatusMeta.month, salaryStatusMeta.year)}
-            className="w-full text-left p-3 rounded-xl bg-gradient-to-r from-rose-50 via-amber-50 to-rose-50 dark:from-rose-950/70 dark:via-amber-950/40 dark:to-rose-950/60 border border-rose-300 dark:border-rose-700/80 flex items-center justify-between gap-2.5 hover:shadow-sm transition cursor-pointer"
-          >
-            <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-extrabold text-[#B80035] dark:text-rose-200">
-                📩 Báo cáo lương Tháng {salaryStatusMeta.month}/{salaryStatusMeta.year} đang chờ xác nhận
-              </div>
-              <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                Bấm để kiểm tra chi tiết &amp; bấm Xác nhận lương ngay
-              </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-[#E11D48] dark:text-rose-300 shrink-0" />
-          </button>
-        )}
-
-        {salaryStatusMeta?.payout_status === "CONFIRMED" && (
-          <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-xs font-bold text-emerald-800 dark:text-emerald-200">
-            ✓ Bạn đã xác nhận báo cáo lương Tháng {salaryStatusMeta.month}/{salaryStatusMeta.year}
-          </div>
-        )}
-
-        {salaryStatusMeta?.payout_status === "PAID" && (
-          <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-xs font-bold text-emerald-800 dark:text-emerald-200">
-            💸 Công ty SEDINCO đã chuyển khoản lương Tháng {salaryStatusMeta.month}/{salaryStatusMeta.year}
-          </div>
-        )}
-
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-[#E11D48] dark:text-rose-400 flex items-center justify-center shrink-0">
-            <DollarSign className="w-4 h-4" />
-          </div>
-          <h3 className="text-sm font-extrabold text-[#111C2D] dark:text-white">
-            Phiếu lương Tháng {currentMonthNum}/{currentYearNum}
-          </h3>
-        </div>
-
-        <AppButton
-          variant="primary"
-          fullWidth
-          icon={DollarSign}
-          onClick={() => handleOpenSalarySlip(currentMonthNum, currentYearNum)}
-          className="min-h-[46px] rounded-xl font-extrabold"
-        >
-          Xem phiếu lương tháng {currentMonthNum}/{currentYearNum}
-        </AppButton>
-      </div>
-
       {/* Thẻ ngân hàng nhận lương (Hạng mục 3 - V40) */}
       {profileUser?.role !== "admin" && (
         <div
@@ -605,40 +439,6 @@ export default function WorkerProfileTab({
         </div>
       )}
 
-      {/* Thống kê công tháng */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <Calendar className="w-4 h-4 text-[#E11D48] dark:text-rose-400 shrink-0" />
-          <h3 className="text-sm font-extrabold text-[#111C2D] dark:text-white">
-            Thống kê Công tháng {currentMonthNum}
-          </h3>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="bg-[#F0F3FF] dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 rounded-xl px-2 py-2.5">
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">Tổng công</div>
-            <div className="text-sm font-extrabold text-[#E11D48] dark:text-rose-300 mt-0.5 font-mono">
-              {formatViWorkday(attendanceSummary?.total_work_days || 0)} công
-            </div>
-          </div>
-          <div className="bg-[#F0F3FF] dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 rounded-xl px-2 py-2.5">
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">Đúng giờ</div>
-            <div className="text-sm font-extrabold text-[#16A34A] dark:text-emerald-300 mt-0.5 font-mono">
-              {formatViNumber(attendanceSummary?.on_time_count || 0, 0)} ngày
-            </div>
-          </div>
-          <div className="bg-[#F0F3FF] dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 rounded-xl px-2 py-2.5">
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">Đi muộn</div>
-            <div className="text-sm font-extrabold text-amber-700 dark:text-amber-300 mt-0.5 font-mono">
-              {formatViNumber(attendanceSummary?.late_count || 0, 0)} lần
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Cỡ chữ (Option dropdown gọn) */}
-      <FontScaleSelector />
-
       {/* Tài khoản & Mật khẩu */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-1.5">
         <button
@@ -692,22 +492,6 @@ export default function WorkerProfileTab({
           }
         }}
       />
-
-      {/* Fallback SalarySlipModal nếu component được dùng độc lập */}
-      {fallbackSlipOpen && (
-        <SalarySlipModal
-          month={fallbackSlipPeriod.month}
-          year={fallbackSlipPeriod.year}
-          targetMaNv={currentUser?.ma_nv}
-          showToast={showToast}
-          onStatusUpdated={(nextSt) => {
-            setSalaryStatusMeta((prev) =>
-              prev ? { ...prev, payout_status: nextSt } : prev
-            );
-          }}
-          onClose={() => setFallbackSlipOpen(false)}
-        />
-      )}
     </div>
   );
 }

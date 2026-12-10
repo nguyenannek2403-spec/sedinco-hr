@@ -9,9 +9,6 @@ import {
   setOnUnauthorizedCallback
 } from "../utils/api";
 import {
-  AUTH_TOKEN_KEY,
-  AUTH_USER_KEY,
-  RECENT_USERNAMES_KEY,
   loadStoredSession,
   saveStoredSession,
   clearStoredSession,
@@ -77,7 +74,6 @@ function mapRawUserToSession(rawUser, validToken) {
       dien_thoai: rawUser?.phone || rawUser?.dien_thoai || "",
       login_username: rawUser?.login_username || rawUser?.phone || rawUser?.ma_nv || rawUser?.username || u,
       theme_preference: rawUser?.theme_preference === "dark" ? "dark" : "light",
-      font_scale: Number(rawUser?.font_scale) || 100,
       bank_code: isPureAdmin ? null : (rawUser?.bank_code || null),
       bank_name: isPureAdmin ? null : (rawUser?.bank_name || null),
       bank_account_number: isPureAdmin ? null : (rawUser?.bank_account_number || null),
@@ -92,11 +88,9 @@ function mapRawUserToSession(rawUser, validToken) {
   };
 }
 
-export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {}) {
+export function useAuth({ onThemeSync, onSessionRevoked } = {}) {
   const onThemeSyncRef = useRef(onThemeSync);
   onThemeSyncRef.current = onThemeSync;
-  const onFontScaleSyncRef = useRef(onFontScaleSync);
-  onFontScaleSyncRef.current = onFontScaleSync;
   const onSessionRevokedRef = useRef(onSessionRevoked);
   onSessionRevokedRef.current = onSessionRevoked;
 
@@ -201,9 +195,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
           if (safeUser.theme_preference) {
             onThemeSyncRef.current?.(safeUser);
           }
-          if (safeUser.font_scale !== undefined) {
-            onFontScaleSyncRef.current?.(safeUser);
-          }
 
           setCurrentUser(safeUser);
           setActiveRole(resolvedRole);
@@ -287,32 +278,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     return handleForceLogout("Bạn đã đăng xuất an toàn.", { showRevokedError: false });
   }, [handleForceLogout, currentUser]);
 
-  const clearCache = useCallback(() => {
-    try {
-      const preservedRecents = loadRecentUsernamesSync();
-      clearStoredSession({ preserveRecentUsernames: true });
-      if (typeof localStorage !== "undefined") {
-        localStorage.removeItem(AUTH_USER_KEY);
-        localStorage.removeItem(AUTH_TOKEN_KEY);
-        if (preservedRecents.length > 0) {
-          localStorage.setItem(RECENT_USERNAMES_KEY, JSON.stringify(preservedRecents));
-        }
-      }
-      if (typeof sessionStorage !== "undefined") {
-        sessionStorage.clear();
-      }
-      lastVerifiedTokenRef.current = "";
-      setCurrentUser(null);
-      setActiveRole(ROLES.WORKER);
-      setMustChangePassword(false);
-      setSkippedPasswordChange(false);
-      setSessionNetworkError("");
-      setLoginError("");
-    } catch (e) {
-      console.warn("Lỗi xóa cache:", e);
-    }
-  }, []);
-
   const handleRemoveRecentUsername = useCallback(async (username) => {
     const next = await removeStoredRecentUsername(username);
     if (isMountedRef.current) {
@@ -375,9 +340,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
 
         if (rawUser.theme_preference) {
           onThemeSyncRef.current?.(safeUser);
-        }
-        if (rawUser.font_scale !== undefined) {
-          onFontScaleSyncRef.current?.(safeUser);
         }
 
         lastVerifiedTokenRef.current = validToken;
@@ -443,7 +405,6 @@ export function useAuth({ onThemeSync, onFontScaleSync, onSessionRevoked } = {})
     loginError,
     setLoginError,
     login,
-    logout,
-    clearCache
+    logout
   };
 }

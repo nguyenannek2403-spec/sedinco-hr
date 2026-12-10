@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { LogOut, Bell, Menu, RefreshCw, KeyRound } from "lucide-react";
+import { Bell, Menu, RefreshCw } from "lucide-react";
 import { ROLE_LABELS, ROLES } from "../constants/roles";
 import { ThemeToggleButton } from "../context/ThemeContext";
 import { useNotifications } from "../hooks/useNotifications";
@@ -9,8 +9,8 @@ import { UserAvatar } from "./ui";
 
 /**
  * DesktopHeader — Google Stitch "Sedinco Pulse" Single-Row Executive TopAppBar (Screens 6–14)
- * - Left: Mobile menu button + Official SEDINCO logo / Crimson "S" badge + Portal title & active tab title
- * - Right (with 96px mobile safe zone for Zalo capsule): Notification Bell + Theme Toggle + Profile Avatar + Logout
+ * - Left: Mobile menu button + Profile Avatar + Active tab title
+ * - Right (with 96px mobile safe zone for Zalo capsule): Notification Bell + Theme Toggle + Refresh
  */
 export default function DesktopHeader({
   currentUser,
@@ -21,7 +21,6 @@ export default function DesktopHeader({
   onNavigateAlert,
   settingsSubTab = "company",
   activeRole,
-  onLogout,
   onChangePasswordRequest,
   onRefresh,
   refreshSignal = 0,
@@ -137,7 +136,7 @@ export default function DesktopHeader({
         if (settingsSubTab === "media_storage") return "Cài Đặt • Quản Lý Media";
         return "Cài Đặt • Công Ty & GPS";
       case "profile":
-        return effectiveRole === ROLES.ADMIN ? "Tài Khoản Quản Trị" : "Tài Khoản & Cỡ Chữ";
+        return effectiveRole === ROLES.ADMIN ? "Tài Khoản Quản Trị" : "Tài Khoản";
       default:
         return "Sedinco HR";
     }
@@ -232,31 +231,6 @@ export default function DesktopHeader({
                 className="hidden sm:inline-flex min-w-[44px] min-h-[44px] p-2 rounded-xl bg-[#F0F3FF] hover:bg-slate-200/70 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-[#111C2D] dark:text-slate-200 items-center justify-center cursor-pointer transition-colors"
               >
                 <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin text-[#E11D48] dark:text-rose-400" : ""}`} />
-              </button>
-            )}
-
-            {typeof onChangePasswordRequest === "function" && (
-              <button
-                type="button"
-                onClick={onChangePasswordRequest}
-                title="Đổi tài khoản đăng nhập (SĐT) & Mật khẩu"
-                className="hidden md:inline-flex min-w-[44px] min-h-[44px] px-3 py-1.5 rounded-xl bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-[#111C2D] dark:text-slate-200 items-center justify-center gap-1.5 text-xs sm:text-sm font-bold cursor-pointer transition-colors whitespace-nowrap"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#E11D48] dark:text-rose-400 shrink-0" />
-                <span className="hidden xl:inline">Mật khẩu</span>
-              </button>
-            )}
-
-            {typeof onLogout === "function" && (
-              <button
-                type="button"
-                onClick={onLogout}
-                title="Đăng xuất khỏi hệ thống"
-                aria-label="Đăng xuất"
-                className="hidden sm:inline-flex min-w-[44px] min-h-[44px] px-2.5 py-1.5 rounded-xl bg-[#F0F3FF] hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-700 hover:text-[#E11D48] dark:text-slate-200 dark:hover:text-rose-300 text-xs sm:text-sm font-bold items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <LogOut className="w-4 h-4 shrink-0" />
-                <span className="hidden md:inline">Đăng xuất</span>
               </button>
             )}
           </>

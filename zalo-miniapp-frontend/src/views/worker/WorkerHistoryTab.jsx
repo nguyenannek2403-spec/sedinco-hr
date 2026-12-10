@@ -93,13 +93,19 @@ export default function WorkerHistoryTab({
 
   const [selectedDayDetail, setSelectedDayDetail] = useState(null);
   const [correctionModalDate, setCorrectionModalDate] = useState(null);
+  const [salaryStatusMeta, setSalaryStatusMeta] = useState(null);
 
   const fetchHistory = useCallback(async () => {
     if (initialData) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await safeGet("/attendance/me", { month, year });
+      const [res, payRes] = await Promise.all([
+        safeGet("/attendance/me", { month, year }),
+        currentUser?.role !== "admin"
+          ? safeGet("/payroll/me", { month, year }, { cancelPrevious: false }).catch(() => null)
+          : Promise.resolve(null)
+      ]);
       if (res?.success && res.data) {
         const list = Array.isArray(res.data)
           ? res.data
@@ -118,12 +124,22 @@ export default function WorkerHistoryTab({
         setSummary(null);
         setUnclosedRecords([]);
       }
+      const mySlip = payRes?.success && payRes?.data ? payRes.data : null;
+      if (mySlip && mySlip.payout_status) {
+        setSalaryStatusMeta({
+          payout_status: mySlip.payout_status,
+          month: Number(mySlip.thang || month),
+          year: Number(mySlip.nam || year)
+        });
+      } else {
+        setSalaryStatusMeta(null);
+      }
     } catch (err) {
       setError(err.message || "Không thể tải lịch sử chấm công");
     } finally {
       setLoading(false);
     }
-  }, [month, year, initialData]);
+  }, [month, year, initialData, currentUser?.role]);
 
   useEffect(() => {
     fetchHistory();
@@ -474,18 +490,51 @@ export default function WorkerHistoryTab({
         </div>
       </div>
 
-      {/* SECTION 4: BOTTOM FULL-WIDTH CRIMSON PAYSLIP CTA */}
+      {/* SECTION 4: SALARY STATUS BANNER & BOTTOM FULL-WIDTH CRIMSON PAYSLIP CTA */}
       {typeof handleOpenPayslip === "function" && (
-        <AppButton
-          data-testid="history-open-payslip-btn"
-          variant="primary"
-          fullWidth
-          icon={FileSpreadsheet}
-          onClick={() => handleOpenPayslip(month, year)}
-          className="min-h-[52px] rounded-xl text-xs sm:text-sm font-extrabold shadow-[0_8px_20px_-4px_rgba(225,29,72,0.3)]"
-        >
-          Xem Bảng lương &amp; Bảng công chi tiết T{month}/{year}
-        </AppButton>
+        <div className="space-y-2.5">
+          {salaryStatusMeta?.payout_status === "REPORT_SENT" && (
+            <button
+              type="button"
+              data-testid="pending-salary-report-banner"
+              onClick={() => handleOpenPayslip(salaryStatusMeta.month, salaryStatusMeta.year)}
+              className="w-full text-left p-3 rounded-xl bg-gradient-to-r from-rose-50 via-amber-50 to-rose-50 dark:from-rose-950/70 dark:via-amber-950/40 dark:to-rose-950/60 border border-rose-300 dark:border-rose-700/80 flex items-center justify-between gap-2.5 hover:shadow-sm transition cursor-pointer"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-xs sm:text-sm font-extrabold text-[#B80035] dark:text-rose-200 whitespace-normal break-words">
+                  Báo cáo lương Tháng {salaryStatusMeta.month}/{salaryStatusMeta.year} đang chờ xác nhận
+                </div>
+                <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 whitespace-normal break-words">
+                  Bấm để kiểm tra chi tiết &amp; xác nhận lương ngay
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#E11D48] dark:text-rose-300 shrink-0" />
+            </button>
+          )}
+
+          {salaryStatusMeta?.payout_status === "CONFIRMED" && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-xs font-bold text-emerald-800 dark:text-emerald-200 whitespace-normal break-words">
+              ✓ Bạn đã xác nhận báo cáo lương Tháng {salaryStatusMeta.month}/{salaryStatusMeta.year}
+            </div>
+          )}
+
+          {salaryStatusMeta?.payout_status === "PAID" && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-xs font-bold text-emerald-800 dark:text-emerald-200 whitespace-normal break-words">
+              Công ty SEDINCO đã chuyển khoản lương Tháng {salaryStatusMeta.month}/{salaryStatusMeta.year}
+            </div>
+          )}
+
+          <AppButton
+            data-testid="history-open-payslip-btn"
+            variant="primary"
+            fullWidth
+            icon={FileSpreadsheet}
+            onClick={() => handleOpenPayslip(month, year)}
+            className="min-h-[52px] rounded-xl text-xs sm:text-sm font-extrabold shadow-[0_8px_20px_-4px_rgba(225,29,72,0.3)]"
+          >
+            Xem Bảng lương &amp; Bảng công chi tiết T{month}/{year}
+          </AppButton>
+        </div>
       )}
 
       {/* SECTION 5 (V76): CẢNH BÁO QUÊN CHẤM CÔNG RA & GỬI ĐƠN BỔ SUNG 1 CHẠM Ở PHẦN DƯỚI LỊCH CÔNG */}

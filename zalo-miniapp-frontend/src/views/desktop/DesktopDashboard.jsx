@@ -17,7 +17,6 @@ import { canRoleSelfCheckIn, getDefaultTabForRole, isTabAllowedForRole, ROLES, R
 import { safeGet, safePut } from "../../utils/api";
 import { useLocalMediaPicker } from "../../hooks/useLocalMediaPicker";
 import { AppButton, UserAvatar, BottomSheet } from "../../components/ui";
-import { FontScaleSelector } from "../../context/FontScaleContext";
 import {
   RefreshCw,
   Building2,
@@ -74,7 +73,6 @@ export default function DesktopDashboard({
   currentUser,
   activeRole,
   onLogout,
-  onClearCache,
   onUserUpdated,
   showToast,
   onChangePasswordRequest
@@ -352,13 +350,11 @@ export default function DesktopDashboard({
             dynamicPerms={effectiveDynamicPerms}
             currentUser={currentUser}
             onLogout={onLogout}
-            onClearCache={onClearCache}
             alertsSummary={alertsSummary}
             pendingRequestsCount={alertsSummary.pending_requests_count || 0}
             isMobileMenuOpen={isMobileMenuOpen}
             onCloseMobileMenu={() => setIsMobileMenuOpen(false)}
             onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
-            showMobileBottomNav={false}
           />
         }
         header={
@@ -373,7 +369,6 @@ export default function DesktopDashboard({
               navigateToTarget(tabId);
             }}
             onNavigateAlert={handleNavigateAlert}
-            onLogout={onLogout}
             onChangePasswordRequest={onChangePasswordRequest}
             alertsSummary={alertsSummary}
             refreshSignal={refreshTick}
@@ -949,7 +944,6 @@ export default function DesktopDashboard({
                       </div>
                     )}
                   </div>
-                  <FontScaleSelector />
                 </div>
               ) : (
                 <div className="max-w-lg mx-auto space-y-4">
@@ -961,7 +955,7 @@ export default function DesktopDashboard({
                         data-testid="accountant-no-permissions-empty"
                         className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-normal break-words"
                       >
-                        Tài khoản Kế toán hiện chưa được cấp quyền thao tác nghiệp vụ nào. Bạn vẫn có thể xem thông tin hồ sơ, phiếu lương cá nhân hoặc liên hệ Quản trị viên để kích hoạt quyền hạn.
+                        Tài khoản Kế toán hiện chưa được cấp quyền thao tác nghiệp vụ nào. Bạn vẫn có thể xem thông tin hồ sơ cá nhân hoặc liên hệ Quản trị viên để kích hoạt quyền hạn.
                       </div>
                     )}
                   <WorkerProfileTab

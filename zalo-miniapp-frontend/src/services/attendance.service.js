@@ -1,5 +1,5 @@
 import { zmpAdapter } from "../adapters/zmp/sdkAdapter";
-import { safeGet, safePost, generateIdempotencyKey } from "../utils/api";
+import { safePost, generateIdempotencyKey } from "../utils/api";
 import { getDeviceIdentity } from "../utils/deviceIdentity";
 import { SDK_STATES, createServiceResult } from "./zalo-sdk-core";
 import { acquireDirectDeviceGps } from "./zalo-location.service";
@@ -200,22 +200,12 @@ export async function fetchDynamicBranchQr({ branchId = "loc_hq_1", ttlSeconds =
   return res?.data || res;
 }
 
-export async function fetchTodayAndMonthlyStatus(month, year) {
-  const [todayRes, attRes, compRes] = await Promise.all([
-    safeGet("/attendance/today").catch(() => null),
-    safeGet("/attendance/me", { month, year }),
-    safeGet("/company").catch(() => null)
-  ]);
-  return { todayRes, attRes, compRes };
-}
-
 export const attendanceService = {
   getAttendanceNetworkStatus,
   setAttendanceKeepScreen,
   triggerAttendanceHaptic,
   executeSmartAttendanceFlow,
-  fetchDynamicBranchQr,
-  fetchTodayAndMonthlyStatus
+  fetchDynamicBranchQr
 };
 
 export default attendanceService;

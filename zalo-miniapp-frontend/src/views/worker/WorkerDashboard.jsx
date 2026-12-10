@@ -273,8 +273,6 @@ export default function WorkerDashboard({
                 onChangePasswordRequest={onChangePasswordRequest}
                 onUserUpdated={onUserUpdated}
                 onLogout={onLogout}
-                onOpenPayslip={openPayslip}
-                onOpenPeriodPayslip={openPayslip}
               />
             </div>
           )}
@@ -313,6 +311,7 @@ export default function WorkerDashboard({
           isAdminOrAccountant={false}
           showToast={showToast}
           onStatusUpdated={() => {
+            setRefreshTick((t) => t + 1);
             fetchNotifications({ filterOverride: notifFilter, offset: 0, append: false });
           }}
           onClose={() => setPayslipModal((p) => ({ ...p, open: false }))}

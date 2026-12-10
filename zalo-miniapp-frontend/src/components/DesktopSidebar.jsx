@@ -271,7 +271,7 @@ export default function DesktopSidebar({
               {currentUser?.ho_ten || "Tài khoản"}
             </div>
             <div className={`whitespace-normal break-words text-xs leading-tight mt-0.5 ${resolvedTab === "profile" ? "text-rose-100" : "text-slate-500 dark:text-slate-400"}`}>
-              Tài khoản • {currentUser?.ma_nv || "ADMIN"}
+              Tài khoản • {ROLE_LABELS[effectiveRole] || (effectiveRole === ROLES.ADMIN ? "Quản trị viên" : "Kế toán")}
             </div>
           </div>
         </button>

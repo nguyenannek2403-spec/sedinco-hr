@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 
 import { createPortal } from "react-dom";
 import { useAuth } from "../hooks/useAuth";
 import { useTheme } from "../context/ThemeContext";
-import { useFontScale } from "../context/FontScaleContext";
 import ConfirmDialog from "../components/ConfirmDialog";
 import AuthView from "../views/AuthView";
 import CompanyLogo from "../components/CompanyLogo";
@@ -16,7 +15,6 @@ const ForcePasswordChangeModal = lazy(() => import("../components/ForcePasswordC
 
 export default function HomePage() {
   const { isDark, syncThemeFromUser } = useTheme();
-  const { syncFontScaleFromUser } = useFontScale();
 
   // Toast notification (định nghĩa trước useAuth để truyền callback thông báo khi bị thu hồi phiên)
   const [toastNotification, setToastNotification] = useState(null);
@@ -55,11 +53,9 @@ export default function HomePage() {
     isLoggingIn,
     loginError,
     login,
-    logout,
-    clearCache
+    logout
   } = useAuth({
     onThemeSync: syncThemeFromUser,
-    onFontScaleSync: syncFontScaleFromUser,
     onSessionRevoked: handleSessionRevoked
   });
 
@@ -188,7 +184,6 @@ export default function HomePage() {
           currentUser={currentUser}
           activeRole={activeRole}
           onLogout={handleLogout}
-          onClearCache={clearCache}
           onUserUpdated={updateCurrentUser}
           showToast={showToast}
           onChangePasswordRequest={() => setShowAccountModal(true)}
