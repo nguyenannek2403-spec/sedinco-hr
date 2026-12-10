@@ -490,6 +490,26 @@ async function runCase(id, name, fn) {
       )
     );
     assert(kpHalfCheckInHtml.includes('không lương nửa ngày') && kpHalfCheckInHtml.includes('data-testid="btn-checkin"'), 'OneTouchCheckIn keeps Check-In enabled for KP_HALF');
+
+    const idleCheckInHtml = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(OneTouchCheckIn, {
+          currentUser: { ma_nv: 'NV001', ho_ten: 'Nguyễn Văn A' },
+          todayEffective: { effective_code: 'NONE' }
+        })
+      )
+    );
+    assert(
+      idleCheckInHtml.includes('CÔNG TY SEDINCO') &&
+        idleCheckInHtml.includes('data-testid="btn-checkin"') &&
+        !idleCheckInHtml.includes('Chưa chấm công hôm nay') &&
+        !idleCheckInHtml.includes('CA QUY ĐỊNH') &&
+        !idleCheckInHtml.includes('TRẠNG THÁI') &&
+        !idleCheckInHtml.includes('data-testid="checkin-effective-status-card"'),
+      'V75.1: OneTouchCheckIn removes redundant "Chưa chấm công hôm nay" notice and "CA QUY ĐỊNH"/"TRẠNG THÁI" strip'
+    );
   });
 
   await runCase('FE-DESKTOP-01', 'Admin/Accountant state stability, picker overflow & form target contracts hold', () => {
@@ -572,64 +592,40 @@ async function runCase(id, name, fn) {
     );
   });
 
-  await runCase('FE-V75.1-REMINDER-01', 'V75.1 TC1-TC4: Clean check-in view & tab-aware FloatingAttendanceReminder pill', () => {
+  await runCase('FE-V75-ALERT-01', 'V75 TC4/TC5: Permission-gated real-time attendance alert engine, edge cases & SSR card', () => {
     const engine = loadFrontendModule('src/utils/attendanceAlertEngine.js');
-    const PillMod = loadFrontendModule('src/components/FloatingAttendanceReminder.jsx');
-    const FloatingAttendanceReminder = PillMod.default || PillMod;
+    const CardMod = loadFrontendModule('src/components/RealtimeAttendanceAlertCard.jsx');
+    const RealtimeAttendanceAlertCard = CardMod.default || CardMod;
 
-    // TC1: Inline banner removed completely; FloatingAttendanceReminder strictly single-responsibility (no form/camera/check-in API)
-    assert(
-      !fs.existsSync(path.join(frontendRoot, 'src/components/RealtimeAttendanceAlertCard.jsx')),
-      'Old inline RealtimeAttendanceAlertCard.jsx must be deleted'
+    // 1) TC4: Role permission gating
+    assert.strictEqual(engine.canRoleUseAttendanceAlert({ role: 'worker' }), true, 'Worker always enabled');
+    assert.strictEqual(
+      engine.canRoleUseAttendanceAlert({ role: 'accountant', dynamic_permissions: { accountant_manual_checkin: false } }),
+      false,
+      'Accountant disabled when accountant_manual_checkin=false'
     );
-    const pillSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/FloatingAttendanceReminder.jsx'), 'utf8');
-    const oneTouchSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/OneTouchCheckIn.jsx'), 'utf8');
-    const workerDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerDashboard.jsx'), 'utf8');
-    const desktopDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/desktop/DesktopDashboard.jsx'), 'utf8');
-
-    assert(
-      !workerDashSrc.includes('RealtimeAttendanceAlertCard') &&
-        !desktopDashSrc.includes('RealtimeAttendanceAlertCard') &&
-        !oneTouchSrc.includes('RealtimeAttendanceAlertCard'),
-      'Inline countdown banner must be removed from check-in & dashboards'
+    assert.strictEqual(
+      engine.canRoleUseAttendanceAlert({ role: 'accountant' }, { accountant_manual_checkin: true }),
+      true,
+      'Accountant enabled identically to worker when accountant_manual_checkin=true'
     );
-    assert(
-      !pillSrc.includes('/attendance/check-in') &&
-        !pillSrc.includes('/attendance/check-out') &&
-        !pillSrc.includes('executeSmartAttendanceFlow') &&
-        !pillSrc.includes('<form') &&
-        !pillSrc.includes('chooseImage'),
-      'FloatingAttendanceReminder must ONLY navigate to attendance tab (no duplicate form, camera, or check-in submit)'
-    );
-    assert(
-      pillSrc.includes('bottom-[calc(var(--zaui-safe-area-inset-bottom,0px)+68px)]') &&
-        pillSrc.includes('clearInterval(timerId)') &&
-        pillSrc.includes('server_now_ms') &&
-        pillSrc.includes('whitespace-normal break-words'),
-      'FloatingAttendanceReminder must use exact ZaUI bottom offset, server clock sync, clearInterval, and zero truncation'
-    );
-    assert(
-      workerDashSrc.includes('<FloatingAttendanceReminder') &&
-        workerDashSrc.includes('isOnAttendanceTab={activeTab === "checkin"}') &&
-        desktopDashSrc.includes('resolvedRole === ROLES.ACCOUNTANT && Boolean(effectiveDynamicPerms?.accountant_manual_checkin)') &&
-        desktopDashSrc.includes('<FloatingAttendanceReminder') &&
-        desktopDashSrc.includes('isOnAttendanceTab={effectiveTab === "my_attendance" && myAttendanceSubTab === "attendance"}'),
-      'Dashboards must mount FloatingAttendanceReminder with tab-aware hiding and strict role gating'
+    assert.strictEqual(
+      engine.canRoleUseAttendanceAlert({ role: 'admin', attendance_enabled: true }, { accountant_manual_checkin: true }),
+      false,
+      'Admin must NEVER show attendance alert'
     );
 
     const baseTodayData = {
-      date: '2026-12-10',
       attendance_enabled: true,
       excluded_admin: false,
       is_period_locked: false,
       alert_context: {
-        date: '2026-12-10',
         attendance_enabled: true,
         shift_type: 'FULL_DAY',
         shift_label: 'Ca hành chính',
         sessions: [
           { key: 'MORNING', label: 'Ca sáng', start: '08:00', end: '12:00' },
-          { key: 'AFTERNOON', label: 'Ca chiều', start: '13:30', end: '17:00' }
+          { key: 'AFTERNOON', label: 'Ca chiều', start: '13:30', end: '17:30' }
         ],
         is_sunday: false,
         is_holiday: false,
@@ -641,185 +637,122 @@ async function runCase(id, name, fn) {
       }
     };
 
-    const vnMs = (hh, mm, ss = 0) =>
-      Date.parse(`2026-12-10T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}+07:00`);
+    const vnMs = (hh, mm, ss = 0) => Date.parse(`2026-12-10T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}+07:00`);
     const worker = { role: 'worker', ma_nv: 'NV01' };
     const accOff = { role: 'accountant', dynamic_permissions: { accountant_manual_checkin: false } };
     const accOn = { role: 'accountant', dynamic_permissions: { accountant_manual_checkin: true } };
     const admin = { role: 'admin', username: 'admin' };
 
-    // TC2: Exact 3 time milestones & Tab-aware hiding
-    // Outside -5m window (07:50:00) -> hidden
-    assert.strictEqual(
-      engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(7, 50, 0) }).visible,
-      false,
-      'Must remain hidden earlier than 5 minutes before shift'
-    );
-
-    // Milestone 1: -4m before shift (07:56:00) -> UPCOMING pill + 1s decrement
-    const up1 = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(7, 56, 0) });
+    // 2) TC5a: Upcoming shift countdown (07:50:00 -> 10 phút 00 giây) + 1s ticker progression
+    const up1 = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, nowMs: vnMs(7, 50, 0) });
     assert.strictEqual(up1.visible, true);
     assert.strictEqual(up1.state, 'UPCOMING');
-    assert.strictEqual(up1.dismissKey, '2026-12-10_MORNING_IN');
-    assert.strictEqual(up1.message, 'Sắp vào Ca Sáng · Còn 04p 00s · Chạm để chấm công →');
-    const up2 = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(7, 56, 1) });
-    assert.strictEqual(up2.message, 'Sắp vào Ca Sáng · Còn 03p 59s · Chạm để chấm công →');
+    assert(up1.title.includes('CA SÁNG 08:00'), `Expected shift title, got ${up1.title}`);
+    assert(up1.message.includes('Còn 10 phút 00 giây'), `Expected countdown message, got ${up1.message}`);
+    const up2 = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, nowMs: vnMs(7, 50, 1) });
+    assert(up2.message.includes('Còn 09 phút 59 giây'), `Expected 1s tick decrement, got ${up2.message}`);
 
-    // Milestone 2: +10m after shift start (08:10:00, no check-in) -> LATE pill
-    const late = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(8, 10, 0) });
+    // 3) TC5b: Late warning (08:15:30, no check-in -> 15 phút 30 giây)
+    const late = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, nowMs: vnMs(8, 15, 30) });
     assert.strictEqual(late.visible, true);
     assert.strictEqual(late.state, 'LATE');
-    assert.strictEqual(late.dismissKey, '2026-12-10_MORNING_IN');
-    assert.strictEqual(late.message, 'Bạn đang trễ 10p 00s (Ca Sáng 08:00) · Chạm để chấm công →');
+    assert.strictEqual(late.title, 'CẢNH BÁO TRỄ GIỜ CHẤM CÔNG');
+    assert(late.message.includes('15 phút 30 giây'), `Expected late duration, got ${late.message}`);
 
-    // Past +60m window (09:05:00) -> hidden (no morning spam), afternoon shift (13:26:00) -> UPCOMING Ca Chiều
-    assert.strictEqual(
-      engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(9, 5, 0) }).visible,
-      false,
-      'Late reminder stops after +60m'
-    );
-    const pmUp = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(13, 26, 0) });
-    assert.strictEqual(pmUp.visible, true);
-    assert.strictEqual(pmUp.dismissKey, '2026-12-10_AFTERNOON_IN');
-    assert.strictEqual(pmUp.message, 'Sắp vào Ca Chiều · Còn 04p 00s · Chạm để chấm công →');
-
-    // Milestone 3: Checked in, at exact checkout time 17:00 -> CHECKOUT_DUE (0..+120m)
+    // 4) TC5c: Immediately after check-in -> late warning stops immediately
     const checkedInData = {
       ...baseTodayData,
-      today_record: { check_in_time: '08:02:00' },
-      alert_context: { ...baseTodayData.alert_context, has_checked_in: true, check_in_time: '08:02:00' }
+      today_record: { check_in_time: '08:16:00' },
+      alert_context: { ...baseTodayData.alert_context, has_checked_in: true, check_in_time: '08:16:00' }
     };
-    const coDue = engine.evaluateRealtimeAttendanceAlert({ todayData: checkedInData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(17, 0, 0) });
-    assert.strictEqual(coDue.visible, true);
-    assert.strictEqual(coDue.state, 'CHECKOUT_DUE');
-    assert.strictEqual(coDue.dismissKey, '2026-12-10_AFTERNOON_OUT');
-    assert.strictEqual(coDue.message, 'Đã đến giờ tan làm (17:00) · Chạm để chấm công ra →');
-    assert.strictEqual(
-      engine.evaluateRealtimeAttendanceAlert({ todayData: checkedInData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(19, 1, 0) }).visible,
-      false,
-      'Checkout reminder stops after +120m'
-    );
+    const afterCi = engine.evaluateRealtimeAttendanceAlert({ todayData: checkedInData, user: worker, nowMs: vnMs(8, 16, 5) });
+    assert.strictEqual(afterCi.visible, false);
+    assert.strictEqual(afterCi.state, 'CHECKED_IN');
 
-    // Tab-aware auto-hide when ALREADY on Check-in tab
-    const onAttTabHtml = ReactDOMServer.renderToStaticMarkup(
-      React.createElement(FloatingAttendanceReminder, {
-        currentUser: worker,
-        isOnAttendanceTab: true,
-        initialTodayData: baseTodayData,
-        initialNowMs: vnMs(8, 10, 0),
-        onNavigateToAttendance: () => {}
-      })
-    );
-    assert.strictEqual(onAttTabHtml, '', 'Pill must auto-hide when user is already on the attendance tab');
-
-    // TC3: SessionStorage dismiss (`✕`) per shift key + auto-hide after check-in/check-out
-    const memMap = new Map();
-    const mockStorage = {
-      getItem: (k) => (memMap.has(k) ? memMap.get(k) : null),
-      setItem: (k, v) => memMap.set(k, String(v))
-    };
-    const htmlBeforeDismiss = ReactDOMServer.renderToStaticMarkup(
-      React.createElement(FloatingAttendanceReminder, {
-        currentUser: worker,
-        isOnAttendanceTab: false,
-        initialTodayData: baseTodayData,
-        initialNowMs: vnMs(8, 10, 0),
-        storage: mockStorage,
-        onNavigateToAttendance: () => {}
-      })
-    );
-    assert(htmlBeforeDismiss.includes('Bạn đang trễ 10p 00s (Ca Sáng 08:00)'), 'Renders LATE floating pill on other tabs');
-    assert(htmlBeforeDismiss.includes('floating-attendance-reminder-dismiss') && !htmlBeforeDismiss.includes('truncate'), 'Includes dismiss button without text truncation');
-
-    engine.dismissReminderForSession('2026-12-10_MORNING_IN', mockStorage);
-    const htmlAfterDismiss = ReactDOMServer.renderToStaticMarkup(
-      React.createElement(FloatingAttendanceReminder, {
-        currentUser: worker,
-        isOnAttendanceTab: false,
-        initialTodayData: baseTodayData,
-        initialNowMs: vnMs(8, 15, 0),
-        storage: mockStorage,
-        onNavigateToAttendance: () => {}
-      })
-    );
-    assert.strictEqual(htmlAfterDismiss, '', 'Dismissed shift key must keep pill hidden for that shift turn');
-    // Checkout shift key is distinct -> still shows at 17:00!
-    const htmlCheckoutAfterMorningDismiss = ReactDOMServer.renderToStaticMarkup(
-      React.createElement(FloatingAttendanceReminder, {
-        currentUser: worker,
-        isOnAttendanceTab: false,
-        initialTodayData: checkedInData,
-        initialNowMs: vnMs(17, 0, 0),
-        storage: mockStorage,
-        onNavigateToAttendance: () => {}
-      })
-    );
-    assert(htmlCheckoutAfterMorningDismiss.includes('Đã đến giờ tan làm (17:00)'), 'Checkout reminder uses distinct _OUT session key');
-
-    // Immediately hides after check-in (during morning) & after check-out (after 17:00)
-    assert.strictEqual(
-      engine.evaluateRealtimeAttendanceAlert({ todayData: checkedInData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(8, 11, 0) }).visible,
-      false,
-      'Late pill turns off immediately after check-in'
-    );
-    const completedData = {
-      ...checkedInData,
-      today_record: { check_in_time: '08:02:00', check_out_time: '17:05:00' },
-      alert_context: { ...checkedInData.alert_context, has_checked_out: true, check_out_time: '17:05:00' }
-    };
-    assert.strictEqual(
-      engine.evaluateRealtimeAttendanceAlert({ todayData: completedData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(17, 10, 0) }).visible,
-      false,
-      'Checkout pill turns off immediately after check-out'
-    );
-
-    // TC4: Role permission gating (Worker / Accountant OFF / Accountant ON / Admin) & Off-day / Approved Leave exclusion
-    const htmlAccOn = ReactDOMServer.renderToStaticMarkup(
-      React.createElement(FloatingAttendanceReminder, {
-        currentUser: accOn,
-        dynamicPermissions: { accountant_manual_checkin: true },
-        isOnAttendanceTab: false,
-        initialTodayData: baseTodayData,
-        initialNowMs: vnMs(7, 56, 0),
-        onNavigateToAttendance: () => {}
-      })
-    );
-    assert(htmlAccOn.includes('Sắp vào Ca Sáng · Còn 04p 00s'), 'Enabled Accountant displays pill identically to Worker');
-
-    const htmlAccOff = ReactDOMServer.renderToStaticMarkup(
-      React.createElement(FloatingAttendanceReminder, {
-        currentUser: accOff,
-        dynamicPermissions: { accountant_manual_checkin: false },
-        isOnAttendanceTab: false,
-        initialTodayData: baseTodayData,
-        initialNowMs: vnMs(8, 10, 0),
-        onNavigateToAttendance: () => {}
-      })
-    );
-    assert.strictEqual(htmlAccOff, '', 'Disabled Accountant must NOT display pill');
-
-    const htmlAdmin = ReactDOMServer.renderToStaticMarkup(
-      React.createElement(FloatingAttendanceReminder, {
-        currentUser: admin,
-        isOnAttendanceTab: false,
-        initialTodayData: baseTodayData,
-        initialNowMs: vnMs(8, 10, 0),
-        onNavigateToAttendance: () => {}
-      })
-    );
-    assert.strictEqual(htmlAdmin, '', 'Admin must NOT display pill');
+    // 5) TC5d: Approved full-day leave, Sunday, and Public Holiday -> ZERO false alarms
+    const leaveData = { ...baseTodayData, alert_context: { ...baseTodayData.alert_context, has_approved_full_leave: true, sessions: [] } };
+    assert.strictEqual(engine.evaluateRealtimeAttendanceAlert({ todayData: leaveData, user: worker, nowMs: vnMs(8, 30, 0) }).visible, false, 'Approved leave must suppress alert');
 
     const sundayData = { ...baseTodayData, alert_context: { ...baseTodayData.alert_context, is_sunday: true } };
-    assert.strictEqual(
-      engine.evaluateRealtimeAttendanceAlert({ todayData: sundayData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(8, 10, 0) }).visible,
-      false,
-      'Sunday must suppress pill'
+    assert.strictEqual(engine.evaluateRealtimeAttendanceAlert({ todayData: sundayData, user: worker, nowMs: vnMs(8, 30, 0) }).visible, false, 'Sunday must suppress alert');
+
+    const holidayData = { ...baseTodayData, alert_context: { ...baseTodayData.alert_context, is_holiday: true, effective_code: 'L' } };
+    assert.strictEqual(engine.evaluateRealtimeAttendanceAlert({ todayData: holidayData, user: worker, nowMs: vnMs(8, 30, 0) }).visible, false, 'Public holiday must suppress alert');
+
+    // 6) TC5e: 2-shift MISA half-day morning leave -> afternoon shift countdown & late alert only
+    const halfMorningLeaveData = {
+      ...baseTodayData,
+      alert_context: {
+        ...baseTodayData.alert_context,
+        has_morning_leave: true,
+        sessions: [{ key: 'AFTERNOON', label: 'Ca chiều', start: '13:30', end: '17:30' }]
+      }
+    };
+    assert.strictEqual(engine.evaluateRealtimeAttendanceAlert({ todayData: halfMorningLeaveData, user: worker, nowMs: vnMs(8, 15, 0) }).visible, false, 'Half-day morning leave must NOT warn during morning');
+    const pmUp = engine.evaluateRealtimeAttendanceAlert({ todayData: halfMorningLeaveData, user: worker, nowMs: vnMs(13, 20, 0) });
+    assert.strictEqual(pmUp.visible, true);
+    assert.strictEqual(pmUp.state, 'UPCOMING');
+    assert(pmUp.title.includes('CA CHIỀU 13:30') && pmUp.message.includes('Còn 10 phút 00 giây'));
+    const pmLate = engine.evaluateRealtimeAttendanceAlert({ todayData: halfMorningLeaveData, user: worker, nowMs: vnMs(13, 45, 0) });
+    assert.strictEqual(pmLate.visible, true);
+    assert.strictEqual(pmLate.state, 'LATE');
+    assert(pmLate.message.includes('15 phút 00 giây'));
+
+    // 7) SSR Hero Card rendering checks (Role gating + zero truncation + CTA)
+    const htmlWorkerLate = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(RealtimeAttendanceAlertCard, {
+        currentUser: worker,
+        initialTodayData: baseTodayData,
+        initialNowMs: vnMs(8, 15, 30),
+        onActionClick: () => {}
+      })
     );
-    const leaveData = { ...baseTodayData, alert_context: { ...baseTodayData.alert_context, has_approved_full_leave: true, sessions: [] } };
-    assert.strictEqual(
-      engine.evaluateRealtimeAttendanceAlert({ todayData: leaveData, user: worker, isOnAttendanceTab: false, nowMs: vnMs(8, 10, 0) }).visible,
-      false,
-      'Approved leave must suppress pill'
+    assert(htmlWorkerLate.includes('CẢNH BÁO TRỄ GIỜ CHẤM CÔNG') && htmlWorkerLate.includes('15 phút 30 giây'), 'Worker renders red LATE hero card');
+    assert(htmlWorkerLate.includes('Chấm công vào ca ngay') && htmlWorkerLate.includes('whitespace-normal break-words'), 'Hero card uses full-wrap senior-friendly typography & CTA');
+    assert(!htmlWorkerLate.includes('truncate') && !htmlWorkerLate.includes('line-clamp'), 'Hero card must not truncate text');
+
+    const htmlAccOn = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(RealtimeAttendanceAlertCard, {
+        currentUser: accOn,
+        dynamicPermissions: { accountant_manual_checkin: true },
+        initialTodayData: baseTodayData,
+        initialNowMs: vnMs(7, 50, 0),
+        onActionClick: () => {}
+      })
+    );
+    assert(htmlAccOn.includes('SẮP TỚI GIỜ LÀM VIỆC') && htmlAccOn.includes('Còn 10 phút 00 giây'), 'Enabled Accountant renders UPCOMING hero card identically to Worker');
+
+    const htmlAccOff = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(RealtimeAttendanceAlertCard, {
+        currentUser: accOff,
+        dynamicPermissions: { accountant_manual_checkin: false },
+        initialTodayData: baseTodayData,
+        initialNowMs: vnMs(8, 15, 30),
+        onActionClick: () => {}
+      })
+    );
+    assert.strictEqual(htmlAccOff, '', 'Disabled Accountant must render nothing');
+
+    const htmlAdmin = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(RealtimeAttendanceAlertCard, {
+        currentUser: admin,
+        initialTodayData: baseTodayData,
+        initialNowMs: vnMs(8, 15, 30),
+        onActionClick: () => {}
+      })
+    );
+    assert.strictEqual(htmlAdmin, '', 'Admin must render nothing');
+
+    // 8) Verify interval cleanup and dashboard integration
+    const cardSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/RealtimeAttendanceAlertCard.jsx'), 'utf8');
+    const workerDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerDashboard.jsx'), 'utf8');
+    const desktopDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/desktop/DesktopDashboard.jsx'), 'utf8');
+    assert(cardSrc.includes('clearInterval(timerId)') && cardSrc.includes('server_now_ms'), 'RealtimeAttendanceAlertCard must sync server clock & clearInterval on unmount');
+    assert(workerDashSrc.includes('<RealtimeAttendanceAlertCard'), 'WorkerDashboard must mount RealtimeAttendanceAlertCard');
+    assert(
+      desktopDashSrc.includes('resolvedRole === ROLES.ACCOUNTANT && Boolean(effectiveDynamicPerms?.accountant_manual_checkin)') &&
+        desktopDashSrc.includes('<RealtimeAttendanceAlertCard'),
+      'DesktopDashboard must mount RealtimeAttendanceAlertCard strictly gated on Accountant manual check-in permission'
     );
   });
 

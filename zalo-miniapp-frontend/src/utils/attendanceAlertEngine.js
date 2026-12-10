@@ -1,23 +1,16 @@
 /**
- * V75.1 Tab-Aware Real-Time Attendance Reminder Engine (Pure Logic)
+ * V75 Real-Time Attendance Alert Engine (Pure Logic)
  * - Phân quyền nghiêm ngặt theo Role:
  *   + worker: luôn bật (attendance_enabled = true).
  *   + accountant: CHỈ bật khi Admin bật quyền `accountant_manual_checkin === true`.
  *   + admin: TUYỆT ĐỐI KHÔNG hiển thị.
- * - Ẩn tự động khi người dùng đang đứng ở tab Chấm công chính (`isOnAttendanceTab === true`).
- * - Đồng bộ đồng hồ theo Server (`server_now_ms`) theo múi giờ Việt Nam GMT+7.
- * - 3 mốc kích hoạt chính xác:
- *   + Mốc 1 (UPCOMING): Từ -5 phút trước giờ vào ca đến trước giờ vào ca (chưa check-in).
- *   + Mốc 2 (LATE): Từ 0 phút đến +60 phút sau giờ vào ca (chưa check-in, trong khung giờ ca).
- *   + Mốc 3 (CHECKOUT_DUE): Từ 0 phút đến +120 phút sau giờ tan ca (đã check-in, chưa check-out).
- * - Loại trừ tuyệt đối Chủ nhật, Ngày lễ, Kỳ đã khóa và Đơn nghỉ phép / công tác đã duyệt.
+ * - Đồng bộ đồng hồ theo Server (server_now_ms) theo múi giờ Việt Nam GMT+7.
+ * - Hỗ trợ đầy đủ 2 ca MISA (Ca sáng / Ca chiều), nghỉ nửa ngày, nghỉ phép cả ngày, ngày lễ, Chủ nhật và sau khi đã check-in.
  */
 
 const VIETNAM_UTC_OFFSET_MS = 7 * 3600 * 1000;
-export const UPCOMING_REMINDER_WINDOW_SECONDS = 5 * 60; // -5 phút trước giờ vào ca
-export const LATE_REMINDER_WINDOW_SECONDS = 60 * 60; // +60 phút sau giờ vào ca
-export const CHECKOUT_REMINDER_WINDOW_SECONDS = 120 * 60; // +120 phút sau giờ tan ca
-export const DISMISS_STORAGE_PREFIX = "sedinco_att_reminder_dismissed:";
+export const UPCOMING_ALERT_WINDOW_SECONDS = 4 * 3600; // Hiển thị đếm ngược từ 4 giờ trước giờ vào ca
+export const CHECKOUT_REMINDER_WINDOW_SECONDS = 15 * 60; // Nhắc nhẹ 15 phút trước giờ tan ca
 
 const FULL_DAY_COVERED_CODES = new Set([
   "P",
@@ -81,59 +74,16 @@ export function parseVietnamClockFromMs(nowMs) {
   };
 }
 
-export function formatCompactDurationVi(totalSeconds) {
+export function formatDurationVi(totalSeconds) {
   const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
-  const mins = Math.floor(safe / 60);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
   const secs = safe % 60;
   const pad2 = (n) => String(n).padStart(2, "0");
-  return `${pad2(mins)}p ${pad2(secs)}s`;
-}
-
-export function formatShiftDisplayLabel(rawLabel, shiftKey = "") {
-  const key = String(shiftKey || "").trim().toUpperCase();
-  const label = String(rawLabel || "").trim();
-  if (key === "MORNING" || /^ca\s*s[áa]ng$/i.test(label)) return "Ca Sáng";
-  if (key === "AFTERNOON" || /^ca\s*chi[ềe]u$/i.test(label)) return "Ca Chiều";
-  if (key === "NIGHT" || /^ca\s*t[ốo]i$/i.test(label)) return "Ca Tối";
-  return label || "Ca Làm Việc";
-}
-
-export function buildReminderDismissKey(dateStr, shiftKey, actionType) {
-  const cleanDate = String(dateStr || "").trim() || "UNKNOWN_DATE";
-  const cleanShift = String(shiftKey || "SHIFT").trim().toUpperCase();
-  const cleanAction = String(actionType || "IN").trim().toUpperCase() === "OUT" ? "OUT" : "IN";
-  return `${cleanDate}_${cleanShift}_${cleanAction}`;
-}
-
-function resolveSessionStorage(storageOverride = null) {
-  if (storageOverride) return storageOverride;
-  if (typeof window !== "undefined" && window.sessionStorage) {
-    return window.sessionStorage;
+  if (hrs > 0) {
+    return `${hrs} giờ ${pad2(mins)} phút ${pad2(secs)} giây`;
   }
-  return null;
-}
-
-export function isReminderDismissed(dismissKey, storageOverride = null) {
-  if (!dismissKey) return false;
-  try {
-    const store = resolveSessionStorage(storageOverride);
-    if (!store) return false;
-    return store.getItem(`${DISMISS_STORAGE_PREFIX}${dismissKey}`) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function dismissReminderForSession(dismissKey, storageOverride = null) {
-  if (!dismissKey) return false;
-  try {
-    const store = resolveSessionStorage(storageOverride);
-    if (!store) return false;
-    store.setItem(`${DISMISS_STORAGE_PREFIX}${dismissKey}`, "1");
-    return true;
-  } catch {
-    return false;
-  }
+  return `${pad2(mins)} phút ${pad2(secs)} giây`;
 }
 
 function normalizeSessions(alertContext, todayData) {
@@ -146,10 +96,9 @@ function normalizeSessions(alertContext, todayData) {
         let endSec = hhmmToSecondsOfDay(s?.end, null);
         if (startSec === null || endSec === null) return null;
         if (endSec <= startSec) endSec += 86400;
-        const key = String(s.key || "SHIFT").toUpperCase();
         return {
-          key,
-          label: formatShiftDisplayLabel(s.label, key),
+          key: String(s.key || "SHIFT"),
+          label: String(s.label || "Ca làm việc"),
           start: String(s.start),
           end: String(s.end),
           startSec,
@@ -164,7 +113,7 @@ function normalizeSessions(alertContext, todayData) {
     list = [
       {
         key: "SHIFT",
-        label: "Ca Làm Việc",
+        label: "Ca làm việc",
         start: String(todayData.effective_shift_start),
         end: String(todayData.effective_shift_end),
         startSec,
@@ -180,14 +129,10 @@ export function evaluateRealtimeAttendanceAlert({
   todayData = null,
   user = null,
   dynamicPermissions = null,
-  isOnAttendanceTab = false,
   nowMs = Date.now()
 } = {}) {
   if (!canRoleUseAttendanceAlert(user, dynamicPermissions)) {
     return { visible: false, state: "HIDDEN", suppressReason: "ROLE_DISABLED" };
-  }
-  if (isOnAttendanceTab) {
-    return { visible: false, state: "ON_ATTENDANCE_TAB", suppressReason: "ALREADY_ON_ATTENDANCE_TAB" };
   }
   if (!todayData) {
     return { visible: false, state: "HIDDEN", suppressReason: "NO_DATA" };
@@ -238,91 +183,101 @@ export function evaluateRealtimeAttendanceAlert({
 
   const clock = parseVietnamClockFromMs(nowMs);
   const nowSec = clock.secondsOfDay;
-  const activeDateStr = String(ctx.date || todayData.date || clock.dateStr);
 
-  // MỐC 3 — Đã check-in, chưa check-out: kích hoạt từ 0 phút đến +120 phút sau giờ tan ca
+  // Đã chấm công vào ca -> NGỪNG NGAY cảnh báo trễ / đếm ngược vào ca!
   if (hasCheckedIn) {
     const lastSession = sessions[sessions.length - 1];
-    const secondsPastEnd = nowSec - lastSession.endSec;
-    if (secondsPastEnd >= 0 && secondsPastEnd <= CHECKOUT_REMINDER_WINDOW_SECONDS) {
+    const secondsToEnd = lastSession.endSec - nowSec;
+    if (secondsToEnd > 0 && secondsToEnd <= CHECKOUT_REMINDER_WINDOW_SECONDS) {
       return {
         visible: true,
-        state: "CHECKOUT_DUE",
+        state: "CHECKOUT_REMINDER",
+        isLateWarning: false,
+        isCheckInCountdown: false,
         actionType: "OUT",
         shiftKey: lastSession.key,
         shiftLabel: lastSession.label,
         shiftStart: lastSession.start,
         shiftEnd: lastSession.end,
-        diffSeconds: secondsPastEnd,
-        formattedDuration: formatCompactDurationVi(secondsPastEnd),
-        dismissKey: buildReminderDismissKey(activeDateStr, lastSession.key, "OUT"),
-        message: `Đã đến giờ tan làm (${lastSession.end}) · Chạm để chấm công ra →`
+        diffSeconds: secondsToEnd,
+        formattedDuration: formatDurationVi(secondsToEnd),
+        title: `SẮP TỚI GIỜ TAN CA (${lastSession.end})`,
+        subtitle: `Đã vào ca • ${lastSession.label} (${lastSession.start} – ${lastSession.end})`,
+        message: `Còn ${formatDurationVi(secondsToEnd)} nữa là hết giờ làm việc`,
+        ctaLabel: "Chấm công ra ca"
       };
     }
     return {
       visible: false,
       state: "CHECKED_IN",
-      suppressReason: secondsPastEnd < 0 ? "WORKING_IN_SHIFT" : "CHECKOUT_WINDOW_EXPIRED"
+      isLateWarning: false,
+      isCheckInCountdown: false,
+      suppressReason: "ALREADY_CHECKED_IN"
     };
   }
 
-  // CHƯA CHECK-IN -> Quét từng ca theo thứ tự (hỗ trợ đầy đủ Ca 1 sáng & Ca 2 chiều)
+  // Chưa chấm công vào ca -> Quét từng ca theo thứ tự (hỗ trợ đầy đủ 2 ca sáng / chiều)
   for (let i = 0; i < sessions.length; i += 1) {
     const session = sessions[i];
 
-    // MỐC 1 — Trước 5 phút giờ vào làm (-5p -> trước 0p)
+    // Trước giờ vào ca
     if (nowSec < session.startSec) {
       const diffSec = session.startSec - nowSec;
-      if (diffSec <= UPCOMING_REMINDER_WINDOW_SECONDS) {
-        const compact = formatCompactDurationVi(diffSec);
+      if (diffSec <= UPCOMING_ALERT_WINDOW_SECONDS) {
+        const formatted = formatDurationVi(diffSec);
+        const upperShiftLabel = session.label.toUpperCase();
         return {
           visible: true,
           state: "UPCOMING",
+          isLateWarning: false,
+          isCheckInCountdown: true,
           actionType: "IN",
           shiftKey: session.key,
           shiftLabel: session.label,
           shiftStart: session.start,
           shiftEnd: session.end,
           diffSeconds: diffSec,
-          formattedDuration: compact,
-          dismissKey: buildReminderDismissKey(activeDateStr, session.key, "IN"),
-          message: `Sắp vào ${session.label} · Còn ${compact} · Chạm để chấm công →`
+          formattedDuration: formatted,
+          title: `SẮP TỚI GIỜ LÀM VIỆC (${upperShiftLabel} ${session.start})`,
+          subtitle: `${session.label}: ${session.start} – ${session.end}`,
+          message: `Còn ${formatted} nữa là tới giờ chấm công`,
+          ctaLabel: "Chấm công ngay"
         };
       }
       return {
         visible: false,
         state: "BEFORE_WINDOW",
-        suppressReason: "OUTSIDE_UPCOMING_WINDOW"
+        suppressReason: "TOO_EARLY"
       };
     }
 
-    // MỐC 2 — Đã quá giờ vào ca (0p -> +60p) trong khung giờ ca
+    // Đang trong khung giờ của ca mà chưa check-in -> CẢNH BÁO TRỄ GIỜ THỜI GIAN THỰC
     if (nowSec >= session.startSec && nowSec < session.endSec) {
       const diffSec = nowSec - session.startSec;
-      if (diffSec <= LATE_REMINDER_WINDOW_SECONDS) {
-        const compact = formatCompactDurationVi(diffSec);
-        return {
-          visible: true,
-          state: "LATE",
-          actionType: "IN",
-          shiftKey: session.key,
-          shiftLabel: session.label,
-          shiftStart: session.start,
-          shiftEnd: session.end,
-          diffSeconds: diffSec,
-          formattedDuration: compact,
-          dismissKey: buildReminderDismissKey(activeDateStr, session.key, "IN"),
-          message: `Bạn đang trễ ${compact} (${session.label} ${session.start}) · Chạm để chấm công →`
-        };
-      }
-      // Quá +60p cho ca hiện tại -> không spam thêm, tiếp tục xét ca tiếp theo nếu có (VD Ca Chiều)
-      continue;
+      const formatted = formatDurationVi(diffSec);
+      return {
+        visible: true,
+        state: "LATE",
+        isLateWarning: true,
+        isCheckInCountdown: false,
+        actionType: "IN",
+        shiftKey: session.key,
+        shiftLabel: session.label,
+        shiftStart: session.start,
+        shiftEnd: session.end,
+        diffSeconds: diffSec,
+        formattedDuration: formatted,
+        title: "CẢNH BÁO TRỄ GIỜ CHẤM CÔNG",
+        subtitle: `${session.label}: ${session.start} – ${session.end}`,
+        message: `Bạn đã trễ ${formatted} so với giờ vào ca (${session.start})`,
+        ctaLabel: "Chấm công vào ca ngay"
+      };
     }
   }
 
   return {
     visible: false,
     state: "AFTER_HOURS",
-    suppressReason: "OUTSIDE_ACTIVE_WINDOWS"
+    suppressReason: "SHIFT_ENDED"
   };
 }

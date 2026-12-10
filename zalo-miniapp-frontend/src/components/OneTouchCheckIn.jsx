@@ -645,6 +645,217 @@ export default function OneTouchCheckIn({
     return "";
   })();
 
+  const statusCardBody =
+    initialStatusLoading && !effectiveCode && !hasCheckedIn && !hasCheckedOut ? (
+      <div className="p-3.5 bg-[#F0F3FF]/70 dark:bg-slate-800/60 flex items-center gap-2.5">
+        <Loader2 className="w-4 h-4 animate-spin text-[#0051CA] dark:text-sky-300 shrink-0" />
+        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+          Đang đồng bộ trạng thái chấm công hôm nay...
+        </span>
+      </div>
+    ) : effectiveCode === "1" && isAdminAdjusted ? (
+      <div className="p-3.5 bg-emerald-50/85 dark:bg-emerald-950/50 space-y-1">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <CheckCircle2 size={18} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 leading-snug">
+              ✓ Bạn đã đủ công của ngày hôm nay
+            </div>
+            <p className="text-xs font-medium text-emerald-900 dark:text-emerald-100 mt-0.5 leading-snug">
+              Đã được Quản trị viên xác nhận đủ 1 công
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : effectiveCode === "P" && Number(liveTodayEffective?.work_credit ?? 1) >= 1 ? (
+      <div className="p-3.5 bg-sky-50/85 dark:bg-sky-950/45 space-y-1">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#0051CA] text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
+            📋
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs sm:text-sm font-extrabold text-[#0051CA] dark:text-sky-200 leading-snug">
+              📋 Hôm nay bạn nghỉ phép có lương (1 công)
+            </div>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+              Đã khóa thao tác chấm công theo trạng thái nghỉ phép được duyệt.
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : (effectiveCode === "KL" || effectiveCode === "KP") && isAdminAdjusted ? (
+      <div className="p-3.5 bg-amber-50/85 dark:bg-amber-950/40 space-y-1">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-slate-700 text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
+            ⏸️
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-amber-200 leading-snug">
+              ⏸️ Hôm nay bạn nghỉ không lương
+            </div>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+              Ngày nghỉ không tính công — Liên hệ Quản trị nếu có thay đổi
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : effectiveCode === "L" ? (
+      <div className="p-3.5 bg-emerald-50/85 dark:bg-emerald-950/50 space-y-1">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
+            🎉
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 leading-snug">
+              🎉 Hôm nay là ngày Nghỉ lễ (Hưởng nguyên lương)
+            </div>
+            <p className="text-xs font-medium text-emerald-900 dark:text-emerald-100 mt-0.5 leading-snug">
+              {liveTodayEffective?.holiday_name
+                ? `Dịp lễ: ${liveTodayEffective.holiday_name}`
+                : "Nghỉ lễ chính thức theo quy định công ty."}
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : effectiveCode === "1+OT" || effectiveCode === "OT" ? (
+      <div className="p-3.5 bg-indigo-50/85 dark:bg-indigo-950/50 space-y-1">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
+            ⚡
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs sm:text-sm font-extrabold text-indigo-900 dark:text-indigo-200 leading-snug">
+              {effectiveCode === "1+OT"
+                ? "⚡ Bạn đã đủ công và tăng ca (OT) hôm nay"
+                : "⚡ Hôm nay bạn được ghi nhận Tăng ca (OT)"}
+            </div>
+            <p className="text-xs font-medium text-indigo-800 dark:text-indigo-200 mt-0.5 leading-snug">
+              {Number(liveTodayEffective?.ot_hours || 0) > 0
+                ? `Đã ghi nhận ${formatViWorkday(liveTodayEffective.ot_hours)} giờ tăng ca hôm nay.`
+                : "Đã khóa thao tác chấm công theo ghi nhận tăng ca của Quản trị."}
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : hasCheckedIn && hasCheckedOut ? (
+      /* TRẠNG THÁI 3 — ĐÃ CHẤM CÔNG RA (HOÀN THÀNH NGÀY CÔNG) */
+      <div className="p-3.5 bg-emerald-50/80 dark:bg-emerald-950/45 space-y-2">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <CheckCircle2 size={18} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 uppercase tracking-tight leading-snug">
+              ✓ ĐÃ HOÀN TẤT CHẤM CÔNG HÔM NAY
+            </div>
+            <div
+              data-testid="checkin-completed-summary"
+              className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-bold text-[#111C2D] dark:text-slate-100"
+            >
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <span>Vào: {checkInTimeShort || "--:--"}</span>
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                  ({checkInModeLabel})
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <span>Ra: {checkOutTimeShort || "--:--"}</span>
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                  ({checkOutModeLabel})
+                </span>
+              </span>
+            </div>
+          </div>
+        </div>
+        {(effectiveCode === "P" || effectiveCode === "KP_HALF") && (
+          <div className="text-xs font-bold text-[#0051CA] dark:text-sky-300">
+            📋 Kết hợp đơn {effectiveCode === "P" ? "nghỉ phép nửa ngày (có lương)" : "nghỉ không lương nửa ngày"}
+          </div>
+        )}
+        {todaySessionSummary && (
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-600/50 text-emerald-800 dark:text-emerald-200 text-xs font-bold">
+            <span>Công thực tế hôm nay: {todaySessionSummary}</span>
+          </div>
+        )}
+        {effectiveToday?.field_note && (
+          <div className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+            📍 Công trình: {effectiveToday.field_note}
+          </div>
+        )}
+      </div>
+    ) : hasCheckedIn || isWorkingInProgress ? (
+      /* TRẠNG THÁI 2 — ĐÃ CHẤM CÔNG VÀO, ĐANG TRONG CA LÀM VIỆC */
+      <div className="p-3.5 bg-sky-50/80 dark:bg-sky-950/40 space-y-1.5">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <CheckCircle2 size={18} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 uppercase tracking-tight leading-snug whitespace-normal break-words">
+                {checkInTimeShort ? `✓ ĐÃ VÀO CA LÚC ${checkInTimeShort}` : "ĐANG LÀM VIỆC"}
+              </span>
+              <span
+                data-testid="checked-in-mode-badge"
+                className={`px-2 py-0.5 rounded-full text-xs font-extrabold ${
+                  checkInModeLabel === "Đi công trình"
+                    ? "bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
+                    : "bg-sky-100 dark:bg-sky-950/80 text-[#0051CA] dark:text-sky-200 border border-sky-300 dark:border-sky-700"
+                }`}
+              >
+                {checkInModeLabel}
+              </span>
+              {isWorkingInProgress && (
+                <span
+                  data-testid="checkin-working-status-badge"
+                  className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
+                >
+                  Đang làm việc
+                </span>
+              )}
+            </div>
+            <p className="text-xs font-medium text-[#111C2D] dark:text-slate-200 leading-relaxed break-words mt-0.5">
+              Đang trong ca làm việc tại{" "}
+              <strong className="text-emerald-800 dark:text-emerald-300">
+                {effectiveToday?.matched_location_name || effectiveToday?.location_name || checkInModeLabel}
+              </strong>
+              . Bấm <strong>Chấm công Ra (Tan ca)</strong> bên dưới khi kết thúc ca.
+            </p>
+            {(effectiveCode === "P" || effectiveCode === "KP_HALF") && (
+              <p className="text-xs font-bold text-[#0051CA] dark:text-sky-300 mt-1 leading-snug">
+                📋 Hôm nay nghỉ {effectiveCode === "P" ? "phép có lương" : "không lương"} nửa ngày — Hãy bấm Chấm công Ra khi xong ca.
+              </p>
+            )}
+            {effectiveToday?.field_note && (
+              <p className="text-xs font-semibold text-amber-800 dark:text-amber-200 mt-0.5">
+                📍 Ghi chú: {effectiveToday.field_note}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    ) : effectiveCode === "P" || effectiveCode === "KP_HALF" ? (
+      <div className="p-3.5 bg-sky-50/85 dark:bg-sky-950/45 space-y-1">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#0051CA] text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
+            📋
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs sm:text-sm font-extrabold text-[#0051CA] dark:text-sky-200 leading-snug">
+              {effectiveCode === "P"
+                ? "📋 Hôm nay bạn nghỉ phép có lương nửa ngày (0,5 công)"
+                : "📋 Hôm nay bạn nghỉ không lương nửa ngày"}
+            </div>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+              Vẫn cần bấm Chấm công Vào &amp; Chấm công Ra cho ca làm việc còn lại.
+            </p>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
   return (
     <div className="w-full px-3.5 pt-2 flex flex-col space-y-3">
       {/* SECTION 1: COMPACT DIGITAL CLOCK & SUN/MOON GREETING BAR */}
@@ -693,289 +904,16 @@ export default function OneTouchCheckIn({
       {/* SECTION 2: CENTER MASCOT STAGE (ĐỒNG BỘ 1-1 VỚI 3 TRẠNG THÁI CHẤM CÔNG) */}
       <SedincoMascot state={mascotState} />
 
-      {/* SECTION 3: REAL-TIME VERIFICATION & DAILY STATUS TICKET CARD */}
-      <div
-        data-testid="checkin-effective-status-card"
-        data-effective-code={effectiveCode || (hasCheckedOut ? "DONE" : hasCheckedIn ? "IN_SHIFT" : "NONE")}
-        className="w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_6px_20px_-4px_rgba(17,28,45,0.06)] overflow-hidden"
-      >
-        {initialStatusLoading && !effectiveCode && !hasCheckedIn && !hasCheckedOut ? (
-          <div className="p-3.5 bg-[#F0F3FF]/70 dark:bg-slate-800/60 flex items-center gap-2.5">
-            <Loader2 className="w-4 h-4 animate-spin text-[#0051CA] dark:text-sky-300 shrink-0" />
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-              Đang đồng bộ trạng thái chấm công hôm nay...
-            </span>
-          </div>
-        ) : effectiveCode === "1" && isAdminAdjusted ? (
-          <div className="p-3.5 bg-emerald-50/85 dark:bg-emerald-950/50 space-y-1">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs">
-                <CheckCircle2 size={18} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 leading-snug">
-                  ✓ Bạn đã đủ công của ngày hôm nay
-                </div>
-                <p className="text-xs font-medium text-emerald-900 dark:text-emerald-100 mt-0.5 leading-snug">
-                  Đã được Quản trị viên xác nhận đủ 1 công
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : effectiveCode === "P" && Number(liveTodayEffective?.work_credit ?? 1) >= 1 ? (
-          <div className="p-3.5 bg-sky-50/85 dark:bg-sky-950/45 space-y-1">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-[#0051CA] text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
-                📋
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-[#0051CA] dark:text-sky-200 leading-snug">
-                  📋 Hôm nay bạn nghỉ phép có lương (1 công)
-                </div>
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                  Đã khóa thao tác chấm công theo trạng thái nghỉ phép được duyệt.
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : (effectiveCode === "KL" || effectiveCode === "KP") && isAdminAdjusted ? (
-          <div className="p-3.5 bg-amber-50/85 dark:bg-amber-950/40 space-y-1">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-slate-700 text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
-                ⏸️
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-amber-200 leading-snug">
-                  ⏸️ Hôm nay bạn nghỉ không lương
-                </div>
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                  Ngày nghỉ không tính công — Liên hệ Quản trị nếu có thay đổi
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : effectiveCode === "L" ? (
-          <div className="p-3.5 bg-emerald-50/85 dark:bg-emerald-950/50 space-y-1">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
-                🎉
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 leading-snug">
-                  🎉 Hôm nay là ngày Nghỉ lễ (Hưởng nguyên lương)
-                </div>
-                <p className="text-xs font-medium text-emerald-900 dark:text-emerald-100 mt-0.5 leading-snug">
-                  {liveTodayEffective?.holiday_name
-                    ? `Dịp lễ: ${liveTodayEffective.holiday_name}`
-                    : "Nghỉ lễ chính thức theo quy định công ty."}
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : effectiveCode === "1+OT" || effectiveCode === "OT" ? (
-          <div className="p-3.5 bg-indigo-50/85 dark:bg-indigo-950/50 space-y-1">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
-                ⚡
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-indigo-900 dark:text-indigo-200 leading-snug">
-                  {effectiveCode === "1+OT"
-                    ? "⚡ Bạn đã đủ công và tăng ca (OT) hôm nay"
-                    : "⚡ Hôm nay bạn được ghi nhận Tăng ca (OT)"}
-                </div>
-                <p className="text-xs font-medium text-indigo-800 dark:text-indigo-200 mt-0.5 leading-snug">
-                  {Number(liveTodayEffective?.ot_hours || 0) > 0
-                    ? `Đã ghi nhận ${formatViWorkday(liveTodayEffective.ot_hours)} giờ tăng ca hôm nay.`
-                    : "Đã khóa thao tác chấm công theo ghi nhận tăng ca của Quản trị."}
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : hasCheckedIn && hasCheckedOut ? (
-          /* TRẠNG THÁI 3 — ĐÃ CHẤM CÔNG RA (HOÀN THÀNH NGÀY CÔNG) */
-          <div className="p-3.5 bg-emerald-50/80 dark:bg-emerald-950/45 space-y-2">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs">
-                <CheckCircle2 size={18} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 uppercase tracking-tight leading-snug">
-                  ✓ ĐÃ HOÀN TẤT CHẤM CÔNG HÔM NAY
-                </div>
-                <div
-                  data-testid="checkin-completed-summary"
-                  className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-bold text-[#111C2D] dark:text-slate-100"
-                >
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                    <span>Vào: {checkInTimeShort || "--:--"}</span>
-                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                      ({checkInModeLabel})
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                    <span>Ra: {checkOutTimeShort || "--:--"}</span>
-                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                      ({checkOutModeLabel})
-                    </span>
-                  </span>
-                </div>
-              </div>
-            </div>
-            {(effectiveCode === "P" || effectiveCode === "KP_HALF") && (
-              <div className="text-xs font-bold text-[#0051CA] dark:text-sky-300">
-                📋 Kết hợp đơn {effectiveCode === "P" ? "nghỉ phép nửa ngày (có lương)" : "nghỉ không lương nửa ngày"}
-              </div>
-            )}
-            {todaySessionSummary && (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-600/50 text-emerald-800 dark:text-emerald-200 text-xs font-bold">
-                <span>Công thực tế hôm nay: {todaySessionSummary}</span>
-              </div>
-            )}
-            {effectiveToday?.field_note && (
-              <div className="text-xs font-semibold text-amber-800 dark:text-amber-200">
-                📍 Công trình: {effectiveToday.field_note}
-              </div>
-            )}
-          </div>
-        ) : hasCheckedIn || isWorkingInProgress ? (
-          /* TRẠNG THÁI 2 — ĐÃ CHẤM CÔNG VÀO, ĐANG TRONG CA LÀM VIỆC */
-          <div className="p-3.5 bg-sky-50/80 dark:bg-sky-950/40 space-y-1.5">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0 shadow-xs">
-                <CheckCircle2 size={18} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs sm:text-sm font-extrabold text-emerald-800 dark:text-emerald-300 uppercase tracking-tight leading-snug whitespace-normal break-words">
-                    {checkInTimeShort ? `✓ ĐÃ VÀO CA LÚC ${checkInTimeShort}` : "ĐANG LÀM VIỆC"}
-                  </span>
-                  <span
-                    data-testid="checked-in-mode-badge"
-                    className={`px-2 py-0.5 rounded-full text-xs font-extrabold ${
-                      checkInModeLabel === "Đi công trình"
-                        ? "bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
-                        : "bg-sky-100 dark:bg-sky-950/80 text-[#0051CA] dark:text-sky-200 border border-sky-300 dark:border-sky-700"
-                    }`}
-                  >
-                    {checkInModeLabel}
-                  </span>
-                  {isWorkingInProgress && (
-                    <span
-                      data-testid="checkin-working-status-badge"
-                      className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"
-                    >
-                      Đang làm việc
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs font-medium text-[#111C2D] dark:text-slate-200 leading-relaxed break-words mt-0.5">
-                  Đang trong ca làm việc tại{" "}
-                  <strong className="text-emerald-800 dark:text-emerald-300">
-                    {effectiveToday?.matched_location_name || effectiveToday?.location_name || checkInModeLabel}
-                  </strong>
-                  . Bấm <strong>Chấm công Ra (Tan ca)</strong> bên dưới khi kết thúc ca.
-                </p>
-                {(effectiveCode === "P" || effectiveCode === "KP_HALF") && (
-                  <p className="text-xs font-bold text-[#0051CA] dark:text-sky-300 mt-1 leading-snug">
-                    📋 Hôm nay nghỉ {effectiveCode === "P" ? "phép có lương" : "không lương"} nửa ngày — Hãy bấm Chấm công Ra khi xong ca.
-                  </p>
-                )}
-                {effectiveToday?.field_note && (
-                  <p className="text-xs font-semibold text-amber-800 dark:text-amber-200 mt-0.5">
-                    📍 Ghi chú: {effectiveToday.field_note}
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : effectiveCode === "P" || effectiveCode === "KP_HALF" ? (
-          <div className="p-3.5 bg-sky-50/85 dark:bg-sky-950/45 space-y-1">
-            <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-[#0051CA] text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
-                📋
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs sm:text-sm font-extrabold text-[#0051CA] dark:text-sky-200 leading-snug">
-                  {effectiveCode === "P"
-                    ? "📋 Hôm nay bạn nghỉ phép có lương nửa ngày (0,5 công)"
-                    : "📋 Hôm nay bạn nghỉ không lương nửa ngày"}
-                </div>
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                  Vẫn cần bấm Chấm công Vào &amp; Chấm công Ra cho ca làm việc còn lại.
-                </p>
-              </div>
-            </div>
-          </div>
-        ) : (
-          /* TRẠNG THÁI 1 — CHƯA CHẤM CÔNG VÀO */
-          <div className="p-3.5 flex items-start gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-[#FFE4E6] dark:bg-rose-950/70 text-[#E11D48] dark:text-rose-300 flex items-center justify-center shrink-0">
-              <Clock size={16} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-extrabold text-[#111C2D] dark:text-white leading-snug">
-                Chưa chấm công hôm nay
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                Chọn chế độ <strong>Tại văn phòng</strong> hoặc <strong>Đi công trình</strong> và bấm <strong>Chấm công Vào</strong> để bắt đầu ca.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Perforated Ticket Cutout Divider */}
-        <div className="sedinco-ticket-cutout">
-          <div className="w-full border-t-2 border-dashed border-slate-200 dark:border-slate-700" />
+      {/* SECTION 3: DAILY STATUS CARD (chỉ hiển thị khi có trạng thái thực tế/nghỉ phép/đã vào-ra ca) */}
+      {statusCardBody && (
+        <div
+          data-testid="checkin-effective-status-card"
+          data-effective-code={effectiveCode || (hasCheckedOut ? "DONE" : hasCheckedIn ? "IN_SHIFT" : "NONE")}
+          className="w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_6px_20px_-4px_rgba(17,28,45,0.06)] overflow-hidden"
+        >
+          {statusCardBody}
         </div>
-
-        {/* 2-Column Ticket Metadata Footer Strip */}
-        <div className="px-4 py-2.5 bg-[#F0F3FF]/65 dark:bg-slate-800/70 flex items-center justify-between gap-2 text-xs">
-          <div>
-            <span className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">
-              CA QUY ĐỊNH
-            </span>
-            <span className="font-extrabold text-[#111C2D] dark:text-white">
-              {effStart} – {effEnd}
-            </span>
-          </div>
-          <div className="text-right">
-            <span className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">
-              TRẠNG THÁI
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 font-extrabold ${
-                hasCheckedOut
-                  ? "text-[#16A34A] dark:text-emerald-300"
-                  : hasCheckedIn
-                  ? "text-[#0051CA] dark:text-sky-300"
-                  : "text-slate-700 dark:text-slate-200"
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  hasCheckedOut
-                    ? "bg-[#16A34A]"
-                    : hasCheckedIn
-                    ? "bg-[#0051CA]"
-                    : "bg-amber-500"
-                }`}
-              />
-              <span>
-                {isDayLockedByEffective
-                  ? liveTodayEffective?.note || "Đã chốt trạng thái hôm nay"
-                  : hasCheckedOut
-                  ? "Đã hoàn tất ca"
-                  : hasCheckedIn
-                  ? "Đang trong ca làm việc"
-                  : isWorkingInProgress
-                  ? "Đang làm việc"
-                  : "Chờ vào ca"}
-              </span>
-            </span>
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* SECTION 4: THANH CHUYỂN CHẾ ĐỘ (TẠI VĂN PHÒNG | ĐI CÔNG TRÌNH) + Ô GHI CHÚ TÙY CHỌN + NÚT CHẤM CÔNG ĐỒNG BỘ 3 TRẠNG THÁI */}
       {!isDayLockedByEffective && !hasCheckedOut && !isLockedPeriod && (
