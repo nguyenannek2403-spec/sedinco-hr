@@ -500,13 +500,6 @@ export default function OneTouchCheckIn({
       Promise.resolve()
         .then(() => fetchTodayStatus())
         .catch(() => {});
-      if (typeof window !== "undefined") {
-        try {
-          window.dispatchEvent(
-            new CustomEvent("sedinco:attendance-updated", { detail: { action: actualAction } })
-          );
-        } catch {}
-      }
       if (onCheckInSuccess) {
         try {
           onCheckInSuccess({ ...result, autoShiftMsg: serverMsg });
