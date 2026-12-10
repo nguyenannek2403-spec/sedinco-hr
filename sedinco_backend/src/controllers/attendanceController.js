@@ -27,11 +27,14 @@ class AttendanceController {
 
     async getTodayAttendance(req, res, next) {
         try {
-            const ma_nv = req.user ? req.user.ma_nv : null;
-            if (!ma_nv) {
+            if (!req.user) {
+                return res.status(401).json({ success: false, message: 'Yêu cầu đăng nhập!' });
+            }
+            const ma_nv = req.user.ma_nv || null;
+            if (!ma_nv && req.user.role !== 'admin') {
                 return res.status(401).json({ success: false, message: 'Yêu cầu đăng nhập tài khoản nhân viên!' });
             }
-            const data = await attendanceService.getTodayEffectiveStatus(ma_nv);
+            const data = await attendanceService.getTodayEffectiveStatus(ma_nv, null, req.user);
             return res.json({ success: true, data });
         } catch (err) {
             next(err);

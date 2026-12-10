@@ -473,6 +473,9 @@ class AuthService {
         if (role === 'accountant') {
             safeEmp.dynamic_permissions = await getAccountantPermissions();
         }
+        safeEmp.attendance_enabled = role === 'worker'
+            ? true
+            : (role === 'accountant' ? Boolean(safeEmp.dynamic_permissions?.accountant_manual_checkin) : false);
         
         const token = generateToken({
             id: emp.ma_nv,
@@ -614,6 +617,7 @@ class AuthService {
         safeAdmin.avatar_url = admin.avatar_url || null;
         safeAdmin.theme_preference = admin.theme_preference === 'dark' ? 'dark' : 'light';
         safeAdmin.font_scale = normalizeFontScale(admin.font_scale);
+        safeAdmin.attendance_enabled = false;
 
         const token = generateToken({
             id: admin.id,
@@ -1123,6 +1127,9 @@ class AuthService {
                 if (role === 'accountant') {
                     safe.dynamic_permissions = await getAccountantPermissions();
                 }
+                safe.attendance_enabled = role === 'worker'
+                    ? true
+                    : (role === 'accountant' ? Boolean(safe.dynamic_permissions?.accountant_manual_checkin) : false);
                 return safe;
             }
         }
@@ -1153,6 +1160,7 @@ class AuthService {
                 safeAdm.theme_preference = adm.theme_preference === 'dark' ? 'dark' : 'light';
                 safeAdm.font_scale = normalizeFontScale(adm.font_scale);
                 safeAdm.must_change_password = Boolean(adm.must_change_password);
+                safeAdm.attendance_enabled = false;
                 attachDbDeviceState(safeAdm, adm, true);
                 return safeAdm;
             }

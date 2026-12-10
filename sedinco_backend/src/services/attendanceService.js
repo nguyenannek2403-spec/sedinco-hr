@@ -20,6 +20,7 @@ const {
     getMonthDateBounds
 } = require('../utils/payrollCalculator');
 const {
+    getVietnamDateParts,
     getVietnamDateString,
     getDaysInMonth,
     getMonthlyStandardWorkdays,
@@ -1687,28 +1688,70 @@ class AttendanceService {
         };
     }
 
-    async getTodayEffectiveStatus(ma_nv, nowOverride = null) {
+    async getTodayEffectiveStatus(ma_nv, nowOverride = null, currentUser = null) {
         const refDate = nowOverride instanceof Date ? nowOverride : new Date();
-        const todayStr = getVietnamDateString(refDate);
+        const vnParts = getVietnamDateParts(refDate);
+        const todayStr = vnParts.dateStr;
         const [todayY, todayM] = todayStr.split('-').map(Number);
+        const serverNowMs = refDate.getTime();
+        const isTodaySunday = isSundayIsoDate(todayStr);
+
+        if (!ma_nv && currentUser && currentUser.role === 'admin') {
+            return {
+                date: todayStr,
+                role: 'admin',
+                excluded_admin: true,
+                attendance_enabled: false,
+                server_now_ms: serverNowMs,
+                server_date_vn: vnParts.dateStr,
+                server_time_vn: vnParts.timeStr,
+                today_record: null,
+                today_effective_status: computeTodayEffectiveStatus({ todayStr, todayLog: null, holidays: [] }),
+                is_period_locked: false,
+                alert_context: {
+                    attendance_enabled: false,
+                    reason: 'ADMIN_EXCLUDED',
+                    role: 'admin',
+                    date: todayStr,
+                    sessions: [],
+                    is_sunday: isTodaySunday,
+                    is_holiday: false
+                }
+            };
+        }
 
         const empRows = await query(
             "SELECT ma_nv, role, COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time FROM employees WHERE ma_nv = ? LIMIT 1",
             [ma_nv]
         ).catch(() => []);
         const empRow = (empRows && empRows[0]) ? empRows[0] : {};
-        if (empRow.role === 'admin') {
+        if (empRow.role === 'admin' || (currentUser && currentUser.role === 'admin' && !empRow.role)) {
             return {
                 date: todayStr,
+                role: 'admin',
                 excluded_admin: true,
+                attendance_enabled: false,
+                server_now_ms: serverNowMs,
+                server_date_vn: vnParts.dateStr,
+                server_time_vn: vnParts.timeStr,
                 today_record: null,
                 today_effective_status: computeTodayEffectiveStatus({ todayStr, todayLog: null, holidays: [] }),
-                is_period_locked: false
+                is_period_locked: false,
+                alert_context: {
+                    attendance_enabled: false,
+                    reason: 'ADMIN_EXCLUDED',
+                    role: 'admin',
+                    date: todayStr,
+                    sessions: [],
+                    is_sunday: isTodaySunday,
+                    is_holiday: false
+                }
             };
         }
 
+        const effectiveRole = empRow.role || (currentUser && currentUser.role) || 'worker';
         let accountantManualCheckin = null;
-        if (empRow.role === 'accountant') {
+        if (effectiveRole === 'accountant') {
             const perms = await getAccountantPermissions().catch(() => ({}));
             accountantManualCheckin = Boolean(perms?.accountant_manual_checkin);
             if (!accountantManualCheckin) {
@@ -1718,6 +1761,9 @@ class AttendanceService {
                 }).catch(() => null);
             }
         }
+        const attendanceEnabled = effectiveRole === 'worker'
+            ? true
+            : (effectiveRole === 'accountant' ? Boolean(accountantManualCheckin) : false);
 
         const [todayLogRows, holidays, csRows, lockRows] = await Promise.all([
             query(
@@ -1749,6 +1795,7 @@ class AttendanceService {
         ]);
 
         const cs = (csRows && csRows[0]) ? csRows[0] : {};
+        const reqEffects = await getApprovedRequestEffectsForDate(ma_nv, todayStr, query, cs).catch(() => createEmptyDateRequestEffect());
         const todayRaw = todayLogRows && todayLogRows[0] ? todayLogRows[0] : null;
         const todayRawModes = todayRaw ? parseAttendanceModes(todayRaw) : null;
         const today_record = todayRaw && (todayRaw.check_in_time || String(todayRaw.duration_status || '').toUpperCase().startsWith('ADMIN_ADJUSTED') || !['0', 'KL', 'KP', 'V', 'ABSENT'].includes(String(todayRaw.status || '').toUpperCase()))
@@ -1770,20 +1817,126 @@ class AttendanceService {
             holidays: holidays || []
         });
 
+        const hasMorningLeave = Boolean(
+            reqEffects.hasMorningPaidHalfLeave ||
+            reqEffects.hasApprovedUnpaidHalfMorning ||
+            reqEffects.hasMorningBusinessTrip
+        );
+        const hasAfternoonLeave = Boolean(
+            reqEffects.hasAfternoonPaidHalfLeave ||
+            reqEffects.hasApprovedUnpaidHalfAfternoon ||
+            reqEffects.hasAfternoonBusinessTrip
+        );
+        const hasApprovedFullLeave = Boolean(
+            reqEffects.hasFullPaidLeave ||
+            reqEffects.hasFullUnpaidLeave ||
+            reqEffects.hasBusinessTrip ||
+            (hasMorningLeave && hasAfternoonLeave)
+        );
+
         const empShiftCode = (empRow.shift_type && SHIFT_DEFINITIONS[empRow.shift_type])
             ? empRow.shift_type
             : 'FULL_DAY';
-        const schedule = resolveEmployeeWorkSchedule({ emp: empRow, cs, activeShiftCode: empShiftCode });
+        const schedule = resolveEmployeeWorkSchedule({
+            emp: empRow,
+            cs,
+            activeShiftCode: empShiftCode,
+            hasMorningHalfLeave: hasMorningLeave,
+            hasAfternoonHalfLeave: hasAfternoonLeave
+        });
+
+        const sessions = [];
+        if (!hasApprovedFullLeave) {
+            if (empShiftCode === 'FULL_DAY') {
+                const morningStart = (!hasMorningLeave && empRow.custom_start_time && String(empRow.custom_start_time).trim())
+                    ? normalizeTimeHHMM(empRow.custom_start_time, schedule.morningStartStr)
+                    : schedule.morningStartStr;
+                const afternoonEnd = (!hasAfternoonLeave && empRow.custom_end_time && String(empRow.custom_end_time).trim())
+                    ? normalizeTimeHHMM(empRow.custom_end_time, schedule.afternoonEndStr)
+                    : schedule.afternoonEndStr;
+                if (!hasMorningLeave) {
+                    sessions.push({
+                        key: 'MORNING',
+                        label: 'Ca sáng',
+                        start: morningStart,
+                        end: schedule.lunchStartStr
+                    });
+                }
+                if (!hasAfternoonLeave) {
+                    sessions.push({
+                        key: 'AFTERNOON',
+                        label: 'Ca chiều',
+                        start: schedule.lunchEndStr,
+                        end: afternoonEnd
+                    });
+                }
+            } else if (empShiftCode === 'MORNING_SHIFT') {
+                if (!hasMorningLeave) {
+                    sessions.push({
+                        key: 'MORNING',
+                        label: 'Ca sáng',
+                        start: schedule.workStartStr,
+                        end: schedule.workEndStr
+                    });
+                }
+            } else if (empShiftCode === 'AFTERNOON_SHIFT') {
+                if (!hasAfternoonLeave) {
+                    sessions.push({
+                        key: 'AFTERNOON',
+                        label: 'Ca chiều',
+                        start: schedule.workStartStr,
+                        end: schedule.workEndStr
+                    });
+                }
+            } else if (empShiftCode === 'NIGHT_SHIFT') {
+                sessions.push({
+                    key: 'NIGHT',
+                    label: 'Ca tối',
+                    start: schedule.workStartStr,
+                    end: schedule.workEndStr
+                });
+            }
+        }
+
+        const isPeriodLocked = Boolean(lockRows && lockRows[0] && lockRows[0].is_locked);
+        const shiftDef = SHIFT_DEFINITIONS[empShiftCode] || SHIFT_DEFINITIONS.FULL_DAY;
 
         return {
             date: todayStr,
+            role: effectiveRole,
             excluded_admin: false,
-            accountant_manual_checkin: empRow.role === 'accountant' ? Boolean(accountantManualCheckin) : null,
+            attendance_enabled: attendanceEnabled,
+            accountant_manual_checkin: effectiveRole === 'accountant' ? Boolean(accountantManualCheckin) : null,
+            server_now_ms: serverNowMs,
+            server_date_vn: vnParts.dateStr,
+            server_time_vn: vnParts.timeStr,
             today_record,
             today_effective_status,
-            is_period_locked: Boolean(lockRows && lockRows[0] && lockRows[0].is_locked),
+            is_period_locked: isPeriodLocked,
             effective_shift_start: schedule.workStartStr,
-            effective_shift_end: schedule.workEndStr
+            effective_shift_end: schedule.workEndStr,
+            alert_context: {
+                attendance_enabled: attendanceEnabled,
+                reason: attendanceEnabled ? 'ENABLED' : 'ACCOUNTANT_AUTO_ATTENDANCE',
+                role: effectiveRole,
+                date: todayStr,
+                shift_type: empShiftCode,
+                shift_label: shiftDef.label,
+                sessions,
+                grace_period_minutes: Number(cs.grace_period_minutes) || 0,
+                is_sunday: isTodaySunday,
+                is_holiday: Boolean(today_effective_status?.is_holiday),
+                holiday_name: today_effective_status?.holiday_name || null,
+                is_period_locked: isPeriodLocked,
+                has_approved_full_leave: hasApprovedFullLeave,
+                has_morning_leave: hasMorningLeave,
+                has_afternoon_leave: hasAfternoonLeave,
+                has_checked_in: Boolean(todayRaw && todayRaw.check_in_time),
+                has_checked_out: Boolean(todayRaw && todayRaw.check_out_time),
+                check_in_time: todayRaw?.check_in_time || null,
+                check_out_time: todayRaw?.check_out_time || null,
+                effective_code: today_effective_status?.effective_code || 'NONE'
+            }
         };
     }
 

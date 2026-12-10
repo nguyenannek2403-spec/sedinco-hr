@@ -572,6 +572,170 @@ async function runCase(id, name, fn) {
     );
   });
 
+  await runCase('FE-V75-ALERT-01', 'V75 TC4/TC5: Permission-gated real-time attendance alert engine, edge cases & SSR card', () => {
+    const engine = loadFrontendModule('src/utils/attendanceAlertEngine.js');
+    const CardMod = loadFrontendModule('src/components/RealtimeAttendanceAlertCard.jsx');
+    const RealtimeAttendanceAlertCard = CardMod.default || CardMod;
+
+    // 1) TC4: Role permission gating
+    assert.strictEqual(engine.canRoleUseAttendanceAlert({ role: 'worker' }), true, 'Worker always enabled');
+    assert.strictEqual(
+      engine.canRoleUseAttendanceAlert({ role: 'accountant', dynamic_permissions: { accountant_manual_checkin: false } }),
+      false,
+      'Accountant disabled when accountant_manual_checkin=false'
+    );
+    assert.strictEqual(
+      engine.canRoleUseAttendanceAlert({ role: 'accountant' }, { accountant_manual_checkin: true }),
+      true,
+      'Accountant enabled identically to worker when accountant_manual_checkin=true'
+    );
+    assert.strictEqual(
+      engine.canRoleUseAttendanceAlert({ role: 'admin', attendance_enabled: true }, { accountant_manual_checkin: true }),
+      false,
+      'Admin must NEVER show attendance alert'
+    );
+
+    const baseTodayData = {
+      attendance_enabled: true,
+      excluded_admin: false,
+      is_period_locked: false,
+      alert_context: {
+        attendance_enabled: true,
+        shift_type: 'FULL_DAY',
+        shift_label: 'Ca hành chính',
+        sessions: [
+          { key: 'MORNING', label: 'Ca sáng', start: '08:00', end: '12:00' },
+          { key: 'AFTERNOON', label: 'Ca chiều', start: '13:30', end: '17:30' }
+        ],
+        is_sunday: false,
+        is_holiday: false,
+        is_period_locked: false,
+        has_approved_full_leave: false,
+        has_checked_in: false,
+        has_checked_out: false,
+        effective_code: 'NONE'
+      }
+    };
+
+    const vnMs = (hh, mm, ss = 0) => Date.parse(`2026-12-10T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}+07:00`);
+    const worker = { role: 'worker', ma_nv: 'NV01' };
+    const accOff = { role: 'accountant', dynamic_permissions: { accountant_manual_checkin: false } };
+    const accOn = { role: 'accountant', dynamic_permissions: { accountant_manual_checkin: true } };
+    const admin = { role: 'admin', username: 'admin' };
+
+    // 2) TC5a: Upcoming shift countdown (07:50:00 -> 10 phút 00 giây) + 1s ticker progression
+    const up1 = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, nowMs: vnMs(7, 50, 0) });
+    assert.strictEqual(up1.visible, true);
+    assert.strictEqual(up1.state, 'UPCOMING');
+    assert(up1.title.includes('CA SÁNG 08:00'), `Expected shift title, got ${up1.title}`);
+    assert(up1.message.includes('Còn 10 phút 00 giây'), `Expected countdown message, got ${up1.message}`);
+    const up2 = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, nowMs: vnMs(7, 50, 1) });
+    assert(up2.message.includes('Còn 09 phút 59 giây'), `Expected 1s tick decrement, got ${up2.message}`);
+
+    // 3) TC5b: Late warning (08:15:30, no check-in -> 15 phút 30 giây)
+    const late = engine.evaluateRealtimeAttendanceAlert({ todayData: baseTodayData, user: worker, nowMs: vnMs(8, 15, 30) });
+    assert.strictEqual(late.visible, true);
+    assert.strictEqual(late.state, 'LATE');
+    assert.strictEqual(late.title, 'CẢNH BÁO TRỄ GIỜ CHẤM CÔNG');
+    assert(late.message.includes('15 phút 30 giây'), `Expected late duration, got ${late.message}`);
+
+    // 4) TC5c: Immediately after check-in -> late warning stops immediately
+    const checkedInData = {
+      ...baseTodayData,
+      today_record: { check_in_time: '08:16:00' },
+      alert_context: { ...baseTodayData.alert_context, has_checked_in: true, check_in_time: '08:16:00' }
+    };
+    const afterCi = engine.evaluateRealtimeAttendanceAlert({ todayData: checkedInData, user: worker, nowMs: vnMs(8, 16, 5) });
+    assert.strictEqual(afterCi.visible, false);
+    assert.strictEqual(afterCi.state, 'CHECKED_IN');
+
+    // 5) TC5d: Approved full-day leave, Sunday, and Public Holiday -> ZERO false alarms
+    const leaveData = { ...baseTodayData, alert_context: { ...baseTodayData.alert_context, has_approved_full_leave: true, sessions: [] } };
+    assert.strictEqual(engine.evaluateRealtimeAttendanceAlert({ todayData: leaveData, user: worker, nowMs: vnMs(8, 30, 0) }).visible, false, 'Approved leave must suppress alert');
+
+    const sundayData = { ...baseTodayData, alert_context: { ...baseTodayData.alert_context, is_sunday: true } };
+    assert.strictEqual(engine.evaluateRealtimeAttendanceAlert({ todayData: sundayData, user: worker, nowMs: vnMs(8, 30, 0) }).visible, false, 'Sunday must suppress alert');
+
+    const holidayData = { ...baseTodayData, alert_context: { ...baseTodayData.alert_context, is_holiday: true, effective_code: 'L' } };
+    assert.strictEqual(engine.evaluateRealtimeAttendanceAlert({ todayData: holidayData, user: worker, nowMs: vnMs(8, 30, 0) }).visible, false, 'Public holiday must suppress alert');
+
+    // 6) TC5e: 2-shift MISA half-day morning leave -> afternoon shift countdown & late alert only
+    const halfMorningLeaveData = {
+      ...baseTodayData,
+      alert_context: {
+        ...baseTodayData.alert_context,
+        has_morning_leave: true,
+        sessions: [{ key: 'AFTERNOON', label: 'Ca chiều', start: '13:30', end: '17:30' }]
+      }
+    };
+    assert.strictEqual(engine.evaluateRealtimeAttendanceAlert({ todayData: halfMorningLeaveData, user: worker, nowMs: vnMs(8, 15, 0) }).visible, false, 'Half-day morning leave must NOT warn during morning');
+    const pmUp = engine.evaluateRealtimeAttendanceAlert({ todayData: halfMorningLeaveData, user: worker, nowMs: vnMs(13, 20, 0) });
+    assert.strictEqual(pmUp.visible, true);
+    assert.strictEqual(pmUp.state, 'UPCOMING');
+    assert(pmUp.title.includes('CA CHIỀU 13:30') && pmUp.message.includes('Còn 10 phút 00 giây'));
+    const pmLate = engine.evaluateRealtimeAttendanceAlert({ todayData: halfMorningLeaveData, user: worker, nowMs: vnMs(13, 45, 0) });
+    assert.strictEqual(pmLate.visible, true);
+    assert.strictEqual(pmLate.state, 'LATE');
+    assert(pmLate.message.includes('15 phút 00 giây'));
+
+    // 7) SSR Hero Card rendering checks (Role gating + zero truncation + CTA)
+    const htmlWorkerLate = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(RealtimeAttendanceAlertCard, {
+        currentUser: worker,
+        initialTodayData: baseTodayData,
+        initialNowMs: vnMs(8, 15, 30),
+        onActionClick: () => {}
+      })
+    );
+    assert(htmlWorkerLate.includes('CẢNH BÁO TRỄ GIỜ CHẤM CÔNG') && htmlWorkerLate.includes('15 phút 30 giây'), 'Worker renders red LATE hero card');
+    assert(htmlWorkerLate.includes('Chấm công vào ca ngay') && htmlWorkerLate.includes('whitespace-normal break-words'), 'Hero card uses full-wrap senior-friendly typography & CTA');
+    assert(!htmlWorkerLate.includes('truncate') && !htmlWorkerLate.includes('line-clamp'), 'Hero card must not truncate text');
+
+    const htmlAccOn = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(RealtimeAttendanceAlertCard, {
+        currentUser: accOn,
+        dynamicPermissions: { accountant_manual_checkin: true },
+        initialTodayData: baseTodayData,
+        initialNowMs: vnMs(7, 50, 0),
+        onActionClick: () => {}
+      })
+    );
+    assert(htmlAccOn.includes('SẮP TỚI GIỜ LÀM VIỆC') && htmlAccOn.includes('Còn 10 phút 00 giây'), 'Enabled Accountant renders UPCOMING hero card identically to Worker');
+
+    const htmlAccOff = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(RealtimeAttendanceAlertCard, {
+        currentUser: accOff,
+        dynamicPermissions: { accountant_manual_checkin: false },
+        initialTodayData: baseTodayData,
+        initialNowMs: vnMs(8, 15, 30),
+        onActionClick: () => {}
+      })
+    );
+    assert.strictEqual(htmlAccOff, '', 'Disabled Accountant must render nothing');
+
+    const htmlAdmin = ReactDOMServer.renderToStaticMarkup(
+      React.createElement(RealtimeAttendanceAlertCard, {
+        currentUser: admin,
+        initialTodayData: baseTodayData,
+        initialNowMs: vnMs(8, 15, 30),
+        onActionClick: () => {}
+      })
+    );
+    assert.strictEqual(htmlAdmin, '', 'Admin must render nothing');
+
+    // 8) Verify interval cleanup and dashboard integration
+    const cardSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/RealtimeAttendanceAlertCard.jsx'), 'utf8');
+    const workerDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/worker/WorkerDashboard.jsx'), 'utf8');
+    const desktopDashSrc = fs.readFileSync(path.join(frontendRoot, 'src/views/desktop/DesktopDashboard.jsx'), 'utf8');
+    assert(cardSrc.includes('clearInterval(timerId)') && cardSrc.includes('server_now_ms'), 'RealtimeAttendanceAlertCard must sync server clock & clearInterval on unmount');
+    assert(workerDashSrc.includes('<RealtimeAttendanceAlertCard'), 'WorkerDashboard must mount RealtimeAttendanceAlertCard');
+    assert(
+      desktopDashSrc.includes('resolvedRole === ROLES.ACCOUNTANT && Boolean(effectiveDynamicPerms?.accountant_manual_checkin)') &&
+        desktopDashSrc.includes('<RealtimeAttendanceAlertCard'),
+      'DesktopDashboard must mount RealtimeAttendanceAlertCard strictly gated on Accountant manual check-in permission'
+    );
+  });
+
   console.table(results);
   const failed = results.filter((r) => r.status === 'FAIL');
   if (failed.length > 0) {

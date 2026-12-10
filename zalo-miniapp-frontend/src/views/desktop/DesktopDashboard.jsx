@@ -11,6 +11,7 @@ import WorkerProfileTab from "../worker/WorkerProfileTab";
 import WorkerHistoryTab from "../worker/WorkerHistoryTab";
 import WorkerRequestsTab from "../worker/WorkerRequestsTab";
 import OneTouchCheckIn from "../../components/OneTouchCheckIn";
+import RealtimeAttendanceAlertCard from "../../components/RealtimeAttendanceAlertCard";
 import SmartLeaveRequestModal from "../../components/SmartLeaveRequestModal";
 import SalarySlipModal from "../../components/SalarySlipModal";
 import { getDefaultTabForRole, isTabAllowedForRole, ROLES, ROLE_LABELS } from "../../constants/roles";
@@ -332,6 +333,24 @@ export default function DesktopDashboard({
     });
   }, [navigateToTarget, fetchAlertsSummary, resolvedRole, selectedMonth, selectedYear, effectiveDynamicPerms]);
 
+  const handleQuickAttendanceFromAlert = useCallback(() => {
+    if (resolvedRole !== ROLES.ACCOUNTANT || !effectiveDynamicPerms?.accountant_manual_checkin) return;
+    setCurrentTab("my_attendance");
+    setMyAttendanceSubTab("attendance");
+    setIsMobileMenuOpen(false);
+    if (typeof window !== "undefined" && typeof document !== "undefined") {
+      window.setTimeout(() => {
+        const btn = document.getElementById("btn-start-checkin");
+        if (btn) {
+          try {
+            btn.scrollIntoView({ behavior: "smooth", block: "center" });
+            btn.focus({ preventScroll: true });
+          } catch {}
+        }
+      }, 100);
+    }
+  }, [resolvedRole, effectiveDynamicPerms?.accountant_manual_checkin]);
+
   const mgmtInitialFilter = focusTarget?.category === "device" ? "alerts" : "all";
   const RoleLayout = resolvedRole === ROLES.ACCOUNTANT ? AccountantLayout : AdminLayout;
 
@@ -400,6 +419,17 @@ export default function DesktopDashboard({
           />
         }
       >
+        {resolvedRole === ROLES.ACCOUNTANT && Boolean(effectiveDynamicPerms?.accountant_manual_checkin) && (
+          <div className="mb-4 max-w-2xl mx-auto empty:hidden">
+            <RealtimeAttendanceAlertCard
+              currentUser={currentUser}
+              dynamicPermissions={effectiveDynamicPerms}
+              refreshSignal={refreshTick}
+              onActionClick={handleQuickAttendanceFromAlert}
+            />
+          </div>
+        )}
+
         <div key={effectiveTab} className="animate-tab-enter">
           <Suspense
             fallback={

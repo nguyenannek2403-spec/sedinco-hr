@@ -686,6 +686,128 @@ async function runApiCase(id, name, fn) {
             await query("DELETE FROM employees WHERE ma_nv IN ('TEST_V75_A', 'TEST_V75_B')");
         });
 
+        // 19. V75 TC4 & TC5: Permission-gated real-time attendance alert context across Worker / Accountant (off vs on) / Admin + Leave & Check-in suppression
+        await runApiCase('REG-V75-E2E-ALERT-ROLE-PERMS', 'V75 TC4/TC5: Real-time attendance alert payload gated by role permissions, leave and check-in', async () => {
+            const { getVietnamDateString } = require(path.join(backendRoot, 'src/utils/timeHelper'));
+            const todayIso = getVietnamDateString(new Date());
+            const prevPermRes = await harness.request('GET', '/settings/accountant-permissions', { token: adminToken });
+            const prevManual = Boolean(
+                Array.isArray(prevPermRes.body?.data)
+                    ? prevPermRes.body.data.find((p) => p.permission_key === 'accountant_manual_checkin')?.is_enabled
+                    : prevPermRes.body?.data?.accountant_manual_checkin
+            );
+
+            try {
+                // 1) Worker always has attendance_enabled = true + server_now_ms + shift sessions
+                const wTok = await harness.tokenFor('TEST_REG_W1');
+                const wMe = await harness.request('GET', '/me', { token: wTok });
+                assert.strictEqual(wMe.status, 200);
+                assert.strictEqual(wMe.body?.data?.attendance_enabled, true, 'Worker /me must have attendance_enabled=true');
+
+                const wToday = await harness.request('GET', '/attendance/today', { token: wTok });
+                assert.strictEqual(wToday.status, 200);
+                assert.strictEqual(wToday.body?.data?.attendance_enabled, true, 'Worker /attendance/today must enable alert');
+                assert(Math.abs(Number(wToday.body?.data?.server_now_ms) - Date.now()) < 15000, 'server_now_ms must be synchronized with server time');
+                assert.strictEqual(wToday.body?.data?.alert_context?.attendance_enabled, true);
+                assert(Array.isArray(wToday.body?.data?.alert_context?.sessions) && wToday.body.data.alert_context.sessions.length >= 1, 'Worker must receive shift sessions');
+
+                // 2) Accountant when accountant_manual_checkin is OFF -> attendance_enabled MUST be false
+                await harness.request('PUT', '/settings/accountant-permissions', {
+                    token: adminToken,
+                    body: { permissions: { accountant_manual_checkin: false } }
+                });
+                const ktMeOff = await harness.request('GET', '/me', { token: ktToken });
+                assert.strictEqual(ktMeOff.status, 200);
+                assert.strictEqual(ktMeOff.body?.data?.attendance_enabled, false, 'Accountant with manual check-in OFF must have attendance_enabled=false');
+
+                const ktTodayOff = await harness.request('GET', '/attendance/today', { token: ktToken });
+                assert.strictEqual(ktTodayOff.status, 200);
+                assert.strictEqual(ktTodayOff.body?.data?.attendance_enabled, false, 'Accountant /attendance/today must disable alert when permission is OFF');
+                assert.strictEqual(ktTodayOff.body?.data?.alert_context?.attendance_enabled, false);
+
+                // 3) Admin turns ON accountant_manual_checkin -> Accountant receives full real-time alert context identical to Worker
+                const enableRes = await harness.request('PUT', '/settings/accountant-permissions', {
+                    token: adminToken,
+                    body: { permissions: { accountant_manual_checkin: true } }
+                });
+                assert.strictEqual(enableRes.status, 200);
+
+                const ktMeOn = await harness.request('GET', '/me', { token: ktToken });
+                assert.strictEqual(ktMeOn.status, 200);
+                assert.strictEqual(ktMeOn.body?.data?.attendance_enabled, true, 'Accountant with manual check-in ON must have attendance_enabled=true');
+                assert.strictEqual(ktMeOn.body?.data?.dynamic_permissions?.accountant_manual_checkin, true);
+
+                const ktTodayOn = await harness.request('GET', '/attendance/today', { token: ktToken });
+                assert.strictEqual(ktTodayOn.status, 200);
+                assert.strictEqual(ktTodayOn.body?.data?.attendance_enabled, true, 'Accountant /attendance/today must enable alert when permission is ON');
+                assert.strictEqual(ktTodayOn.body?.data?.alert_context?.attendance_enabled, true);
+                assert(Array.isArray(ktTodayOn.body?.data?.alert_context?.sessions) && ktTodayOn.body.data.alert_context.sessions.length >= 1, 'Enabled Accountant must receive shift sessions');
+
+                // 4) Admin NEVER receives worker attendance alert
+                const admMe = await harness.request('GET', '/me', { token: adminToken });
+                assert.strictEqual(admMe.status, 200);
+                assert.strictEqual(admMe.body?.data?.attendance_enabled, false, 'Admin /me must have attendance_enabled=false');
+
+                const admToday = await harness.request('GET', '/attendance/today', { token: adminToken });
+                assert.strictEqual(admToday.status, 200, `Admin /attendance/today should return 200 excluded payload, got ${admToday.status}`);
+                assert.strictEqual(admToday.body?.data?.excluded_admin, true);
+                assert.strictEqual(admToday.body?.data?.attendance_enabled, false);
+                assert.strictEqual(admToday.body?.data?.alert_context?.attendance_enabled, false);
+
+                // 5) Approved full-day leave suppresses alert_context (has_approved_full_leave = true, sessions = [])
+                await harness.request('POST', '/employees', {
+                    token: adminToken,
+                    body: { ma_nv: 'TEST_V75_LEAVE', ho_ten: 'Le Van Nghi Phep V75', phone: '0977551109', role: 'worker', luong_cb: 11000000 }
+                });
+                const leaveTok = await harness.tokenFor('TEST_V75_LEAVE');
+                await query(
+                    `INSERT INTO requests (employee_id, request_type, request_date, start_datetime, end_datetime, shift_scope, estimated_units, reason, status, approved_by)
+                     VALUES ('TEST_V75_LEAVE', 'leave', ?, ?, ?, 'FULL_DAY', 1, 'Nghi phep nam V75', 'approved', 'admin')`,
+                    [todayIso, `${todayIso} 08:00:00`, `${todayIso} 17:30:00`]
+                );
+                const leaveToday = await harness.request('GET', '/attendance/today', { token: leaveTok });
+                assert.strictEqual(leaveToday.status, 200);
+                assert.strictEqual(leaveToday.body?.data?.alert_context?.has_approved_full_leave, true, 'Approved full-day leave must set has_approved_full_leave=true');
+                assert.deepStrictEqual(leaveToday.body?.data?.alert_context?.sessions, [], 'Approved full-day leave must have zero active shift sessions');
+
+                // 6) Check-in flips has_checked_in from false -> true immediately
+                await harness.request('POST', '/employees', {
+                    token: adminToken,
+                    body: { ma_nv: 'TEST_V75_CI', ho_ten: 'Pham Thi Cham Cong V75', phone: '0977551110', role: 'worker', luong_cb: 11000000 }
+                });
+                const ciTok = await harness.tokenFor('TEST_V75_CI');
+                const beforeCi = await harness.request('GET', '/attendance/today', { token: ciTok });
+                assert.strictEqual(beforeCi.status, 200);
+                assert.strictEqual(beforeCi.body?.data?.alert_context?.has_checked_in, false);
+
+                const co = await harness.request('GET', '/company', { token: ciTok });
+                const branch = co.body.data.allowed_locations[0];
+                const ciRes = await harness.request('POST', '/attendance/check-in', {
+                    token: ciTok,
+                    body: {
+                        lat: branch.lat,
+                        lng: branch.lng,
+                        client_nonce: 'v75_alert_ci_' + crypto.randomUUID(),
+                        work_location_type: 'OFFICE'
+                    }
+                });
+                assert.strictEqual(ciRes.status, 200, `Check-in failed: ${ciRes.status} ${JSON.stringify(ciRes.body)}`);
+
+                const afterCi = await harness.request('GET', '/attendance/today', { token: ciTok });
+                assert.strictEqual(afterCi.status, 200);
+                assert.strictEqual(afterCi.body?.data?.alert_context?.has_checked_in, true, 'After check-in, alert_context.has_checked_in must immediately become true');
+                assert(Boolean(afterCi.body?.data?.today_record?.check_in_time), 'today_record.check_in_time must be present');
+            } finally {
+                await harness.request('PUT', '/settings/accountant-permissions', {
+                    token: adminToken,
+                    body: { permissions: { accountant_manual_checkin: prevManual } }
+                }).catch(() => {});
+                await query("DELETE FROM requests WHERE employee_id IN ('TEST_V75_LEAVE', 'TEST_V75_CI')").catch(() => {});
+                await query("DELETE FROM attendance_logs WHERE employee_id IN ('TEST_V75_LEAVE', 'TEST_V75_CI')").catch(() => {});
+                await query("DELETE FROM employees WHERE ma_nv IN ('TEST_V75_LEAVE', 'TEST_V75_CI')").catch(() => {});
+            }
+        });
+
         console.table(results);
         const failed = results.filter((r) => r.status === 'FAIL');
         if (failed.length > 0) {
