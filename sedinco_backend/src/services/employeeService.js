@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { query } = require('../config/db');
+const { query, withTransaction } = require('../config/db');
 const { SAFE_EMPLOYEE_FIELDS, resolveUserRole, logAuditEvent, invalidateUserCache, getAccountantPermissions } = require('../middlewares/authMiddleware');
 const { sanitizeBankCardInput } = require('../utils/bankValidator');
 const { sanitizeAvatarInput } = require('../utils/avatarValidator');
@@ -98,14 +98,6 @@ function normalizeOptionalTime(rawVal, label = 'Giờ làm việc riêng') {
         throw error;
     }
     return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-}
-
-let allowanceSchemaReady = false;
-async function ensureAllowanceSchema() {
-    if (allowanceSchemaReady) return;
-    allowanceSchemaReady = true;
-    await query("ALTER TABLE employees ADD COLUMN custom_allowances TEXT NULL").catch(() => {});
-    await query("ALTER TABLE company_settings ADD COLUMN allowance_presets TEXT NULL").catch(() => {});
 }
 
 function parseCleanIntegerAmount(rawVal, fieldName = 'số tiền', { strict = true } = {}) {
@@ -321,13 +313,14 @@ function stripSensitiveCompensationFields(record) {
 
 class EmployeeService {
     async getAllEmployees(pagination = {}, current_user = null) {
-        await ensureAllowanceSchema();
         const maskSensitive = await shouldMaskCompensationFields(current_user);
         const limit = Math.min(200, Math.max(1, parseInt(pagination.limit, 10) || 200));
         const page = Math.max(1, parseInt(pagination.page, 10) || 1);
         const offset = (page - 1) * limit;
+        const includeDeleted = Boolean(pagination && pagination.includeDeleted);
 
-        const sql = `SELECT ${SAFE_EMPLOYEE_FIELDS} FROM employees ORDER BY ma_nv ASC LIMIT ? OFFSET ?`;
+        const whereClause = includeDeleted ? '' : 'WHERE deleted_at IS NULL ';
+        const sql = `SELECT ${SAFE_EMPLOYEE_FIELDS} FROM employees ${whereClause}ORDER BY ma_nv ASC LIMIT ? OFFSET ?`;
         const results = (await query(sql, [limit, offset])) || [];
         const { monthlyQuota, usageByEmp } = await fetchCurrentMonthPaidLeaveUsageMap(results.map((r) => r.ma_nv));
         return results.map((r) => {
@@ -337,7 +330,6 @@ class EmployeeService {
     }
 
     async getEmployeeById(ma_nv, current_user = null) {
-        await ensureAllowanceSchema();
         const maskSensitive = await shouldMaskCompensationFields(current_user);
         const sql = `SELECT ${SAFE_EMPLOYEE_FIELDS} FROM employees WHERE ma_nv = ? LIMIT 1`;
         const results = await query(sql, [ma_nv]);
@@ -348,7 +340,6 @@ class EmployeeService {
     }
 
     async createEmployee(data, current_user = null) {
-        await ensureAllowanceSchema();
         const {
             ma_nv, ho_ten, ngay_sinh, dien_thoai, phone, login_username, email, chuc_danh, department, role,
             ngay_bat_dau_lam, ngay_chinh_thuc, luong_cb,
@@ -497,7 +488,6 @@ class EmployeeService {
     }
 
     async updateEmployee(id, data, current_user = null, { stagedAvatarFiles = [], stagedDocumentFiles = [], uploadMeta = null } = {}) {
-        await ensureAllowanceSchema();
         const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim() : '';
         const isActorAdmin = Boolean(current_user && current_user.role === 'admin');
         const targetRows = await query(
@@ -1095,33 +1085,60 @@ class EmployeeService {
             err.code = 'FORBIDDEN';
             throw err;
         }
-        const existingRows = await query('SELECT ma_nv, role, avatar_url FROM employees WHERE ma_nv = ? LIMIT 1', [id]);
-        if (!existingRows || existingRows.length === 0) {
-            const err = new Error('Không tìm thấy nhân viên!');
-            err.statusCode = 404;
-            throw err;
-        }
-        if (current_user && !isActorAdmin && existingRows[0].role === 'admin') {
-            const err = new Error('Bạn không có quyền xóa tài khoản Quản trị viên!');
-            err.statusCode = 403;
-            err.code = 'FORBIDDEN';
-            throw err;
-        }
-        const previousAvatarUrl = existingRows[0].avatar_url || null;
 
-        const delRes = await query('DELETE FROM employees WHERE ma_nv=?', [id]);
-        if (!delRes || delRes.affectedRows === 0) {
-            const err = new Error('Không tìm thấy nhân viên!');
-            err.statusCode = 404;
-            throw err;
-        }
+        const outcome = await withTransaction(async (txQuery) => {
+            const existingRows = await txQuery(
+                'SELECT ma_nv, role, avatar_url, deleted_at FROM employees WHERE ma_nv = ? LIMIT 1 FOR UPDATE',
+                [id]
+            );
+            if (!existingRows || existingRows.length === 0) {
+                const err = new Error('Không tìm thấy nhân viên!');
+                err.statusCode = 404;
+                throw err;
+            }
+            if (current_user && !isActorAdmin && existingRows[0].role === 'admin') {
+                const err = new Error('Bạn không có quyền xóa tài khoản Quản trị viên!');
+                err.statusCode = 403;
+                err.code = 'FORBIDDEN';
+                throw err;
+            }
+
+            const [attRows, logRows, reqRows, dispRows] = await Promise.all([
+                txQuery('SELECT 1 FROM attendance WHERE ma_nv = ? LIMIT 1', [id]),
+                txQuery('SELECT 1 FROM attendance_logs WHERE employee_id = ? LIMIT 1', [id]),
+                txQuery('SELECT 1 FROM requests WHERE employee_id = ? LIMIT 1', [id]),
+                txQuery('SELECT 1 FROM payroll_disputes WHERE ma_nv = ? LIMIT 1', [id])
+            ]);
+            const hasHistory =
+                (attRows && attRows.length > 0) ||
+                (logRows && logRows.length > 0) ||
+                (reqRows && reqRows.length > 0) ||
+                (dispRows && dispRows.length > 0);
+
+            if (hasHistory) {
+                await txQuery(
+                    "UPDATE employees SET deleted_at = NOW(), status = 'inactive', is_locked = 1, token_version = COALESCE(token_version, 1) + 1 WHERE ma_nv = ?",
+                    [id]
+                );
+                return { soft_deleted: true, previousAvatarUrl: existingRows[0].avatar_url || null };
+            }
+
+            const delRes = await txQuery('DELETE FROM employees WHERE ma_nv = ?', [id]);
+            if (!delRes || delRes.affectedRows === 0) {
+                const err = new Error('Không tìm thấy nhân viên!');
+                err.statusCode = 404;
+                throw err;
+            }
+            return { soft_deleted: false, previousAvatarUrl: existingRows[0].avatar_url || null };
+        });
+
         invalidateUserCache(id);
 
-        if (previousAvatarUrl) {
+        if (!outcome.soft_deleted && outcome.previousAvatarUrl) {
             try {
                 const mediaLifecycleService = require('./mediaLifecycleService');
                 await mediaLifecycleService.handleMediaReplacement({
-                    oldMediaRef: previousAvatarUrl,
+                    oldMediaRef: outcome.previousAvatarUrl,
                     newMediaRef: null,
                     actor: current_user
                 });
@@ -1136,11 +1153,18 @@ class EmployeeService {
                 actor_role: current_user.role || 'admin',
                 action: 'DELETE_EMPLOYEE',
                 resource: 'employees',
-                details: { ma_nv: id }
+                details: { ma_nv: id, soft_deleted: outcome.soft_deleted }
             });
         }
 
-        return { success: true };
+        return {
+            success: true,
+            soft_deleted: outcome.soft_deleted,
+            ma_nv: id,
+            ...(outcome.soft_deleted
+                ? { message: 'Nhân viên đã có dữ liệu lịch sử công/lương nên được chuyển sang lưu trữ (ẩn khỏi danh sách hoạt động).' }
+                : {})
+        };
     }
 
     /**

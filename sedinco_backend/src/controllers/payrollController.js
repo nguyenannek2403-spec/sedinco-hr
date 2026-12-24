@@ -79,13 +79,18 @@ class PayrollController {
         try {
             const month = req.body?.month || req.query?.month;
             const year = req.body?.year || req.query?.year;
+            const m = parseInt(month, 10) || (new Date().getMonth() + 1);
+            const y = parseInt(year, 10) || new Date().getFullYear();
+            const attendanceService = require('../services/attendanceService');
+            await attendanceService.ensureAccountantAutoAttendanceForPeriod(m, y).catch(() => {});
+            await attendanceService.ensurePastUnclosedCheckinsSettled(m, y).catch(() => {});
             await payrollService.autoResolveSalaryDisputes({
-                month,
-                year,
-                resolved_note: `Quản trị viên / Kế toán đã tính toán lại bảng lương Tháng ${month}/${year}`,
+                month: m,
+                year: y,
+                resolved_note: `Quản trị viên / Kế toán đã tính toán lại bảng lương Tháng ${m}/${y}`,
                 current_user: req.user
             }).catch(() => {});
-            const data = await payrollService.calculateMonthlyPayroll(month, year, { exportAll: true });
+            const data = await payrollService.calculateMonthlyPayroll(m, y, { exportAll: true });
             return res.json({ success: true, message: 'Tính toán bảng lương thành công!', data });
         } catch (err) {
             next(err);

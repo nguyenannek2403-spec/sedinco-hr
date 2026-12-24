@@ -8,6 +8,9 @@ const {
     requirePermission, 
     requireRole 
 } = require('../middlewares/authMiddleware');
+const { createRateLimiter } = require('../middlewares/rateLimitMiddleware');
+
+const employeeWriteLimiter = createRateLimiter({ scope: 'employee_write', windowSeconds: 60, maxRequests: 60 });
 
 // 1. Xem danh sách nhân viên (Yêu cầu permission: employee_view)
 router.get('/', authenticateToken, requirePermission('employee_view'), (req, res, next) => employeeController.getEmployees(req, res, next));
@@ -31,10 +34,10 @@ router.put('/:id/permissions', authenticateToken, requireRole(['admin']), (req, 
 router.get('/:id', authenticateToken, requirePermission('employee_view'), (req, res, next) => employeeController.getEmployeeById(req, res, next));
 
 // 3. Thêm mới nhân sự (Yêu cầu permission: employee_create)
-router.post('/', authenticateToken, requirePermission('employee_create'), (req, res, next) => employeeController.createEmployee(req, res, next));
+router.post('/', authenticateToken, requirePermission('employee_create'), employeeWriteLimiter, (req, res, next) => employeeController.createEmployee(req, res, next));
 
 // 4. Thay đổi phân quyền vai trò Role (Chỉ Quản trị viên - Admin)
-router.put('/:ma_nv/role', authenticateToken, requireRole(['admin']), (req, res, next) => employeeController.updateEmployeeRole(req, res, next));
+router.put('/:ma_nv/role', authenticateToken, requireRole(['admin']), employeeWriteLimiter, (req, res, next) => employeeController.updateEmployeeRole(req, res, next));
 router.put('/:ma_nv/shift', authenticateToken, requirePermission('shift_manage'), (req, res, next) => employeeController.updateEmployeeShift(req, res, next));
 
 // 4.1 Phê duyệt đổi thiết bị cho nhân viên (Chỉ Admin)
@@ -53,15 +56,15 @@ router.put('/:ma_nv/device-binding-mode', authenticateToken, requireRole(['admin
 router.post('/:ma_nv/resolve-devices', authenticateToken, requireRole(['admin']), (req, res, next) => employeeController.resolveDevices(req, res, next));
 
 // 5. Khóa hoặc kích hoạt lại tài khoản nhân viên (Yêu cầu permission: employee_status_manage)
-router.put('/:ma_nv/status', authenticateToken, requirePermission('employee_status_manage'), (req, res, next) => employeeController.updateEmployeeStatus(req, res, next));
-router.post('/:id/toggle-lock', authenticateToken, requirePermission('employee_status_manage'), (req, res, next) => employeeController.updateEmployeeStatus(req, res, next));
+router.put('/:ma_nv/status', authenticateToken, requirePermission('employee_status_manage'), employeeWriteLimiter, (req, res, next) => employeeController.updateEmployeeStatus(req, res, next));
+router.post('/:id/toggle-lock', authenticateToken, requirePermission('employee_status_manage'), employeeWriteLimiter, (req, res, next) => employeeController.updateEmployeeStatus(req, res, next));
 
 // 6. Cập nhật hồ sơ nhân sự (Yêu cầu permission: employee_edit, hỗ trợ multipart/form-data)
-router.put('/:id', authenticateToken, requirePermission('employee_edit'), (req, res, next) => employeeController.updateEmployee(req, res, next));
-router.post('/:ma_nv/documents', authenticateToken, requirePermission('employee_edit'), (req, res, next) => employeeController.uploadEmployeeDocuments(req, res, next));
+router.put('/:id', authenticateToken, requirePermission('employee_edit'), employeeWriteLimiter, (req, res, next) => employeeController.updateEmployee(req, res, next));
+router.post('/:ma_nv/documents', authenticateToken, requirePermission('employee_edit'), employeeWriteLimiter, (req, res, next) => employeeController.uploadEmployeeDocuments(req, res, next));
 
 // 7. Xóa hồ sơ nhân sự (Yêu cầu permission: employee_delete)
-router.delete('/:id', authenticateToken, requirePermission('employee_delete'), (req, res, next) => employeeController.deleteEmployee(req, res, next));
+router.delete('/:id', authenticateToken, requirePermission('employee_delete'), employeeWriteLimiter, (req, res, next) => employeeController.deleteEmployee(req, res, next));
 
 // 8. B2 (G5): Kích hoạt đổi mật khẩu theo đợt (Chỉ Admin)
 router.post('/staged-force-password', authenticateToken, requireRole(['admin']), (req, res, next) => employeeController.stagedForcePasswordChange(req, res, next));

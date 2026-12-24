@@ -49,6 +49,7 @@ async function initDatabase() {
         await query("ALTER TABLE employees ADD COLUMN last_login_device_id VARCHAR(128) NULL").catch(() => {});
         await query("ALTER TABLE employees ADD COLUMN last_login_device_name VARCHAR(255) NULL").catch(() => {});
         await query("ALTER TABLE employees ADD COLUMN last_login_at DATETIME NULL").catch(() => {});
+        await query("ALTER TABLE employees ADD COLUMN deleted_at DATETIME NULL").catch(() => {});
         
         // Migrate dữ liệu role ban đầu từ chức danh (CHỈ thực hiện một lần khi role chưa được thiết lập)
         await query(`
@@ -742,6 +743,8 @@ async function initDatabase() {
         await query("CREATE INDEX idx_att_logs_emp_date ON attendance_logs (employee_id, record_date)").catch(() => {});
         await query("CREATE INDEX idx_att_emp_period ON attendance (ma_nv, nam, thang)").catch(() => {});
         await query("CREATE INDEX idx_att_confirm_status ON attendance (salary_confirm_status, nam, thang)").catch(() => {});
+        await query("CREATE INDEX idx_att_dispute_period ON attendance (dispute_status, nam, thang)").catch(() => {});
+        await query("CREATE INDEX idx_att_pay_period ON attendance (nam, thang, payment_status)").catch(() => {});
         await query("CREATE INDEX idx_req_emp_status ON requests (employee_id, status, created_at)").catch(() => {});
         await query("CREATE INDEX idx_req_status_created ON requests (status, created_at)").catch(() => {});
         await query("CREATE INDEX idx_ot_status ON ot_registrations (status)").catch(() => {});
@@ -1123,6 +1126,13 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
         { name: 'linked_request_ids', definition: 'VARCHAR(255) NULL' }
     ]);
 
+    await ensureTableColumns('attendance', [
+        { name: 'dispute_status', definition: 'VARCHAR(20) NULL' },
+        { name: 'payment_status', definition: "VARCHAR(20) DEFAULT 'UNPAID'" }
+    ]);
+    await ensureTableIndex('attendance', 'idx_att_dispute_period', 'dispute_status, nam, thang');
+    await ensureTableIndex('attendance', 'idx_att_pay_period', 'nam, thang, payment_status');
+
     // 4. Bảng company_settings
     await ensureTableColumns('company_settings', [
         { name: 'late_policy_type', definition: "VARCHAR(30) DEFAULT 'PER_MINUTE'" },
@@ -1168,7 +1178,8 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
         { name: 'phone', definition: 'VARCHAR(30) NULL' },
         { name: 'login_username', definition: 'VARCHAR(100) NULL' },
         { name: 'theme_preference', definition: "VARCHAR(15) NOT NULL DEFAULT 'light'" },
-        { name: 'custom_allowances', definition: 'TEXT NULL' }
+        { name: 'custom_allowances', definition: 'TEXT NULL' },
+        { name: 'deleted_at', definition: 'DATETIME NULL' }
     ]);
 
     if (existingTables.has('users')) {

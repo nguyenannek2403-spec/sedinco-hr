@@ -428,7 +428,7 @@ class AuthService {
         }
 
         // Kiểm tra xem tài khoản có bị tạm khóa bởi Quản trị viên hay không (sau khi xác thực mật khẩu)
-        const isBlocked = emp.status === 'inactive' || emp.status === 'locked' || emp.is_locked === 1 || emp.is_locked === true;
+        const isBlocked = emp.status === 'inactive' || emp.status === 'locked' || emp.is_locked === 1 || emp.is_locked === true || Boolean(emp.deleted_at);
         if (isBlocked) {
             return {
                 success: false,

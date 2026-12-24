@@ -19,6 +19,7 @@ const {
     classifyEngineRequestType
 } = require('../utils/misaWorkdayEngine');
 const { validateMediaReference } = require('../utils/mediaValidator');
+const { assertPeriodUnlocked, listMonthsInDateRange } = require('../utils/periodLockGuard');
 
 const ALLOWED_SHIFT_SCOPES = ['MORNING', 'AFTERNOON', 'FULL_DAY', 'CUSTOM'];
 
@@ -2224,6 +2225,17 @@ class RequestService {
                 throw error;
             }
 
+            const startIso = normalizeIsoDate(row.start_datetime || row.request_date);
+            const endIso = normalizeIsoDate(row.end_datetime || row.start_datetime || row.request_date);
+            for (const { month, year } of listMonthsInDateRange(startIso, endIso)) {
+                await assertPeriodUnlocked(
+                    txQuery,
+                    month,
+                    year,
+                    `Kỳ công Tháng ${month}/${year} đã bị KHÓA SỔ. Không thể hủy đơn thuộc kỳ này!`
+                );
+            }
+
             await txQuery("UPDATE requests SET status = 'cancelled' WHERE id = ? AND status = 'pending'", [reqId]);
             return row;
         });
@@ -2264,15 +2276,14 @@ class RequestService {
         }
 
         const [yStr, mStr] = cleanDate.split('-');
-        const isLocked = await attendanceService.isPeriodLocked(Number(mStr), Number(yStr));
-        if (isLocked) {
-            const error = new Error(`Kỳ công Tháng ${Number(mStr)}/${yStr} đã bị KHÓA SỔ. Không thể đăng ký OT!`);
-            error.statusCode = 400;
-            error.code = 'PERIOD_LOCKED';
-            throw error;
-        }
-
         const otId = await withTransaction(async (txQuery) => {
+            await assertPeriodUnlocked(
+                txQuery,
+                Number(mStr),
+                Number(yStr),
+                `Kỳ công Tháng ${Number(mStr)}/${yStr} đã bị KHÓA SỔ. Không thể đăng ký OT!`
+            );
+
             const existing = await txQuery(
                 "SELECT id, status FROM ot_registrations WHERE employee_id = ? AND work_date = ? AND status IN ('pending', 'approved') FOR UPDATE",
                 [targetId, cleanDate]

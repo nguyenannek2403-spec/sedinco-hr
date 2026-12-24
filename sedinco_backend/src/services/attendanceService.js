@@ -28,6 +28,8 @@ const {
     normalizePureIsoDate
 } = require('../utils/timeHelper');
 const { findHolidayForDate, buildHolidayDateMap } = require('../utils/vnHolidaysCatalog');
+const { assertPeriodUnlocked } = require('../utils/periodLockGuard');
+const { withAdvisoryLock } = require('../utils/schedulerLock');
 const { generateAttendanceQrToken, verifyAttendanceQrToken } = require('../utils/qrTokenHelper');
 
 function normalizeWorkMode(rawMode) {
@@ -1024,13 +1026,6 @@ class AttendanceService {
         const m = parseInt(month, 10) || Number(todayStr.split('-')[1]);
         const y = parseInt(year, 10) || Number(todayStr.split('-')[0]);
 
-        await this.ensureAccountantAutoAttendanceForPeriod(m, y, {
-            todayOverride: todayStr
-        }).catch(() => null);
-        await this.ensurePastUnclosedCheckinsSettled(m, y, {
-            todayOverride: todayStr
-        }).catch(() => null);
-
         const emps = await query(
             `SELECT ma_nv, ho_ten, avatar_url, luong_cb, ngay_chinh_thuc, chuc_danh, status, has_insurance,
                     COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time,
@@ -1330,17 +1325,7 @@ class AttendanceService {
         if (empRow.role === 'accountant') {
             const perms = await getAccountantPermissions();
             accountantManualCheckin = Boolean(perms?.accountant_manual_checkin);
-            if (!accountantManualCheckin) {
-                await this.ensureAccountantAutoAttendanceForPeriod(m, y, {
-                    ma_nv,
-                    todayOverride: todayStr
-                }).catch(() => null);
-            }
         }
-        await this.ensurePastUnclosedCheckinsSettled(m, y, {
-            todayOverride: todayStr,
-            employeeId: ma_nv
-        }).catch(() => null);
 
         const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
         const notificationService = require('./notificationService');
@@ -1880,12 +1865,6 @@ class AttendanceService {
         if (effectiveRole === 'accountant') {
             const perms = await getAccountantPermissions();
             accountantManualCheckin = Boolean(perms?.accountant_manual_checkin);
-            if (!accountantManualCheckin) {
-                await this.ensureAccountantAutoAttendanceForPeriod(todayM, todayY, {
-                    ma_nv,
-                    todayOverride: todayStr
-                }).catch(() => null);
-            }
         }
         const attendanceEnabled = effectiveRole === 'worker'
             ? true
@@ -2330,71 +2309,9 @@ class AttendanceService {
             }
         }
 
-        // 2. Kiểm tra xem kỳ công của tháng này có bị đóng băng / khóa sổ không
-        if (dateStr) {
-            const parts = dateStr.split('-');
-            if (parts.length >= 2) {
-                const y = parseInt(parts[0], 10);
-                const m = parseInt(parts[1], 10);
-                const isLocked = await this.isPeriodLocked(m, y);
-                if (isLocked) {
-                    const error = new Error(`Kỳ công Tháng ${m}/${y} đã bị KHÓA SỔ để tính lương. Không thể thêm/sửa/xóa dữ liệu chấm công!`);
-                    error.statusCode = 400;
-                    error.code = 'PERIOD_LOCKED';
-                    throw error;
-                }
-            }
-        }
-
-        // 3. Kiểm tra xem nhân viên có tồn tại / đang bị TẠM KHÓA tài khoản không
-        if (ma_nv) {
-            const empCheck = await query('SELECT is_locked, status FROM employees WHERE ma_nv = ?', [ma_nv]);
-            if (!empCheck || empCheck.length === 0) {
-                const error = new Error(`Không tìm thấy nhân viên ${ma_nv}!`);
-                error.statusCode = 404;
-                throw error;
-            }
-            const emp = empCheck[0];
-            if (emp.status === 'inactive' || emp.is_locked === 1 || emp.is_locked === true) {
-                const error = new Error(`Tài khoản nhân viên ${ma_nv} đang bị TẠM KHÓA. Không thể thực hiện chấm công!`);
-                error.statusCode = 403;
-                throw error;
-            }
-        }
-
         const cleanReason = (reason && String(reason).trim())
             ? String(reason).trim().slice(0, 255)
             : 'Quản trị viên cập nhật bảng công';
-
-        if (isDelete) {
-            await query('DELETE FROM attendance_logs WHERE employee_id=? AND record_date=?', [ma_nv, dateStr]);
-            if (dateStr) {
-                const parts = String(dateStr).split('-');
-                if (parts.length >= 2) {
-                    const yDel = parseInt(parts[0], 10);
-                    const mDel = parseInt(parts[1], 10);
-                    if (yDel && mDel) {
-                        await require('./payrollService').autoResolveSalaryDisputes({
-                            ma_nv,
-                            month: mDel,
-                            year: yDel,
-                            resolved_note: `Quản trị viên đã cập nhật bảng công ngày ${dateStr}`,
-                            current_user
-                        }).catch(() => {});
-                    }
-                }
-            }
-            if (current_user) {
-                await logAuditEvent({
-                    actor_id: current_user.ma_nv || current_user.username || 'unknown',
-                    actor_role: current_user.role || 'unknown',
-                    action: 'DELETE_ATTENDANCE',
-                    resource: 'attendance',
-                    details: { ma_nv, record_date: dateStr, reason: cleanReason }
-                });
-            }
-            return { success: true };
-        }
 
         const rawStatusUpper = String(status || '').trim().toUpperCase();
         const dbStatus = rawStatusUpper === 'FULL_DAY'
@@ -2408,104 +2325,162 @@ class AttendanceService {
         const isHalfWorkday = dbStatus === '0.5';
         const isZeroWorkday = ['0', 'KP', 'KL', 'V'].includes(dbStatus);
 
-        if (isFullWorkday) {
-            const sql = `
-                INSERT INTO attendance_logs (
-                    employee_id, record_date, status, ot_hours, check_in_time, check_out_time,
-                    late_minutes, early_leave_minutes, work_credit, duration_status
-                )
-                VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1.00, 'ADMIN_ADJUSTED_FULL')
-                ON DUPLICATE KEY UPDATE
-                    status = VALUES(status),
-                    ot_hours = VALUES(ot_hours),
-                    check_in_time = COALESCE(VALUES(check_in_time), check_in_time),
-                    check_out_time = COALESCE(VALUES(check_out_time), check_out_time),
-                    late_minutes = 0,
-                    early_leave_minutes = 0,
-                    work_credit = 1.00,
-                    duration_status = 'ADMIN_ADJUSTED_FULL',
-                    proxy_note = CASE
-                        WHEN proxy_note IS NOT NULL AND (LOWER(proxy_note) LIKE '%vào muộn%' OR LOWER(proxy_note) LIKE '%ra sớm%')
-                        THEN 'Đã điều chỉnh đủ 1 công'
-                        ELSE proxy_note
-                    END
-            `;
-            await query(sql, [ma_nv, dateStr, dbStatus, hours, check_in_time || null, check_out_time || null]);
-        } else if (isHalfWorkday) {
-            const sql = `
-                INSERT INTO attendance_logs (
-                    employee_id, record_date, status, ot_hours, check_in_time, check_out_time,
-                    late_minutes, early_leave_minutes, work_credit, duration_status
-                )
-                VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0.50, 'ADMIN_ADJUSTED_HALF')
-                ON DUPLICATE KEY UPDATE
-                    status = VALUES(status),
-                    ot_hours = VALUES(ot_hours),
-                    check_in_time = COALESCE(VALUES(check_in_time), check_in_time),
-                    check_out_time = COALESCE(VALUES(check_out_time), check_out_time),
-                    late_minutes = 0,
-                    early_leave_minutes = 0,
-                    work_credit = 0.50,
-                    duration_status = 'ADMIN_ADJUSTED_HALF'
-            `;
-            await query(sql, [ma_nv, dateStr, dbStatus, hours, check_in_time || null, check_out_time || null]);
-        } else if (isZeroWorkday) {
-            const sql = `
-                INSERT INTO attendance_logs (
-                    employee_id, record_date, status, ot_hours, check_in_time, check_out_time,
-                    late_minutes, early_leave_minutes, work_credit, duration_status
-                )
-                VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0.00, 'ADMIN_ADJUSTED_ABSENT')
-                ON DUPLICATE KEY UPDATE
-                    status = VALUES(status),
-                    ot_hours = VALUES(ot_hours),
-                    check_in_time = COALESCE(VALUES(check_in_time), check_in_time),
-                    check_out_time = COALESCE(VALUES(check_out_time), check_out_time),
-                    late_minutes = 0,
-                    early_leave_minutes = 0,
-                    work_credit = 0.00,
-                    duration_status = 'ADMIN_ADJUSTED_ABSENT'
-            `;
-            await query(sql, [ma_nv, dateStr, dbStatus, hours, check_in_time || null, check_out_time || null]);
-        } else {
-            const sql = `
-                INSERT INTO attendance_logs (employee_id, record_date, status, ot_hours, check_in_time, check_out_time, work_credit, duration_status)
-                VALUES (?, ?, ?, ?, ?, ?, 0.00, 'ADMIN_ADJUSTED_OT')
-                ON DUPLICATE KEY UPDATE
-                    status = VALUES(status),
-                    ot_hours = VALUES(ot_hours),
-                    check_in_time = COALESCE(VALUES(check_in_time), check_in_time),
-                    check_out_time = COALESCE(VALUES(check_out_time), check_out_time),
-                    work_credit = 0.00,
-                    duration_status = 'ADMIN_ADJUSTED_OT'
-            `;
-            await query(sql, [ma_nv, dateStr, dbStatus, hours, check_in_time || null, check_out_time || null]);
-        }
-
-        if (dateStr) {
-            const parts = String(dateStr).split('-');
-            if (parts.length >= 2) {
-                const yUpd = parseInt(parts[0], 10);
-                const mUpd = parseInt(parts[1], 10);
-                if (yUpd && mUpd) {
-                    await require('./payrollService').autoResolveSalaryDisputes({
-                        ma_nv,
-                        month: mUpd,
-                        year: yUpd,
-                        resolved_note: `Quản trị viên đã cập nhật bảng công ngày ${dateStr}`,
-                        current_user
-                    }).catch(() => {});
+        await withTransaction(async (txQuery) => {
+            // 2. Kiểm tra xem kỳ công của tháng này có bị đóng băng / khóa sổ không (FOR UPDATE trong transaction)
+            if (dateStr) {
+                const parts = dateStr.split('-');
+                if (parts.length >= 2) {
+                    const y = parseInt(parts[0], 10);
+                    const m = parseInt(parts[1], 10);
+                    await assertPeriodUnlocked(
+                        txQuery,
+                        m,
+                        y,
+                        `Kỳ công Tháng ${m}/${y} đã bị KHÓA SỔ để tính lương. Không thể thêm/sửa/xóa dữ liệu chấm công!`
+                    );
                 }
             }
-        }
+
+            // 3. Kiểm tra xem nhân viên có tồn tại / đang bị TẠM KHÓA tài khoản không
+            if (ma_nv) {
+                const empCheck = await txQuery('SELECT is_locked, status FROM employees WHERE ma_nv = ?', [ma_nv]);
+                if (!empCheck || empCheck.length === 0) {
+                    const error = new Error(`Không tìm thấy nhân viên ${ma_nv}!`);
+                    error.statusCode = 404;
+                    throw error;
+                }
+                const emp = empCheck[0];
+                if (emp.status === 'inactive' || emp.is_locked === 1 || emp.is_locked === true) {
+                    const error = new Error(`Tài khoản nhân viên ${ma_nv} đang bị TẠM KHÓA. Không thể thực hiện chấm công!`);
+                    error.statusCode = 403;
+                    throw error;
+                }
+            }
+
+            if (isDelete) {
+                await txQuery('DELETE FROM attendance_logs WHERE employee_id=? AND record_date=?', [ma_nv, dateStr]);
+                if (dateStr) {
+                    const parts = String(dateStr).split('-');
+                    if (parts.length >= 2) {
+                        const yDel = parseInt(parts[0], 10);
+                        const mDel = parseInt(parts[1], 10);
+                        if (yDel && mDel) {
+                            await require('./payrollService').autoResolveSalaryDisputes({
+                                ma_nv,
+                                month: mDel,
+                                year: yDel,
+                                resolved_note: `Quản trị viên đã cập nhật bảng công ngày ${dateStr}`,
+                                current_user,
+                                txQuery
+                            }).catch(() => {});
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (isFullWorkday) {
+                const sql = `
+                    INSERT INTO attendance_logs (
+                        employee_id, record_date, status, ot_hours, check_in_time, check_out_time,
+                        late_minutes, early_leave_minutes, work_credit, duration_status
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1.00, 'ADMIN_ADJUSTED_FULL')
+                    ON DUPLICATE KEY UPDATE
+                        status = VALUES(status),
+                        ot_hours = VALUES(ot_hours),
+                        check_in_time = COALESCE(VALUES(check_in_time), check_in_time),
+                        check_out_time = COALESCE(VALUES(check_out_time), check_out_time),
+                        late_minutes = 0,
+                        early_leave_minutes = 0,
+                        work_credit = 1.00,
+                        duration_status = 'ADMIN_ADJUSTED_FULL',
+                        proxy_note = CASE
+                            WHEN proxy_note IS NOT NULL AND (LOWER(proxy_note) LIKE '%vào muộn%' OR LOWER(proxy_note) LIKE '%ra sớm%')
+                            THEN 'Đã điều chỉnh đủ 1 công'
+                            ELSE proxy_note
+                        END
+                `;
+                await txQuery(sql, [ma_nv, dateStr, dbStatus, hours, check_in_time || null, check_out_time || null]);
+            } else if (isHalfWorkday) {
+                const sql = `
+                    INSERT INTO attendance_logs (
+                        employee_id, record_date, status, ot_hours, check_in_time, check_out_time,
+                        late_minutes, early_leave_minutes, work_credit, duration_status
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0.50, 'ADMIN_ADJUSTED_HALF')
+                    ON DUPLICATE KEY UPDATE
+                        status = VALUES(status),
+                        ot_hours = VALUES(ot_hours),
+                        check_in_time = COALESCE(VALUES(check_in_time), check_in_time),
+                        check_out_time = COALESCE(VALUES(check_out_time), check_out_time),
+                        late_minutes = 0,
+                        early_leave_minutes = 0,
+                        work_credit = 0.50,
+                        duration_status = 'ADMIN_ADJUSTED_HALF'
+                `;
+                await txQuery(sql, [ma_nv, dateStr, dbStatus, hours, check_in_time || null, check_out_time || null]);
+            } else if (isZeroWorkday) {
+                const sql = `
+                    INSERT INTO attendance_logs (
+                        employee_id, record_date, status, ot_hours, check_in_time, check_out_time,
+                        late_minutes, early_leave_minutes, work_credit, duration_status
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0.00, 'ADMIN_ADJUSTED_ABSENT')
+                    ON DUPLICATE KEY UPDATE
+                        status = VALUES(status),
+                        ot_hours = VALUES(ot_hours),
+                        check_in_time = COALESCE(VALUES(check_in_time), check_in_time),
+                        check_out_time = COALESCE(VALUES(check_out_time), check_out_time),
+                        late_minutes = 0,
+                        early_leave_minutes = 0,
+                        work_credit = 0.00,
+                        duration_status = 'ADMIN_ADJUSTED_ABSENT'
+                `;
+                await txQuery(sql, [ma_nv, dateStr, dbStatus, hours, check_in_time || null, check_out_time || null]);
+            } else {
+                const sql = `
+                    INSERT INTO attendance_logs (employee_id, record_date, status, ot_hours, check_in_time, check_out_time, work_credit, duration_status)
+                    VALUES (?, ?, ?, ?, ?, ?, 0.00, 'ADMIN_ADJUSTED_OT')
+                    ON DUPLICATE KEY UPDATE
+                        status = VALUES(status),
+                        ot_hours = VALUES(ot_hours),
+                        check_in_time = COALESCE(VALUES(check_in_time), check_in_time),
+                        check_out_time = COALESCE(VALUES(check_out_time), check_out_time),
+                        work_credit = 0.00,
+                        duration_status = 'ADMIN_ADJUSTED_OT'
+                `;
+                await txQuery(sql, [ma_nv, dateStr, dbStatus, hours, check_in_time || null, check_out_time || null]);
+            }
+
+            if (dateStr) {
+                const parts = String(dateStr).split('-');
+                if (parts.length >= 2) {
+                    const yUpd = parseInt(parts[0], 10);
+                    const mUpd = parseInt(parts[1], 10);
+                    if (yUpd && mUpd) {
+                        await require('./payrollService').autoResolveSalaryDisputes({
+                            ma_nv,
+                            month: mUpd,
+                            year: yUpd,
+                            resolved_note: `Quản trị viên đã cập nhật bảng công ngày ${dateStr}`,
+                            current_user,
+                            txQuery
+                        }).catch(() => {});
+                    }
+                }
+            }
+        });
 
         if (current_user) {
             await logAuditEvent({
                 actor_id: current_user.ma_nv || current_user.username || 'unknown',
                 actor_role: current_user.role || 'unknown',
-                action: 'UPDATE_ATTENDANCE',
+                action: isDelete ? 'DELETE_ATTENDANCE' : 'UPDATE_ATTENDANCE',
                 resource: 'attendance',
-                details: { target_ma_nv: ma_nv, dateStr, status: dbStatus, hours, reason: cleanReason }
+                details: isDelete
+                    ? { ma_nv, record_date: dateStr, reason: cleanReason }
+                    : { target_ma_nv: ma_nv, dateStr, status: dbStatus, hours, reason: cleanReason }
             });
         }
 
@@ -4465,9 +4440,14 @@ class AttendanceService {
                 const timeVN = getVietnamTimeString(now);
                 if (lastRunDateVN === todayVN) return;
                 if (timeVN < '00:00:00') return;
-                lastRunDateVN = todayVN;
-
-                await this.runDailyNextDaySettlementTick({ todayOverride: todayVN }).catch(() => null);
+                const lockRes = await withAdvisoryLock(
+                    'sedinco:daily_attendance_settlement',
+                    () => this.runDailyNextDaySettlementTick({ todayOverride: todayVN }),
+                    { timeoutSeconds: 0 }
+                );
+                if (lockRes && lockRes.acquired) {
+                    lastRunDateVN = todayVN;
+                }
             } catch (e) {
                 console.warn('[V67-Scheduler] Daily attendance tick warning:', e?.message || e);
             }

@@ -1,5 +1,6 @@
-const { query } = require('../config/db');
+const { query, withTransaction } = require('../config/db');
 const { logAuditEvent } = require('../middlewares/authMiddleware');
+const { assertPeriodUnlocked, listMonthsInDateRange } = require('../utils/periodLockGuard');
 
 function parseHolidayMultiplier(raw, fallback = 3.0) {
     if (raw === undefined || raw === null || String(raw).trim() === '') {
@@ -13,6 +14,18 @@ function parseHolidayMultiplier(raw, fallback = 3.0) {
         throw err;
     }
     return Math.round(num * 100) / 100;
+}
+
+async function assertHolidayRangeUnlocked(txQuery, startIso, endIso) {
+    const months = listMonthsInDateRange(startIso, endIso);
+    for (const { month, year } of months) {
+        await assertPeriodUnlocked(
+            txQuery,
+            month,
+            year,
+            `Kỳ công Tháng ${month}/${year} đã bị KHÓA SỔ. Không thể thay đổi ngày nghỉ lễ!`
+        );
+    }
 }
 
 class HolidayService {
@@ -41,23 +54,29 @@ class HolidayService {
         }
         const mult = parseHolidayMultiplier(salary_multiplier, 3.0);
 
-        // Kiểm tra trùng ngày lễ để trả thông báo tiếng Việt rõ ràng
-        const duplicateRows = await query(
-            "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date FROM public_holidays WHERE DATE_FORMAT(start_date, '%Y-%m-%d') = ? AND DATE_FORMAT(end_date, '%Y-%m-%d') = ? LIMIT 1",
-            [s, e]
-        );
-        if (duplicateRows && duplicateRows.length > 0) {
-            const err = new Error(
-                `Ngày nghỉ lễ ${s} đã tồn tại trong danh mục ("${duplicateRows[0].holiday_name}")!`
-            );
-            err.statusCode = 400;
-            throw err;
-        }
+        const res = await withTransaction(async (txQuery) => {
+            await assertHolidayRangeUnlocked(txQuery, s, e);
 
-        const res = await query(
-            'INSERT INTO public_holidays (holiday_name, start_date, end_date, salary_multiplier) VALUES (?, ?, ?, ?)',
-            [cleanName, s, e, mult]
-        );
+            // Kiểm tra chồng lấn khoảng ngày lễ (không chỉ so khớp chính xác)
+            const overlapRows = await txQuery(
+                "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date FROM public_holidays WHERE NOT (end_date < ? OR start_date > ?) LIMIT 1 FOR UPDATE",
+                [s, e]
+            );
+            if (overlapRows && overlapRows.length > 0) {
+                const err = new Error(
+                    `Khoảng ngày lễ ${s} – ${e} bị trùng/chồng lấn với dịp lễ "${overlapRows[0].holiday_name}"!`
+                );
+                err.statusCode = 409;
+                err.code = 'HOLIDAY_OVERLAP';
+                throw err;
+            }
+
+            return txQuery(
+                'INSERT INTO public_holidays (holiday_name, start_date, end_date, salary_multiplier) VALUES (?, ?, ?, ?)',
+                [cleanName, s, e, mult]
+            );
+        });
+
         await logAuditEvent({
             actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'admin',
             actor_role: current_user ? current_user.role : 'admin',
@@ -78,36 +97,59 @@ class HolidayService {
             err.statusCode = 400;
             throw err;
         }
-        const existing = await query(
-            'SELECT id, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays WHERE id = ? LIMIT 1',
-            [cleanId]
-        );
-        if (!existing || existing.length === 0) {
-            const err = new Error('Không tìm thấy ngày lễ cần cập nhật!');
-            err.statusCode = 404;
-            throw err;
-        }
-        const existingMult = Number(existing[0].salary_multiplier) || 3.0;
-        const mult = salary_multiplier !== undefined
-            ? parseHolidayMultiplier(salary_multiplier, existingMult)
-            : existingMult;
 
-        const duplicateRows = await query(
-            "SELECT id, holiday_name FROM public_holidays WHERE DATE_FORMAT(start_date, '%Y-%m-%d') = ? AND DATE_FORMAT(end_date, '%Y-%m-%d') = ? AND id != ? LIMIT 1",
-            [s, e, cleanId]
-        );
-        if (duplicateRows && duplicateRows.length > 0) {
-            const err = new Error(
-                `Ngày nghỉ lễ ${s} bị trùng với dịp lễ "${duplicateRows[0].holiday_name}" đã có trong danh mục!`
+        const mult = await withTransaction(async (txQuery) => {
+            const existing = await txQuery(
+                "SELECT id, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays WHERE id = ? LIMIT 1 FOR UPDATE",
+                [cleanId]
             );
-            err.statusCode = 400;
-            throw err;
-        }
+            if (!existing || existing.length === 0) {
+                const err = new Error('Không tìm thấy ngày lễ cần cập nhật!');
+                err.statusCode = 404;
+                throw err;
+            }
+            const oldRow = existing[0];
+            const affectedMonths = new Map();
+            for (const m of [
+                ...listMonthsInDateRange(oldRow.start_date, oldRow.end_date),
+                ...listMonthsInDateRange(s, e)
+            ]) {
+                affectedMonths.set(`${m.year}-${m.month}`, m);
+            }
+            for (const { month, year } of affectedMonths.values()) {
+                await assertPeriodUnlocked(
+                    txQuery,
+                    month,
+                    year,
+                    `Kỳ công Tháng ${month}/${year} đã bị KHÓA SỔ. Không thể cập nhật ngày nghỉ lễ!`
+                );
+            }
 
-        await query(
-            'UPDATE public_holidays SET holiday_name = ?, start_date = ?, end_date = ?, salary_multiplier = ? WHERE id = ?',
-            [cleanName, s, e, mult, cleanId]
-        );
+            const existingMult = Number(oldRow.salary_multiplier) || 3.0;
+            const nextMult = salary_multiplier !== undefined
+                ? parseHolidayMultiplier(salary_multiplier, existingMult)
+                : existingMult;
+
+            const overlapRows = await txQuery(
+                "SELECT id, holiday_name FROM public_holidays WHERE NOT (end_date < ? OR start_date > ?) AND id != ? LIMIT 1 FOR UPDATE",
+                [s, e, cleanId]
+            );
+            if (overlapRows && overlapRows.length > 0) {
+                const err = new Error(
+                    `Khoảng ngày lễ ${s} – ${e} bị trùng/chồng lấn với dịp lễ "${overlapRows[0].holiday_name}"!`
+                );
+                err.statusCode = 409;
+                err.code = 'HOLIDAY_OVERLAP';
+                throw err;
+            }
+
+            await txQuery(
+                'UPDATE public_holidays SET holiday_name = ?, start_date = ?, end_date = ?, salary_multiplier = ? WHERE id = ?',
+                [cleanName, s, e, nextMult, cleanId]
+            );
+            return nextMult;
+        });
+
         await logAuditEvent({
             actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'admin',
             actor_role: current_user ? current_user.role : 'admin',
@@ -119,20 +161,36 @@ class HolidayService {
     }
 
     async deleteHoliday(id, current_user = null) {
-        const existing = await query("SELECT holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date FROM public_holidays WHERE id = ?", [id]).catch(() => []);
-        const delRes = await query('DELETE FROM public_holidays WHERE id = ?', [id]);
-        if ((!existing || existing.length === 0) && (!delRes || delRes.affectedRows === 0)) {
-            const err = new Error('Không tìm thấy ngày lễ cần xóa!');
-            err.statusCode = 404;
-            err.code = 'NOT_FOUND';
-            throw err;
-        }
+        const deletedHoliday = await withTransaction(async (txQuery) => {
+            const existing = await txQuery(
+                "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date FROM public_holidays WHERE id = ? LIMIT 1 FOR UPDATE",
+                [id]
+            );
+            if (!existing || existing.length === 0) {
+                const err = new Error('Không tìm thấy ngày lễ cần xóa!');
+                err.statusCode = 404;
+                err.code = 'NOT_FOUND';
+                throw err;
+            }
+            const oldRow = existing[0];
+            await assertHolidayRangeUnlocked(txQuery, oldRow.start_date, oldRow.end_date);
+
+            const delRes = await txQuery('DELETE FROM public_holidays WHERE id = ?', [id]);
+            if (!delRes || delRes.affectedRows === 0) {
+                const err = new Error('Không tìm thấy ngày lễ cần xóa!');
+                err.statusCode = 404;
+                err.code = 'NOT_FOUND';
+                throw err;
+            }
+            return oldRow;
+        });
+
         await logAuditEvent({
             actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'admin',
             actor_role: current_user ? current_user.role : 'admin',
             action: 'DELETE_HOLIDAY',
             resource: 'public_holidays',
-            details: { id: Number(id), holiday: existing[0] || null }
+            details: { id: Number(id), holiday: deletedHoliday }
         });
         return { success: true };
     }

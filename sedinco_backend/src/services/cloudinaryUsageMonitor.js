@@ -10,6 +10,7 @@ const { query } = require('../config/db');
 const { getCloudinaryCredentialsConfig, getUploadSecurityConfig } = require('../config/cloudinaryConfig');
 const { logAuditEvent } = require('../middlewares/authMiddleware');
 const { getVietnamDateString } = require('../utils/timeHelper');
+const { withAdvisoryLock } = require('../utils/schedulerLock');
 
 const SYNC_COOLDOWN_SECONDS = 300; // 5 phút cho Admin sync thủ công
 const AUTO_SYNC_INTERVAL_MS = 24 * 3600 * 1000; // 24 giờ cho auto-sync nền
@@ -563,7 +564,11 @@ class CloudinaryUsageMonitor {
 
         schedulerStarted = true;
         syncTimer = setInterval(() => {
-            this.syncWithCloudinaryAdminApi({ force: false, syncSource: 'scheduled' }).catch(() => {});
+            withAdvisoryLock(
+                'sedinco:cloudinary_usage_sync',
+                () => this.syncWithCloudinaryAdminApi({ force: false, syncSource: 'scheduled' }),
+                { timeoutSeconds: 0 }
+            ).catch(() => {});
         }, AUTO_SYNC_INTERVAL_MS);
         if (typeof syncTimer.unref === 'function') syncTimer.unref();
     }

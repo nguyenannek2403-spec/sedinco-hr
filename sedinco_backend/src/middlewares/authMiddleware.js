@@ -32,13 +32,13 @@ async function verifyUserStatusInDb(user) {
     try {
         const { query } = require('../config/db');
         if (user.role === 'worker' || user.role === 'accountant' || user.ma_nv) {
-            const rows = await query('SELECT ma_nv, role, status, is_locked, COALESCE(token_version, 1) AS token_version FROM employees WHERE ma_nv = ? LIMIT 1', [user.ma_nv || user.id]);
+            const rows = await query('SELECT ma_nv, role, status, is_locked, deleted_at, COALESCE(token_version, 1) AS token_version FROM employees WHERE ma_nv = ? LIMIT 1', [user.ma_nv || user.id]);
             if (!rows || rows.length === 0) {
                 return { notFound: true };
             }
             const emp = rows[0];
             return {
-                isLocked: Boolean(emp.is_locked === 1 || emp.status === 'inactive' || emp.status === 'locked'),
+                isLocked: Boolean(emp.is_locked === 1 || emp.status === 'inactive' || emp.status === 'locked' || emp.deleted_at),
                 role: emp.role || resolveUserRole(emp),
                 tokenVersion: Number(emp.token_version || 1)
             };
@@ -497,7 +497,7 @@ const SAFE_EMPLOYEE_FIELDS = `ma_nv, ho_ten, ngay_sinh, dien_thoai, phone, login
     bound_device_id, bound_device_name, primary_device_set_at, last_login_device_id, last_login_device_name, last_login_at,
     device_binding_mode, pending_device_id, pending_device_name, device_change_reason, known_devices_json, COALESCE(multi_device_alert, 0) as multi_device_alert, keep_logs, zalo_user_id,
     annual_leave_quota, shift_type, custom_start_time, custom_end_time,
-    bank_code, bank_name, bank_account_number, bank_account_name`;
+    bank_code, bank_name, bank_account_number, bank_account_name, deleted_at`;
 
 module.exports = {
     generateToken,

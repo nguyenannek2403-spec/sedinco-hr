@@ -2,6 +2,10 @@ const express = require('express');
 const router = express.Router();
 const payrollController = require('../controllers/payrollController');
 const { idempotencyMiddleware } = require('../middlewares/idempotencyMiddleware');
+const { createRateLimiter } = require('../middlewares/rateLimitMiddleware');
+
+const payrollCalcLimiter = createRateLimiter({ scope: 'payroll_calc', windowSeconds: 60, maxRequests: 20 });
+const payrollAdjustLimiter = createRateLimiter({ scope: 'payroll_adjust', windowSeconds: 60, maxRequests: 40 });
 const {
     authenticateToken,
     requireAuth,
@@ -21,7 +25,7 @@ router.get('/', authenticateToken, requirePermission('payroll_view_all'), (req, 
 router.get('/employee/:ma_nv', authenticateToken, requirePermission('payroll_view_all'), (req, res, next) => payrollController.getEmployeePayrollDetail(req, res, next));
 
 // 3. Tính toán bảng lương tháng (Yêu cầu permission: payroll_calculate, chỉ cho phép POST để tránh CSRF qua GET)
-router.post('/calculate', authenticateToken, requirePermission('payroll_calculate'), (req, res, next) => payrollController.calculatePayroll(req, res, next));
+router.post('/calculate', authenticateToken, requirePermission('payroll_calculate'), payrollCalcLimiter, (req, res, next) => payrollController.calculatePayroll(req, res, next));
 router.get('/calculate', authenticateToken, requireAuth, (req, res) => {
     return res.status(405).json({
         success: false,
@@ -29,7 +33,7 @@ router.get('/calculate', authenticateToken, requireAuth, (req, res) => {
         message: 'Phương thức GET không được phép thay đổi dữ liệu lương. Vui lòng sử dụng POST /api/payroll/calculate.'
     });
 });
-router.post('/adjustments', authenticateToken, requirePermission('payroll_calculate'), idempotencyMiddleware(), (req, res, next) => payrollController.adjustSalary(req, res, next));
+router.post('/adjustments', authenticateToken, requirePermission('payroll_calculate'), payrollAdjustLimiter, idempotencyMiddleware(), (req, res, next) => payrollController.adjustSalary(req, res, next));
 
 // 4. Gửi báo cáo xác nhận lương & Chốt chuyển khoản (Chỉ Admin - V45)
 router.post('/send-report', authenticateToken, requireRole(['admin']), (req, res, next) => payrollController.sendSalaryReport(req, res, next));

@@ -7,6 +7,7 @@ const {
 const { logAuditEvent } = require('../middlewares/authMiddleware');
 const { formatVietnamDateTime, getMonthlyStandardWorkdays } = require('../utils/timeHelper');
 const { parseStrictVndAmount } = require('../utils/currencyHelper');
+const { assertPeriodUnlocked } = require('../utils/periodLockGuard');
 
 function formatViCurrencyServer(amount) {
     const rounded = Math.round(Number(amount) || 0);
@@ -49,11 +50,6 @@ class PayrollService {
         const csRows = await query('SELECT * FROM company_settings LIMIT 1').catch(() => []);
         const companySettings = (csRows && csRows[0]) ? csRows[0] : {};
         const defaultStandardDays = getMonthlyStandardWorkdays(m, y);
-
-        // V66/V71: Đồng bộ công Kế toán tự động (nếu TẮT thủ công) & tự chốt các ngày cũ quên check-out trước khi tính lương
-        const attService = require('./attendanceService');
-        await attService.ensureAccountantAutoAttendanceForPeriod(m, y).catch(() => {});
-        await attService.ensurePastUnclosedCheckinsSettled(m, y).catch(() => {});
 
         const sql = `
             SELECT e.*, ? as cong_chuan,
@@ -286,11 +282,6 @@ class PayrollService {
         const companySettings = (csRows && csRows[0]) ? csRows[0] : {};
         const defaultStandardDays = getMonthlyStandardWorkdays(m, y);
 
-        // V66/V71: Đồng bộ công Kế toán tự động (nếu TẮT thủ công) & tự chốt các ngày cũ quên check-out trước khi tính phiếu lương cá nhân
-        const attService = require('./attendanceService');
-        await attService.ensureAccountantAutoAttendanceForPeriod(m, y, { ma_nv }).catch(() => {});
-        await attService.ensurePastUnclosedCheckinsSettled(m, y, { employeeId: ma_nv }).catch(() => {});
-
         const sql = `
             SELECT e.*, ? as cong_chuan,
                    COALESCE(a.salary_confirm_status, 'PENDING') as salary_confirm_status,
@@ -315,9 +306,6 @@ class PayrollService {
 
         const emp = emps[0];
         if (emp.role === 'admin') return null;
-        if (emp.role === 'accountant') {
-            await require('./attendanceService').ensureAccountantAutoAttendanceForPeriod(m, y, { ma_nv: emp.ma_nv }).catch(() => {});
-        }
         const holidays = await query("SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays ORDER BY start_date ASC");
         const safeHolidays = holidays || [];
 
@@ -1198,13 +1186,12 @@ class PayrollService {
                 throw err;
             }
 
-            const lockRows = await txQuery('SELECT is_locked FROM period_locks WHERE month = ? AND year = ? LIMIT 1 FOR UPDATE', [m, y]);
-            if (lockRows && lockRows.length > 0 && Boolean(lockRows[0].is_locked)) {
-                const err = new Error(`Kỳ công Tháng ${m}/${y} đã bị KHÓA SỔ. Không thể điều chỉnh thưởng/phạt!`);
-                err.statusCode = 400;
-                err.code = 'PERIOD_LOCKED';
-                throw err;
-            }
+            await assertPeriodUnlocked(
+                txQuery,
+                m,
+                y,
+                `Kỳ công Tháng ${m}/${y} đã bị KHÓA SỔ. Không thể điều chỉnh thưởng/phạt!`
+            );
 
             // Bảo toàn các khoản điều chỉnh/tạm ứng đã duyệt trước đó nếu client chỉ gửi cập nhật một phần
             await txQuery(`
