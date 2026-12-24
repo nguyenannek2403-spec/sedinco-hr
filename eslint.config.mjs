@@ -21,6 +21,7 @@ const baseRules = {
 const nodeGlobals = {
     AbortController: 'readonly',
     Buffer: 'readonly',
+    Intl: 'readonly',
     URL: 'readonly',
     URLSearchParams: 'readonly',
     TextDecoder: 'readonly',
