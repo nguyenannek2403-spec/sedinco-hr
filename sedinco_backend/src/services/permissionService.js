@@ -321,7 +321,7 @@ class PermissionService {
         const role = currentUser ? String(currentUser.role || '').toLowerCase() : 'admin';
         let perms = {};
         if (role === 'accountant') {
-            perms = await getAccountantPermissions().catch(() => ({}));
+            perms = await getAccountantPermissions();
         }
         const isAdminOrSystem = !currentUser || role === 'admin';
         const allowPendingRequests = isAdminOrSystem || Boolean(perms.leave_view_all);

@@ -34,6 +34,8 @@ const employeeControllerPath = path.join(backendRoot, 'src/controllers/employeeC
 const employeeServicePath = path.join(backendRoot, 'src/services/employeeService.js');
 const authControllerPath = path.join(backendRoot, 'src/controllers/authController.js');
 const authServicePath = path.join(backendRoot, 'src/services/authService.js');
+const notificationServicePath = path.join(backendRoot, 'src/services/notificationService.js');
+const permissionServicePath = path.join(backendRoot, 'src/services/permissionService.js');
 const initDbPath = path.join(backendRoot, 'src/database/initDb.js');
 const serverPath = path.join(backendRoot, 'src/server.js');
 const errorHandlerPath = path.join(backendRoot, 'src/middlewares/errorHandler.js');
@@ -65,6 +67,8 @@ const MANAGED_PATHS = [
     employeeServicePath,
     authControllerPath,
     authServicePath,
+    notificationServicePath,
+    permissionServicePath,
     initDbPath
 ];
 
@@ -251,6 +255,14 @@ async function runCase(id, name, fn) {
             const fallbackInsert = queries.find((q) => /INSERT INTO revoked_tokens/i.test(q.sql));
             assert(fallbackInsert, 'Token without exp must still insert into revoked_tokens');
             assert.match(fallbackInsert.sql, /INTERVAL\s+365\s+DAY/i, 'Missing exp must fallback to NOW() + INTERVAL 365 DAY');
+
+            // Malformed huge exp (> year 2100) falls back safely to NOW() + INTERVAL 365 DAY
+            queries.length = 0;
+            const hugeExpToken = makeJwtWithExp({ ma_nv: 'NV01', role: 'worker' }, 1e15);
+            await revokeAuthToken(hugeExpToken, 'NV01');
+            const hugeInsert = queries.find((q) => /INSERT INTO revoked_tokens/i.test(q.sql));
+            assert(hugeInsert, 'Token with huge exp must still insert into revoked_tokens');
+            assert.match(hugeInsert.sql, /INTERVAL\s+365\s+DAY/i, 'Huge exp (> year 2100) must fallback to NOW() + INTERVAL 365 DAY');
         });
     });
 
@@ -682,6 +694,92 @@ async function runCase(id, name, fn) {
             assert.strictEqual(details.after.bank_code, 'VCB');
             assert.strictEqual(details.after.bank_account_number, '999988887777');
             assert.strictEqual(auditRows[0][5], '203.0.113.10');
+        });
+    });
+
+    // 10. notificationService skips DELETE pruning when getAccountantPermissions fails transiently
+    await runCase('P1A-NOTIF-01', 'pruneRevokedRoleAlertsForUser and syncSystemAlertsForUser do not DELETE alerts on permissions DB error', async () => {
+        const executed = [];
+        await withMockedDb(async (sql) => {
+            executed.push(String(sql));
+            if (/accountant_permissions/i.test(sql)) {
+                throw new Error('ER_CONN_RESET');
+            }
+            return [];
+        }, async () => {
+            const notificationService = require(notificationServicePath);
+            const user = { ma_nv: 'KT01', role: 'accountant' };
+
+            const pruned = await notificationService.pruneRevokedRoleAlertsForUser(user);
+            assert.strictEqual(pruned, 0);
+            assert.strictEqual(
+                executed.some((s) => /DELETE\s+FROM\s+user_notifications/i.test(s)),
+                false,
+                'pruneRevokedRoleAlertsForUser must NOT DELETE notifications on DB error'
+            );
+
+            executed.length = 0;
+            const syncRes = await notificationService.syncSystemAlertsForUser(user);
+            assert.strictEqual(syncRes.synced, 0);
+            assert.strictEqual(syncRes.skipped_reason, 'PERMISSIONS_UNAVAILABLE');
+            assert.strictEqual(
+                executed.some((s) => /DELETE\s+FROM\s+user_notifications/i.test(s)),
+                false,
+                'syncSystemAlertsForUser must NOT DELETE notifications on DB error'
+            );
+        });
+    });
+
+    // 11. permissionService.getAlertsSummary propagates 503 AUTH_VERIFICATION_UNAVAILABLE on DB error
+    await runCase('P1A-ALERT-01', 'permissionService.getAlertsSummary propagates 503 when getAccountantPermissions fails', async () => {
+        await withMockedDb(async (sql) => {
+            if (/accountant_permissions/i.test(sql)) {
+                throw new Error('ER_CONN_RESET');
+            }
+            return [];
+        }, async () => {
+            const permissionService = require(permissionServicePath);
+            await assert.rejects(
+                () => permissionService.getAlertsSummary({ ma_nv: 'KT01', role: 'accountant' }),
+                (err) => err.statusCode === 503 && err.code === 'AUTH_VERIFICATION_UNAVAILABLE',
+                'getAlertsSummary must propagate 503 AUTH_VERIFICATION_UNAVAILABLE instead of returning 200 empty summary'
+            );
+        });
+    });
+
+    // 12. authService.logout fails 503 & does not populate memory cache when revoked_tokens INSERT fails
+    await runCase('P1A-LOGOUT-01', 'authService.logout propagates 503 and skips memory cache when revoked_tokens INSERT fails', async () => {
+        let failRevokeInsert = true;
+        await withMockedDb(async (sql) => {
+            if (/INSERT INTO revoked_tokens/i.test(sql) && failRevokeInsert) {
+                throw new Error('ER_TABLE_LOCK_TIMEOUT');
+            }
+            if (/FROM revoked_tokens/i.test(sql)) {
+                return [];
+            }
+            return { affectedRows: 1 };
+        }, async () => {
+            const { generateToken, isTokenRevoked } = require(authMiddlewarePath);
+            const authService = require(authServicePath);
+            const tok = generateToken({ ma_nv: 'NV01', role: 'worker', token_version: 1 }, 3600);
+
+            await assert.rejects(
+                () => authService.logout({ ma_nv: 'NV01', role: 'worker' }, { token: tok }),
+                (err) => err.statusCode === 503 && err.code === 'AUTH_VERIFICATION_UNAVAILABLE',
+                'authService.logout must fail with 503 when durable revocation INSERT fails'
+            );
+
+            // Anonymous logout path must also propagate 503 on DB error
+            await assert.rejects(
+                () => authService.logout(null, { token: tok }),
+                (err) => err.statusCode === 503 && err.code === 'AUTH_VERIFICATION_UNAVAILABLE',
+                'anonymous authService.logout must fail with 503 when durable revocation INSERT fails'
+            );
+
+            // DB recovers returning no row -> token must NOT have been cached in memory
+            failRevokeInsert = false;
+            const cachedAfterFailure = await isTokenRevoked(tok);
+            assert.strictEqual(cachedAfterFailure, false, 'Memory revocation cache must NOT be populated when DB INSERT failed');
         });
     });
 

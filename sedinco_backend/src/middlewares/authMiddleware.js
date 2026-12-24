@@ -66,18 +66,30 @@ function buildRevokedTokenHash(token) {
     return crypto.createHash('sha256').update(String(token || '')).digest('hex');
 }
 
+const MAX_REVOKED_EXP_SECONDS = Math.floor(Date.UTC(2100, 0, 1, 0, 0, 0) / 1000);
+
+function toSafeMysqlExpiryDate(rawExp) {
+    const num = Number(rawExp);
+    if (!Number.isFinite(num) || num <= 0 || num > MAX_REVOKED_EXP_SECONDS) {
+        return null;
+    }
+    const date = new Date(Math.floor(num) * 1000);
+    return Number.isFinite(date.getTime()) ? date : null;
+}
+
 function resolveRevokedTokenExpiresAt(token) {
     const cleanToken = String(token || '').trim();
     const verified = verifyToken(cleanToken);
-    if (verified && Number.isFinite(Number(verified.exp)) && Number(verified.exp) > 0) {
-        return new Date(Math.floor(Number(verified.exp)) * 1000);
+    if (verified) {
+        const safeVerifiedDate = toSafeMysqlExpiryDate(verified.exp);
+        if (safeVerifiedDate) return safeVerifiedDate;
     }
     const parts = cleanToken.split('.');
     if (parts.length === 3) {
         try {
             const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-            if (payload && Number.isFinite(Number(payload.exp)) && Number(payload.exp) > 0) {
-                return new Date(Math.floor(Number(payload.exp)) * 1000);
+            if (payload) {
+                return toSafeMysqlExpiryDate(payload.exp);
             }
         } catch {}
     }
@@ -88,11 +100,6 @@ async function revokeAuthToken(token, actorId = 'user') {
     const cleanToken = String(token || '').trim();
     if (!cleanToken) return false;
     const tokenHash = buildRevokedTokenHash(cleanToken);
-    revokedTokenMemoryCache.add(tokenHash);
-    if (revokedTokenMemoryCache.size > 5000) {
-        const firstKey = revokedTokenMemoryCache.values().next().value;
-        if (firstKey) revokedTokenMemoryCache.delete(firstKey);
-    }
     const expiresAt = resolveRevokedTokenExpiresAt(cleanToken);
     const { query } = require('../config/db');
     if (expiresAt) {
@@ -109,6 +116,12 @@ async function revokeAuthToken(token, actorId = 'user') {
              ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at), actor_id = VALUES(actor_id), revoked_at = CURRENT_TIMESTAMP`,
             [tokenHash, String(actorId || 'user').slice(0, 64)]
         );
+    }
+    // Add to in-memory cache ONLY after durable DB insert succeeds
+    revokedTokenMemoryCache.add(tokenHash);
+    if (revokedTokenMemoryCache.size > 5000) {
+        const firstKey = revokedTokenMemoryCache.values().next().value;
+        if (firstKey) revokedTokenMemoryCache.delete(firstKey);
     }
     await query('DELETE FROM revoked_tokens WHERE expires_at < NOW()').catch(() => {});
     return true;

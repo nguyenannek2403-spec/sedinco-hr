@@ -328,7 +328,14 @@ class NotificationService {
         let allowDispute = false;
         let allowRequest = false;
         if (role === 'accountant') {
-            const perms = permsOverride || await getAccountantPermissions().catch(() => ({}));
+            let perms = permsOverride;
+            if (!perms) {
+                try {
+                    perms = await getAccountantPermissions();
+                } catch {
+                    return 0;
+                }
+            }
             allowDispute = Boolean(perms && perms.payroll_view_all === true);
             allowRequest = Boolean(perms && perms.leave_view_all === true);
         }
@@ -359,7 +366,11 @@ class NotificationService {
 
         let perms = {};
         if (role === 'accountant') {
-            perms = await getAccountantPermissions().catch(() => ({}));
+            try {
+                perms = await getAccountantPermissions();
+            } catch {
+                return { synced: 0, skipped_reason: 'PERMISSIONS_UNAVAILABLE' };
+            }
         }
 
         await this.pruneRevokedRoleAlertsForUser(user, perms).catch(() => 0);

@@ -1446,16 +1446,31 @@ class AuthService {
     }
 
     async logout(current_user, { device_id = null, ip_address = '', token = null } = {}) {
+        const persistRevocationOrThrow = async (tok, actor) => {
+            try {
+                await revokeAuthToken(tok, actor);
+            } catch (err) {
+                if (err && err.statusCode === 503 && err.code === 'AUTH_VERIFICATION_UNAVAILABLE') {
+                    throw err;
+                }
+                const authErr = new Error('Không thể hủy phiên đăng nhập do lỗi cơ sở dữ liệu. Vui lòng thử lại!');
+                authErr.statusCode = 503;
+                authErr.code = 'AUTH_VERIFICATION_UNAVAILABLE';
+                authErr.cause = err;
+                throw authErr;
+            }
+        };
+
         if (!current_user || (!current_user.ma_nv && !current_user.username)) {
             if (token) {
-                await revokeAuthToken(token, 'anonymous').catch(() => {});
+                await persistRevocationOrThrow(token, 'anonymous');
             }
             return { success: true, updated: 0, message: 'Đã đăng xuất an toàn.' };
         }
         const actorId = current_user.ma_nv || current_user.username;
         const cleanDevId = device_id ? String(device_id).trim().slice(0, 128) : null;
         if (token) {
-            await revokeAuthToken(token, actorId).catch(() => {});
+            await persistRevocationOrThrow(token, actorId);
         }
         const result = await markDeviceSessionLoggedOut(current_user, cleanDevId);
         await logAuditEvent({
