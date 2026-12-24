@@ -4,7 +4,7 @@
  * Structured Logger & Rejection Counter Metrics (F.4):
  * - Ghi log có cấu trúc dạng JSON cho các sự kiện từ chối / lỗi bảo mật.
  * - Tuyệt đối KHÔNG ghi secret, raw token đầy đủ hoặc Base64 ảnh snapshot.
- * - Thu thập bộ đếm theo mã lý do từ chối phục vụ monitoring tại /api/health.
+ * - Thu thập bộ đếm theo mã lý do từ chối phục vụ monitoring tại /api/health/metrics.
  */
 
 const rejectionCounters = {};
@@ -60,8 +60,21 @@ function logRejection({ code = 'UNKNOWN_REJECTION', message = '', actor_id = nul
     return logEntry;
 }
 
+const MAX_ERROR_MESSAGE_LENGTH = 300;
+
+function sanitizeErrorMessage(raw) {
+    if (!raw) return null;
+    const cleaned = String(raw)
+        .replace(/data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[^,\s"'`)]*)?,[^\s"'`)]+/gi, '[REDACTED_DATA_URL]')
+        .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED_TOKEN]')
+        .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
+        .replace(/(\b(?:access_?token|refresh_?token|id_?token|auth_?token|token|api_?secret|api_?key|password|passwd|secret)\s*[=:]\s*)[^\s&;,}'"]+/gi, '$1[REDACTED]');
+    if (cleaned.length <= MAX_ERROR_MESSAGE_LENGTH) return cleaned;
+    return `${cleaned.slice(0, MAX_ERROR_MESSAGE_LENGTH - 3)}...`;
+}
+
 function logWarning(tag, message, err = null, details = {}) {
-    const errMsg = err ? (err.sqlMessage || err.message || String(err)) : null;
+    const errMsg = err ? sanitizeErrorMessage(err.sqlMessage || err.message || String(err)) : null;
     const logEntry = {
         level: 'WARN',
         type: 'RUNTIME_WARNING',

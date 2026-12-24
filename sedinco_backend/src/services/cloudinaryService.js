@@ -18,15 +18,7 @@ const cloudinary = require('cloudinary').v2;
 const { query, withTransaction } = require('../config/db');
 const { getCloudinaryCredentialsConfig, getUploadSecurityConfig } = require('../config/cloudinaryConfig');
 const { getAccountantPermissions, logAuditEvent } = require('../middlewares/authMiddleware');
-
-const MEDIA_ASSET_FIELDS = `
-    id, asset_uuid, public_id, asset_id, secure_url, delivery_type, access_level,
-    resource_type, format, bytes, width, height, asset_folder, folder_mode,
-    upload_category, original_filename, mime_type, checksum, uploaded_by,
-    uploader_role, employee_id, related_entity_type, related_entity_id,
-    upload_status, orphan_since, deleted_at, deleted_by, delete_reason,
-    created_at, updated_at
-`.replace(/\s+/g, ' ').trim();
+const { MEDIA_ASSET_FIELDS } = require('../database/mediaSchema');
 const {
     detectForbiddenUploadParams,
     resolveCategoryPolicy,

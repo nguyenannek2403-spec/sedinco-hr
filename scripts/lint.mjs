@@ -79,14 +79,21 @@ for (const dir of selectStarDirs) {
     }
 }
 
-// 3. Zero bare catch {} or .catch(() => {}) in the 6 core backend files
+// 3. Zero bare catch {} or .catch(() => {}) in core backend files and extracted attendance/payroll submodules
+const coreSubmoduleDirs = [
+    'sedinco_backend/src/services/attendance',
+    'sedinco_backend/src/services/payroll'
+];
 const coreFiles = [
     'sedinco_backend/src/middlewares/authMiddleware.js',
     'sedinco_backend/src/services/payrollService.js',
     'sedinco_backend/src/services/employeeService.js',
     'sedinco_backend/src/services/attendanceService.js',
     'sedinco_backend/src/services/authService.js',
-    'sedinco_backend/src/services/requestService.js'
+    'sedinco_backend/src/services/requestService.js',
+    ...coreSubmoduleDirs.flatMap((dir) =>
+        collectFiles(path.join(repoRoot, dir), ['.js']).map(rel).sort()
+    )
 ];
 const emptyCatchRe = /catch\s*(\([^)]*\))?\s*\{\s*\}/;
 const emptyPromiseCatchRe = /\.catch\(\s*(\([^)]*\)|[A-Za-z0-9_]+)?\s*=>\s*\{\s*\}\s*\)/;

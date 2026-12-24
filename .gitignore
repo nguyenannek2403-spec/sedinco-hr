@@ -76,3 +76,10 @@ data/*distribution*.csv
 /.agents/skills/
 /AI-ENGINEERING-FACTORY/
 /.wrangler/
+
+# Agent working dirs & test/coverage artifacts
+.superpowers/
+.worktrees/
+coverage/
+playwright-report/
+test-results/
