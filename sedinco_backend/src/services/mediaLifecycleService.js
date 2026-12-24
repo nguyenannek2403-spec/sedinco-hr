@@ -41,6 +41,7 @@ async function countLiveReferences(asset, execQuery = query) {
         execQuery(`SELECT COUNT(*) AS cnt FROM company_settings WHERE logo_url IN (${placeholders})`, candidates),
         execQuery(`SELECT COUNT(*) AS cnt FROM requests WHERE evidence_image IN (${placeholders})`, candidates),
         execQuery(`SELECT COUNT(*) AS cnt FROM attendance WHERE dispute_evidence_media IN (${placeholders})`, candidates),
+        execQuery(`SELECT COUNT(*) AS cnt FROM payroll_disputes WHERE dispute_evidence_media IN (${placeholders})`, candidates),
         execQuery(`SELECT COUNT(*) AS cnt FROM attendance_logs WHERE check_in_image IN (${placeholders})`, candidates)
     ];
 

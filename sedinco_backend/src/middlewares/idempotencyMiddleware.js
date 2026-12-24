@@ -51,10 +51,12 @@ function idempotencyMiddleware(options = {}) {
             : String(req.clientIp || req.ip || 'anon');
         const endpoint = `${req.method}:${req.baseUrl || ''}${req.path || ''}`.slice(0, 145);
 
-        const rawHeaderKey = getHeader(req, 'x-idempotency-key') || getHeader(req, 'idempotency-key');
-        const explicitKey = typeof rawHeaderKey === 'string' && rawHeaderKey.trim()
-            ? rawHeaderKey.trim().slice(0, 128)
-            : null;
+        const xKey = getHeader(req, 'x-idempotency-key');
+        const stdKey = getHeader(req, 'idempotency-key');
+        const rawHeaderKey =
+            (typeof xKey === 'string' && xKey.trim() ? xKey.trim() : null) ||
+            (typeof stdKey === 'string' && stdKey.trim() ? stdKey.trim() : null);
+        const explicitKey = rawHeaderKey ? rawHeaderKey.slice(0, 128) : null;
 
         const mode = explicitKey ? 'explicit' : 'auto';
         const ttlSeconds = mode === 'explicit' ? EXPLICIT_TTL_SECONDS : dedupSeconds;

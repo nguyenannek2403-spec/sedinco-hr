@@ -1058,7 +1058,12 @@ class PayrollService {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                     cong_chuan = VALUES(cong_chuan),
-                    salary_confirm_status = VALUES(salary_confirm_status),
+                    salary_confirm_status = CASE
+                        WHEN VALUES(salary_confirm_status) != 'DISPUTED'
+                             AND (payout_status IN ('PAID', 'RECEIVED') OR payment_status = 'PAID' OR received_at IS NOT NULL)
+                        THEN 'CONFIRMED'
+                        ELSE VALUES(salary_confirm_status)
+                    END,
                     payout_status = CASE
                         WHEN payout_status = 'RECEIVED' OR received_at IS NOT NULL THEN 'RECEIVED'
                         WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'PAID'
@@ -1344,15 +1349,17 @@ class PayrollService {
                         report_sent_at = NOW()
                 `, [targetId, m, y, stdDays]);
 
+                // Luôn đóng mọi bản ghi payroll_disputes đang OPEN bên trong cùng transaction để tránh TOCTOU
+                await txQuery(`
+                    UPDATE payroll_disputes
+                    SET status = 'RESOLVED',
+                        admin_response = COALESCE(NULLIF(admin_response, ''), ?),
+                        resolved_by = COALESCE(resolved_by, ?),
+                        resolved_at = COALESCE(resolved_at, NOW())
+                    WHERE ma_nv = ? AND thang = ? AND nam = ? AND status = 'OPEN'
+                `, ['Đã gửi lại báo cáo lương mới sau khi kiểm tra', actorId, targetId, m, y]);
+
                 if (hadOpenDispute) {
-                    await txQuery(`
-                        UPDATE payroll_disputes
-                        SET status = 'RESOLVED',
-                            admin_response = COALESCE(NULLIF(admin_response, ''), ?),
-                            resolved_by = COALESCE(resolved_by, ?),
-                            resolved_at = COALESCE(resolved_at, NOW())
-                        WHERE ma_nv = ? AND thang = ? AND nam = ? AND status = 'OPEN'
-                    `, ['Đã gửi lại báo cáo lương mới sau khi kiểm tra', actorId, targetId, m, y]);
                     const attRows = await txQuery('SELECT id FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? LIMIT 1', [targetId, m, y]).catch(() => []);
                     const attId = attRows && attRows[0] ? attRows[0].id : null;
                     await txQuery(

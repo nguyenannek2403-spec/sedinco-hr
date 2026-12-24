@@ -29,6 +29,7 @@ const payrollServicePath = path.join(backendRoot, 'src/services/payrollService.j
 const departmentServicePath = path.join(backendRoot, 'src/services/departmentService.js');
 const notificationServicePath = path.join(backendRoot, 'src/services/notificationService.js');
 const attendanceServicePath = path.join(backendRoot, 'src/services/attendanceService.js');
+const mediaLifecycleServicePath = path.join(backendRoot, 'src/services/mediaLifecycleService.js');
 const initDbPath = path.join(backendRoot, 'src/database/initDb.js');
 const serverPath = path.join(backendRoot, 'src/server.js');
 
@@ -42,6 +43,7 @@ const MANAGED_PATHS = [
     departmentServicePath,
     notificationServicePath,
     attendanceServicePath,
+    mediaLifecycleServicePath,
     initDbPath
 ];
 
@@ -495,14 +497,48 @@ async function runCase(id, name, fn) {
             assert.match(pdUpdate.sql, /resolved_at/i);
             assert.strictEqual(pdUpdate.params[0], 'Da bo sung 1 cong');
             assert.strictEqual(pdUpdate.params[1], 'admin');
+
+            // Re-resolving with new_status: 'PENDING' on a RECEIVED row must NOT downgrade payout_status or salary_confirm_status
+            queries.length = 0;
+            const receivedRow = {
+                payout_status: 'RECEIVED',
+                payment_status: 'PAID',
+                received_at: new Date('2026-05-30T09:00:00Z'),
+                salary_confirm_status: 'CONFIRMED'
+            };
+            await payrollService.resolveSalaryDispute({
+                ma_nv: 'NV01',
+                month: 5,
+                year: 2026,
+                admin_response: 'Kiem tra lai',
+                new_status: 'PENDING',
+                current_user: { username: 'admin', role: 'admin' }
+            });
+            const pendingUpsert = queries.find((q) => /INSERT INTO attendance/i.test(q.sql));
+            assert(pendingUpsert, 'Expected attendance upsert for PENDING transition');
+            assert.match(
+                pendingUpsert.sql,
+                /salary_confirm_status\s*=\s*CASE[\s\S]*?VALUES\(salary_confirm_status\)\s*!=\s*'DISPUTED'[\s\S]*?payout_status\s+IN\s+\('PAID',\s*'RECEIVED'\)[\s\S]*?payment_status\s*=\s*'PAID'[\s\S]*?received_at\s+IS\s+NOT\s+NULL[\s\S]*?THEN\s+'CONFIRMED'/i,
+                'resolveSalaryDispute must NEVER downgrade salary_confirm_status to PENDING when PAID/RECEIVED'
+            );
+            // Simulate MySQL CASE evaluation on the already-RECEIVED row
+            const nextConfirm = pendingUpsert.params[4] !== 'DISPUTED' &&
+                (['PAID', 'RECEIVED'].includes(receivedRow.payout_status) || receivedRow.payment_status === 'PAID' || receivedRow.received_at !== null)
+                ? 'CONFIRMED'
+                : pendingUpsert.params[4];
+            const nextPayout = receivedRow.payout_status === 'RECEIVED' || receivedRow.received_at !== null
+                ? 'RECEIVED'
+                : pendingUpsert.params[5];
+            assert.strictEqual(nextConfirm, 'CONFIRMED');
+            assert.strictEqual(nextPayout, 'RECEIVED');
         });
     });
 
     // 8. autoResolveSalaryDisputes and sendSalaryReport preserve evidence and update payroll_disputes
     await runCase('P1B-DISP-03', 'autoResolveSalaryDisputes & sendSalaryReport preserve dispute evidence and update payroll_disputes', async () => {
         const queries = [];
-        await withMockedDb(async (sql, params) => {
-            queries.push({ sql: String(sql), params });
+        await withMockedDb(async (sql, params, meta) => {
+            queries.push({ sql: String(sql), params, inTx: meta.inTx });
             if (/SELECT id, ma_nv FROM attendance/i.test(sql)) {
                 return [{ id: 12, ma_nv: 'NV01' }];
             }
@@ -548,6 +584,28 @@ async function runCase(id, name, fn) {
             assert.strictEqual(/dispute_note\s*=\s*NULL/i.test(sendAtt.sql), false);
             assert.strictEqual(/dispute_evidence_media\s*=\s*NULL/i.test(sendAtt.sql), false);
             assert(queries.some((q) => /UPDATE payroll_disputes/i.test(q.sql)), 'sendSalaryReport must update payroll_disputes when resolving open dispute');
+
+            // TOCTOU fix: sendSalaryReport must update OPEN payroll_disputes inside TX even when pre-TX snapshot had hadOpenDispute=false
+            queries.length = 0;
+            payrollService.calculateMonthlyPayroll = async () => [{
+                ma_nv: 'NV01',
+                ho_ten: 'Nguyen Van A',
+                role: 'worker',
+                dispute_status: null,
+                payout_status: 'REPORT_SENT',
+                netSalary: 10000000
+            }];
+            await payrollService.sendSalaryReport({
+                month: 5,
+                year: 2026,
+                ma_nv: 'NV01',
+                current_user: { username: 'admin', role: 'admin' }
+            });
+            const uncondPdUpdate = queries.find((q) => /UPDATE payroll_disputes/i.test(q.sql));
+            assert(uncondPdUpdate, 'sendSalaryReport must unconditionally UPDATE OPEN payroll_disputes inside TX');
+            assert.strictEqual(uncondPdUpdate.inTx, true, 'payroll_disputes update must run inside withTransaction');
+            assert.match(uncondPdUpdate.sql, /status\s*=\s*'RESOLVED'/i);
+            assert.match(uncondPdUpdate.sql, /status\s*=\s*'OPEN'/i);
         });
     });
 
@@ -675,6 +733,56 @@ async function runCase(id, name, fn) {
             await mw(req3, res3, () => { next3 = true; });
             assert.strictEqual(next3, true);
             assert.strictEqual(store.size, 1, 'Multipart without explicit key must NOT create auto key');
+
+            // Case C: whitespace-only X-Idempotency-Key must NOT shadow a valid Idempotency-Key
+            const req4 = {
+                method: 'POST',
+                baseUrl: '/api/media',
+                path: '/upload',
+                headers: {
+                    'Content-Type': 'multipart/form-data; boundary=----Test2',
+                    'X-Idempotency-Key': '   ',
+                    'Idempotency-Key': 'mp-fallback-002'
+                },
+                user: { ma_nv: 'NV01', role: 'worker' },
+                body: undefined
+            };
+            const res4 = createMockRes();
+            let next4 = false;
+            await mw(req4, res4, () => {
+                next4 = true;
+                res4.status(201).json({ success: true, asset_id: 'A2' });
+            });
+            await res4.done;
+            assert.strictEqual(next4, true);
+            assert.strictEqual(store.size, 2, 'Whitespace-only X-Idempotency-Key must fall back to Idempotency-Key');
+        });
+    });
+
+    // 11. mediaLifecycleService.countLiveReferences protects payroll_disputes evidence media
+    await runCase('P1B-MEDIA-01', 'mediaLifecycleService.countLiveReferences counts references in payroll_disputes.dispute_evidence_media', async () => {
+        const queries = [];
+        await withMockedDb(async (sql, params) => {
+            queries.push({ sql: String(sql), params });
+            if (/FROM\s+payroll_disputes\b/i.test(sql)) {
+                return [{ cnt: 1 }];
+            }
+            return [{ cnt: 0 }];
+        }, async () => {
+            const { countLiveReferences } = require(mediaLifecycleServicePath);
+            const refs = await countLiveReferences({
+                asset_uuid: '11111111-2222-3333-4444-555555555555',
+                secure_url: 'https://res.cloudinary.com/demo/image/upload/v1/old_dispute.png',
+                upload_status: 'orphan_candidate',
+                related_entity_type: 'salary_dispute',
+                related_entity_id: 'NV01_2026_5'
+            });
+            assert.strictEqual(refs, 1, `Expected 1 live reference from payroll_disputes, got ${refs}`);
+            const pdCheck = queries.find((q) => /FROM\s+payroll_disputes\b/i.test(q.sql));
+            assert(pdCheck, 'countLiveReferences must query payroll_disputes');
+            assert.match(pdCheck.sql, /dispute_evidence_media/i);
+            assert(pdCheck.params.includes('/api/media/11111111-2222-3333-4444-555555555555/access'));
+            assert(pdCheck.params.includes('https://res.cloudinary.com/demo/image/upload/v1/old_dispute.png'));
         });
     });
 
