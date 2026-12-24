@@ -418,6 +418,15 @@ async function initDatabase() {
             INDEX idx_idem_created (created_at)
         ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
 
+        // 14. Bảng Revoked Tokens (Lưu JWT đã đăng xuất bền vững tới hết hạn expires_at)
+        await query(`CREATE TABLE IF NOT EXISTS revoked_tokens (
+            token_hash CHAR(64) PRIMARY KEY,
+            actor_id VARCHAR(64) NULL,
+            expires_at DATETIME NOT NULL,
+            revoked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_revoked_expires (expires_at)
+        ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+
         await query("ALTER TABLE attendance_logs ADD COLUMN location_source VARCHAR(20) DEFAULT 'raw'").catch(() => {});
         await query("ALTER TABLE attendance_logs ADD COLUMN is_low_trust TINYINT(1) DEFAULT 0").catch(() => {});
         await query("ALTER TABLE attendance_logs ADD COLUMN late_minutes INT DEFAULT 0").catch(() => {});
@@ -733,6 +742,7 @@ async function initDatabase() {
         await query("CREATE INDEX idx_audit_created ON audit_logs (created_at, is_pinned)").catch(() => {});
         await query("UPDATE attendance_logs SET check_in_image = NULL WHERE check_in_image IS NOT NULL").catch(() => {});
         await query("DELETE FROM idempotency_keys WHERE created_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)").catch(() => {});
+        await query("DELETE FROM revoked_tokens WHERE expires_at < NOW()").catch(() => {});
 
         // V71.1: Chạy idempotent auto-migration V70–V71 dựa trên INFORMATION_SCHEMA cho mọi môi trường
         await ensureProductionSchemaUpToDate();
@@ -855,6 +865,40 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
             }
         }
     };
+
+    // 1. Đảm bảo bảng revoked_tokens tồn tại (lưu JWT đã đăng xuất bền vững tới expires_at)
+    if (!existingTables.has('revoked_tokens')) {
+        const createRevokedSql = `
+            CREATE TABLE IF NOT EXISTS revoked_tokens (
+                token_hash CHAR(64) PRIMARY KEY,
+                actor_id VARCHAR(64) NULL,
+                expires_at DATETIME NOT NULL,
+                revoked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_revoked_expires (expires_at)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+        `;
+        try {
+            await execMigrationSql(dbPool, createRevokedSql);
+            existingTables.add('revoked_tokens');
+            addedColumns.push('revoked_tokens (table)');
+        } catch (err) {
+            console.error('[MIGRATION ERROR]', {
+                dbName,
+                table: 'revoked_tokens',
+                code: err.code || null,
+                errno: err.errno || null,
+                sqlMessage: err.sqlMessage || err.message
+            });
+            throw err;
+        }
+    }
+
+    await ensureTableColumns('revoked_tokens', [
+        { name: 'actor_id', definition: 'VARCHAR(64) NULL' },
+        { name: 'expires_at', definition: 'DATETIME NOT NULL' },
+        { name: 'revoked_at', definition: 'DATETIME DEFAULT CURRENT_TIMESTAMP' }
+    ]);
+    await ensureTableIndex('revoked_tokens', 'idx_revoked_expires', 'expires_at');
 
     // 1. Đảm bảo bảng user_device_logs tồn tại (V70)
     if (!existingTables.has('user_device_logs')) {

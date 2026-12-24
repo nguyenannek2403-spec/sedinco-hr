@@ -63,47 +63,80 @@ const DEFAULT_JWT_EXPIRES_SECONDS = 365 * 24 * 3600;
 const revokedTokenMemoryCache = new Set();
 
 function buildRevokedTokenHash(token) {
-    return `REVOKED_JWT_${crypto.createHash('sha256').update(String(token || '')).digest('hex').slice(0, 50)}`;
+    return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
+
+function resolveRevokedTokenExpiresAt(token) {
+    const cleanToken = String(token || '').trim();
+    const verified = verifyToken(cleanToken);
+    if (verified && Number.isFinite(Number(verified.exp)) && Number(verified.exp) > 0) {
+        return new Date(Math.floor(Number(verified.exp)) * 1000);
+    }
+    const parts = cleanToken.split('.');
+    if (parts.length === 3) {
+        try {
+            const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+            if (payload && Number.isFinite(Number(payload.exp)) && Number(payload.exp) > 0) {
+                return new Date(Math.floor(Number(payload.exp)) * 1000);
+            }
+        } catch {}
+    }
+    return null;
 }
 
 async function revokeAuthToken(token, actorId = 'user') {
     const cleanToken = String(token || '').trim();
     if (!cleanToken) return false;
-    const keyHash = buildRevokedTokenHash(cleanToken);
-    revokedTokenMemoryCache.add(keyHash);
+    const tokenHash = buildRevokedTokenHash(cleanToken);
+    revokedTokenMemoryCache.add(tokenHash);
     if (revokedTokenMemoryCache.size > 5000) {
         const firstKey = revokedTokenMemoryCache.values().next().value;
         if (firstKey) revokedTokenMemoryCache.delete(firstKey);
     }
-    try {
-        const { query } = require('../config/db');
+    const expiresAt = resolveRevokedTokenExpiresAt(cleanToken);
+    const { query } = require('../config/db');
+    if (expiresAt) {
         await query(
-            `INSERT INTO idempotency_keys (key_hash, actor_id, endpoint, response_status, response_body)
-             VALUES (?, ?, 'REVOKED_JWT', 200, NULL)
-             ON DUPLICATE KEY UPDATE created_at = NOW(), actor_id = VALUES(actor_id)`,
-            [keyHash, String(actorId || 'user').slice(0, 64)]
+            `INSERT INTO revoked_tokens (token_hash, actor_id, expires_at)
+             VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at), actor_id = VALUES(actor_id), revoked_at = CURRENT_TIMESTAMP`,
+            [tokenHash, String(actorId || 'user').slice(0, 64), expiresAt]
         );
-    } catch {}
+    } else {
+        await query(
+            `INSERT INTO revoked_tokens (token_hash, actor_id, expires_at)
+             VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 365 DAY))
+             ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at), actor_id = VALUES(actor_id), revoked_at = CURRENT_TIMESTAMP`,
+            [tokenHash, String(actorId || 'user').slice(0, 64)]
+        );
+    }
+    await query('DELETE FROM revoked_tokens WHERE expires_at < NOW()').catch(() => {});
     return true;
 }
 
 async function isTokenRevoked(token) {
     const cleanToken = String(token || '').trim();
     if (!cleanToken) return false;
-    const keyHash = buildRevokedTokenHash(cleanToken);
-    if (revokedTokenMemoryCache.has(keyHash)) return true;
+    const tokenHash = buildRevokedTokenHash(cleanToken);
+    if (revokedTokenMemoryCache.has(tokenHash)) return true;
     try {
         const { query } = require('../config/db');
         const rows = await query(
-            "SELECT key_hash FROM idempotency_keys WHERE key_hash = ? AND endpoint = 'REVOKED_JWT' LIMIT 1",
-            [keyHash]
+            'SELECT token_hash FROM revoked_tokens WHERE token_hash = ? AND expires_at > NOW() LIMIT 1',
+            [tokenHash]
         );
         if (rows && rows.length > 0) {
-            revokedTokenMemoryCache.add(keyHash);
+            revokedTokenMemoryCache.add(tokenHash);
             return true;
         }
-    } catch {}
-    return false;
+        return false;
+    } catch (err) {
+        const authErr = new Error('Hệ thống đang bận xác thực phiên đăng nhập. Vui lòng thử lại sau giây lát!');
+        authErr.statusCode = 503;
+        authErr.code = 'AUTH_VERIFICATION_UNAVAILABLE';
+        authErr.cause = err;
+        throw authErr;
+    }
 }
 
 function parseJwtExpiresToSeconds(rawVal, fallbackSeconds = DEFAULT_JWT_EXPIRES_SECONDS) {
@@ -215,26 +248,12 @@ async function getAccountantPermissions(forceRefresh = false) {
         cacheTime = now;
         return map;
     } catch (err) {
-        // Cấu hình mặc định an toàn nếu DB chưa sẵn sàng (17 quyền thực thi chuẩn)
-        return {
-            attendance_view_all: true,
-            attendance_edit: false,
-            attendance_lock: false,
-            accountant_manual_checkin: false,
-            leave_view_all: true,
-            leave_approve: false,
-            employee_view: true,
-            employee_create: false,
-            employee_edit: false,
-            employee_delete: false,
-            employee_status_manage: false,
-            shift_manage: false,
-            payroll_view_all: true,
-            payroll_calculate: true,
-            payroll_approve: false,
-            payroll_payment_status_manage: false,
-            payroll_export: true
-        };
+        // Fail-closed: tuyệt đối không trả quyền mặc định khi mất kết nối DB
+        const authErr = new Error('Hệ thống đang bận xác thực quyền truy cập. Vui lòng thử lại sau giây lát!');
+        authErr.statusCode = 503;
+        authErr.code = 'AUTH_VERIFICATION_UNAVAILABLE';
+        authErr.cause = err;
+        throw authErr;
     }
 }
 
@@ -259,7 +278,20 @@ async function authenticateToken(req, res, next) {
     if (token) {
         const user = verifyToken(token);
         if (user) {
-            if (await isTokenRevoked(token)) {
+            let revoked = false;
+            try {
+                revoked = await isTokenRevoked(token);
+            } catch (err) {
+                if (typeof req.app?.setCorsHeadersIfAllowed === 'function') {
+                    req.app.setCorsHeadersIfAllowed(req, res);
+                }
+                return res.status(err.statusCode || 503).json({
+                    success: false,
+                    code: err.code || 'AUTH_VERIFICATION_UNAVAILABLE',
+                    message: err.message || 'Hệ thống đang bận xác thực phiên đăng nhập. Vui lòng thử lại sau giây lát!'
+                });
+            }
+            if (revoked) {
                 if (typeof req.app?.setCorsHeadersIfAllowed === 'function') {
                     req.app.setCorsHeadersIfAllowed(req, res);
                 }
@@ -390,7 +422,12 @@ function requirePermission(permissionKey) {
 
         // Kế toán (accountant): Kiểm tra permission động do Admin cấu hình
         if (userRole === 'accountant') {
-            const permissions = await getAccountantPermissions();
+            let permissions;
+            try {
+                permissions = await getAccountantPermissions();
+            } catch (err) {
+                return next(err);
+            }
             if (permissions[permissionKey] === true || permissions[permissionKey] === 1) {
                 return next();
             }

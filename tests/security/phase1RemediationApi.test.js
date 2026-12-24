@@ -600,6 +600,90 @@ const { getVietnamDateString } = require(path.join(backendRoot, 'src/utils/timeH
             }
         });
 
+        // ---------------------------------------------------------------------
+        // H. Phase 1A Security Controls (revoked_tokens, case-insensitive getSlip, qr-session, check-in OUT, salary scoping, bank audit)
+        // ---------------------------------------------------------------------
+        await runCase('P1A-API-01', 'Phase 1A controls hold end-to-end against MySQL API layer', async () => {
+            const w1Token = await harness.tokenFor('TEST_P1_W1');
+            const ktToken = await harness.tokenFor('TEST_P1_KT');
+            const sensitiveFields = [
+                'luong_cb', 'phu_cap_an_trua', 'phu_cap_xang_xe', 'phu_cap_nha_o',
+                'thuong_htcv', 'phu_cap_trach_nhiem', 'phu_cap_tiep_khach', 'custom_allowances',
+                'bank_code', 'bank_name', 'bank_account_number', 'bank_account_name'
+            ];
+
+            // 1. Case-insensitive getSlip ownership
+            const ownSlipLower = await harness.request('GET', '/payroll/slip?ma_nv=test_p1_w1&month=4&year=2096', { token: w1Token });
+            assert.strictEqual(ownSlipLower.status, 200, `Lowercase self getSlip must succeed, got ${ownSlipLower.status}`);
+            const otherSlip = await harness.request('GET', '/payroll/slip?ma_nv=test_p1_w2&month=4&year=2096', { token: w1Token });
+            assert.strictEqual(otherSlip.status, 403, `Other employee getSlip must return 403, got ${otherSlip.status}`);
+
+            // 2. /qr-session gated by attendance_edit
+            const co = await harness.request('GET', '/company', { token: adminToken });
+            const branchId = co.body?.data?.allowed_locations?.[0]?.id || 1;
+            await harness.request('PUT', '/settings/accountant-permissions', {
+                token: adminToken,
+                body: { permissions: { attendance_edit: false, employee_view: true, payroll_view_all: false } }
+            });
+            const qrDeny = await harness.request('POST', '/attendance/qr-session', { token: ktToken, body: { branch_id: branchId } });
+            assert.strictEqual(qrDeny.status, 403, `Accountant without attendance_edit must get 403 on qr-session, got ${qrDeny.status}`);
+
+            // 3. Employee compensation & bank scoping without payroll_view_all
+            const empListScoped = await harness.request('GET', '/employees', { token: ktToken });
+            assert.strictEqual(empListScoped.status, 200);
+            const scopedW1 = empListScoped.body.data.find((e) => e.ma_nv === 'TEST_P1_W1');
+            assert(scopedW1, 'Expected TEST_P1_W1 in employee list');
+            for (const f of sensitiveFields) {
+                assert.strictEqual(f in scopedW1, false, `Expected ${f} stripped from /employees for accountant lacking payroll_view_all`);
+            }
+            const empDetailScoped = await harness.request('GET', '/employees/TEST_P1_W1', { token: ktToken });
+            assert.strictEqual(empDetailScoped.status, 200);
+            for (const f of sensitiveFields) {
+                assert.strictEqual(f in empDetailScoped.body.data, false, `Expected ${f} stripped from /employees/:id`);
+            }
+
+            await harness.request('PUT', '/settings/accountant-permissions', {
+                token: adminToken,
+                body: { permissions: { attendance_edit: true, employee_view: true, payroll_view_all: true } }
+            });
+            const qrAllow = await harness.request('POST', '/attendance/qr-session', { token: ktToken, body: { branch_id: branchId } });
+            assert.strictEqual(qrAllow.status, 200, `Accountant with attendance_edit must get 200 on qr-session, got ${qrAllow.status}`);
+            const empDetailFull = await harness.request('GET', '/employees/TEST_P1_W1', { token: ktToken });
+            assert.strictEqual(Number(empDetailFull.body.data.luong_cb), 10000000);
+
+            // 4. POST /attendance/check-in rejects action_type OUT with 400 INVALID_ACTION_TYPE
+            const ciOut = await harness.request('POST', '/attendance/check-in', {
+                token: w1Token,
+                body: { lat: 10.7, lng: 106.7, action_type: 'OUT', client_nonce: 'p1a_out_' + crypto.randomUUID() }
+            });
+            assert.strictEqual(ciOut.status, 400, `Expected 400 on check-in with action_type OUT, got ${ciOut.status}`);
+            assert.strictEqual(ciOut.body.code, 'INVALID_ACTION_TYPE');
+
+            // 5. PUT /account/bank-card records before/after audit diff + ip_address
+            const bankRes = await harness.request('PUT', '/account/bank-card', {
+                token: w1Token,
+                body: { bank_code: 'VCB', bank_name: 'Vietcombank', bank_account_number: '001122334455', bank_account_name: 'PHASE1 WORKER ONE' }
+            });
+            assert.strictEqual(bankRes.status, 200);
+            const bankAudit = await query(
+                "SELECT details, ip_address FROM audit_logs WHERE actor_id = 'TEST_P1_W1' AND action = 'UPDATE_BANK_CARD' ORDER BY id DESC LIMIT 1"
+            );
+            assert(bankAudit.length === 1);
+            const parsedAudit = JSON.parse(bankAudit[0].details);
+            assert('before' in parsedAudit && parsedAudit.after?.bank_code === 'VCB');
+
+            // 6. POST /logout persists 64-char SHA-256 hash into revoked_tokens (not idempotency_keys)
+            const expectedHash = crypto.createHash('sha256').update(w1Token).digest('hex');
+            const logoutRes = await harness.request('POST', '/logout', { token: w1Token, body: {} });
+            assert.strictEqual(logoutRes.status, 200);
+            const revRows = await query('SELECT token_hash, expires_at FROM revoked_tokens WHERE token_hash = ?', [expectedHash]);
+            assert.strictEqual(revRows.length, 1, 'Expected revoked token persisted in revoked_tokens');
+            assert.strictEqual(revRows[0].token_hash.length, 64);
+            const afterLogout = await harness.request('GET', '/me', { token: w1Token });
+            assert.strictEqual(afterLogout.status, 401);
+            assert.strictEqual(afterLogout.body.code, 'TOKEN_REVOKED');
+        });
+
         console.table(results);
         const failed = results.filter((r) => r.status === 'FAIL');
         if (failed.length > 0) {

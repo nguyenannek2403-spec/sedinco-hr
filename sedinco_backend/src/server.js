@@ -20,6 +20,7 @@ const REQUIRED_TABLES = [
     'ot_registrations',
     'login_rate_limits',
     'idempotency_keys',
+    'revoked_tokens',
     'media_assets',
     'media_upload_events',
     'media_usage_snapshots',

@@ -4,7 +4,7 @@ class EmployeeController {
     async getEmployees(req, res, next) {
         try {
             const { page, limit } = req.query;
-            const data = await employeeService.getAllEmployees({ page, limit });
+            const data = await employeeService.getAllEmployees({ page, limit }, req.user);
             return res.json({ success: true, data });
         } catch (err) {
             next(err);
@@ -13,7 +13,7 @@ class EmployeeController {
 
     async getEmployeeById(req, res, next) {
         try {
-            const data = await employeeService.getEmployeeById(req.params.id);
+            const data = await employeeService.getEmployeeById(req.params.id, req.user);
             if (!data) {
                 return res.status(404).json({ success: false, message: 'Không tìm thấy nhân viên!' });
             }

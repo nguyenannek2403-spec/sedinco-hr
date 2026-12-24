@@ -287,9 +287,42 @@ async function fetchCurrentMonthPaidLeaveUsageMap(maNvs = []) {
     return { monthlyQuota, usageByEmp };
 }
 
+const SENSITIVE_COMPENSATION_FIELDS = [
+    'luong_cb',
+    'phu_cap_an_trua',
+    'phu_cap_xang_xe',
+    'phu_cap_nha_o',
+    'thuong_htcv',
+    'phu_cap_trach_nhiem',
+    'phu_cap_tiep_khach',
+    'custom_allowances',
+    'bank_code',
+    'bank_name',
+    'bank_account_number',
+    'bank_account_name'
+];
+
+async function shouldMaskCompensationFields(current_user) {
+    if (!current_user) return false;
+    const role = String(current_user.role === 'employee' ? 'worker' : (current_user.role || '')).toLowerCase();
+    if (role !== 'accountant') return false;
+    const perms = await getAccountantPermissions();
+    return !(perms && (perms.payroll_view_all === true || perms.payroll_view_all === 1));
+}
+
+function stripSensitiveCompensationFields(record) {
+    if (!record || typeof record !== 'object') return record;
+    const scoped = { ...record };
+    for (const field of SENSITIVE_COMPENSATION_FIELDS) {
+        delete scoped[field];
+    }
+    return scoped;
+}
+
 class EmployeeService {
-    async getAllEmployees(pagination = {}) {
+    async getAllEmployees(pagination = {}, current_user = null) {
         await ensureAllowanceSchema();
+        const maskSensitive = await shouldMaskCompensationFields(current_user);
         const limit = Math.min(200, Math.max(1, parseInt(pagination.limit, 10) || 200));
         const page = Math.max(1, parseInt(pagination.page, 10) || 1);
         const offset = (page - 1) * limit;
@@ -297,16 +330,21 @@ class EmployeeService {
         const sql = `SELECT ${SAFE_EMPLOYEE_FIELDS} FROM employees ORDER BY ma_nv ASC LIMIT ? OFFSET ?`;
         const results = (await query(sql, [limit, offset])) || [];
         const { monthlyQuota, usageByEmp } = await fetchCurrentMonthPaidLeaveUsageMap(results.map((r) => r.ma_nv));
-        return results.map((r) => sanitizeEmployeeRecord(r, monthlyQuota, usageByEmp));
+        return results.map((r) => {
+            const sanitized = sanitizeEmployeeRecord(r, monthlyQuota, usageByEmp);
+            return maskSensitive ? stripSensitiveCompensationFields(sanitized) : sanitized;
+        });
     }
 
-    async getEmployeeById(ma_nv) {
+    async getEmployeeById(ma_nv, current_user = null) {
         await ensureAllowanceSchema();
+        const maskSensitive = await shouldMaskCompensationFields(current_user);
         const sql = `SELECT ${SAFE_EMPLOYEE_FIELDS} FROM employees WHERE ma_nv = ? LIMIT 1`;
         const results = await query(sql, [ma_nv]);
         if (!results || results.length === 0) return null;
         const { monthlyQuota, usageByEmp } = await fetchCurrentMonthPaidLeaveUsageMap([ma_nv]);
-        return sanitizeEmployeeRecord(results[0], monthlyQuota, usageByEmp);
+        const sanitized = sanitizeEmployeeRecord(results[0], monthlyQuota, usageByEmp);
+        return maskSensitive ? stripSensitiveCompensationFields(sanitized) : sanitized;
     }
 
     async createEmployee(data, current_user = null) {
@@ -599,7 +637,7 @@ class EmployeeService {
         }
         if (status !== undefined || is_locked !== undefined) {
             if (current_user && !isActorAdmin) {
-                const perms = await getAccountantPermissions().catch(() => ({}));
+                const perms = await getAccountantPermissions();
                 if (!perms?.employee_status_manage) {
                     const err = new Error('Bạn không có quyền khóa/mở khóa hoặc thay đổi trạng thái nhân sự!');
                     err.statusCode = 403;
@@ -622,7 +660,7 @@ class EmployeeService {
             custom_start_time !== undefined ||
             custom_end_time !== undefined;
         if (hasShiftMutationField && current_user && !isActorAdmin) {
-            const perms = await getAccountantPermissions().catch(() => ({}));
+            const perms = await getAccountantPermissions();
             if (!perms?.shift_manage) {
                 const err = new Error('Bạn không có quyền cấu hình ca làm việc hoặc hạn mức phép của nhân sự!');
                 err.statusCode = 403;

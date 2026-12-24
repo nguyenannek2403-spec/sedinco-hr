@@ -44,7 +44,7 @@ router.get('/qr', authenticateToken, requireAuth, legacyQrGone);
 
 // 8. Smart Attendance Phase 1 & V65 Unified Check-In/Check-Out State Machine
 router.post('/precheck', authenticateToken, requireAuth, (req, res, next) => attendanceController.precheckCheckIn(req, res, next));
-router.post('/qr-session', authenticateToken, requireRole(['admin', 'accountant']), (req, res, next) => attendanceController.generateQrSession(req, res, next));
+router.post('/qr-session', authenticateToken, requirePermission('attendance_edit'), (req, res, next) => attendanceController.generateQrSession(req, res, next));
 router.post('/check-in', authenticateToken, requireAuth, idempotencyMiddleware(), (req, res, next) => attendanceController.checkInMultiFactor(req, res, next));
 router.post('/check-out', authenticateToken, requireAuth, idempotencyMiddleware(), (req, res, next) => attendanceController.checkOutMultiFactor(req, res, next));
 

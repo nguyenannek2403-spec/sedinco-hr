@@ -1044,7 +1044,7 @@ class AuthService {
         };
     }
 
-    async updateBankCard(current_user, payload = {}) {
+    async updateBankCard(current_user, payload = {}, { ip_address = '' } = {}) {
         if (!current_user) {
             const err = new Error('Chưa đăng nhập!');
             err.statusCode = 401;
@@ -1056,6 +1056,24 @@ class AuthService {
             throw err;
         }
         const cleanBank = sanitizeBankCardInput(payload);
+        const beforeRows = await query(
+            `SELECT bank_code, bank_name, bank_account_number, bank_account_name
+             FROM employees
+             WHERE ma_nv = ?
+             LIMIT 1`,
+            [current_user.ma_nv]
+        );
+        if (!beforeRows || beforeRows.length === 0) {
+            const err = new Error('Không tìm thấy hồ sơ nhân sự để lưu thẻ ngân hàng!');
+            err.statusCode = 404;
+            throw err;
+        }
+        const beforeBank = {
+            bank_code: beforeRows[0].bank_code || null,
+            bank_name: beforeRows[0].bank_name || null,
+            bank_account_number: beforeRows[0].bank_account_number || null,
+            bank_account_name: beforeRows[0].bank_account_name || null
+        };
         const updRes = await query(
             `UPDATE employees
              SET bank_code = ?, bank_name = ?, bank_account_number = ?, bank_account_name = ?
@@ -1074,6 +1092,7 @@ class AuthService {
             throw err;
         }
         invalidateUserCache(current_user.ma_nv);
+        // NOTE (DEC-12): Worker self-edit approval policy pending decision; only audit diff & IP recorded here.
         await logAuditEvent({
             actor_id: current_user.ma_nv,
             actor_role: current_user.role || 'worker',
@@ -1081,11 +1100,15 @@ class AuthService {
             resource: 'employees',
             details: {
                 ma_nv: current_user.ma_nv,
-                bank_code: cleanBank.bank_code,
-                bank_name: cleanBank.bank_name,
-                bank_account_number: cleanBank.bank_account_number,
-                bank_account_name: cleanBank.bank_account_name
-            }
+                before: beforeBank,
+                after: {
+                    bank_code: cleanBank.bank_code,
+                    bank_name: cleanBank.bank_name,
+                    bank_account_number: cleanBank.bank_account_number,
+                    bank_account_name: cleanBank.bank_account_name
+                }
+            },
+            ip_address: ip_address || ''
         });
         return {
             success: true,

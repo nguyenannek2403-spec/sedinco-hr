@@ -177,7 +177,9 @@ class AuthController {
 
     async updateBankCard(req, res, next) {
         try {
-            const result = await authService.updateBankCard(req.user, req.body || {});
+            const result = await authService.updateBankCard(req.user, req.body || {}, {
+                ip_address: req.clientIp || req.ip || ''
+            });
             return res.json({
                 success: true,
                 message: result.message,

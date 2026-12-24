@@ -1328,7 +1328,7 @@ class AttendanceService {
 
         let accountantManualCheckin = null;
         if (empRow.role === 'accountant') {
-            const perms = await getAccountantPermissions().catch(() => ({}));
+            const perms = await getAccountantPermissions();
             accountantManualCheckin = Boolean(perms?.accountant_manual_checkin);
             if (!accountantManualCheckin) {
                 await this.ensureAccountantAutoAttendanceForPeriod(m, y, {
@@ -1878,7 +1878,7 @@ class AttendanceService {
         const effectiveRole = empRow.role || (currentUser && currentUser.role) || 'worker';
         let accountantManualCheckin = null;
         if (effectiveRole === 'accountant') {
-            const perms = await getAccountantPermissions().catch(() => ({}));
+            const perms = await getAccountantPermissions();
             accountantManualCheckin = Boolean(perms?.accountant_manual_checkin);
             if (!accountantManualCheckin) {
                 await this.ensureAccountantAutoAttendanceForPeriod(todayM, todayY, {
@@ -2143,7 +2143,7 @@ class AttendanceService {
             if (role === 'admin') {
                 canViewLowTrust = true;
             } else if (role === 'accountant') {
-                const perms = await getAccountantPermissions().catch(() => ({}));
+                const perms = await getAccountantPermissions();
                 canViewLowTrust = Boolean(perms?.attendance_view_all || perms?.attendance_lock);
             }
         }
@@ -2688,7 +2688,7 @@ class AttendanceService {
             throw err;
         }
         if (emp.role === 'accountant' || current_user.role === 'accountant') {
-            const perms = await getAccountantPermissions().catch(() => ({}));
+            const perms = await getAccountantPermissions();
             if (!perms?.accountant_manual_checkin) {
                 const err = new Error('Tài khoản Kế toán đang ở chế độ tự động tính công, không cần chấm công thủ công.');
                 err.statusCode = 403;
@@ -2823,7 +2823,7 @@ class AttendanceService {
         };
     }
 
-    async checkInMultiFactor({ lat, lng, location_proof_token = null, zalo_location_token, zalo_access_token = '', qr_token = null, client_nonce = null, attendance_mode = null, image_snapshot, device_id = null, device_info, device_name = null, user_agent = '', is_fake_gps = false, is_fake_device = false, gps_accuracy = null, work_location_type = 'OFFICE', field_note = '', shift_type = null, action_type = 'IN', current_user = null, ip_address = '', currentTime = null, faultInjectionHook = null }) {
+    async checkInMultiFactor({ lat, lng, location_proof_token = null, zalo_location_token, zalo_access_token = '', qr_token = null, client_nonce = null, attendance_mode = null, image_snapshot, device_id = null, device_info, device_name = null, user_agent = '', is_fake_gps = false, is_fake_device = false, gps_accuracy = null, work_location_type = 'OFFICE', field_note = '', shift_type = null, action_type = 'IN', allowCheckout = false, current_user = null, ip_address = '', currentTime = null, faultInjectionHook = null }) {
         if (!current_user || !current_user.ma_nv) {
             const error = new Error('Yêu cầu đăng nhập tài khoản nhân viên để chấm công!');
             error.statusCode = 401;
@@ -2831,7 +2831,15 @@ class AttendanceService {
         }
 
         const ma_nv = current_user.ma_nv;
-        const requestedAction = String(action_type || 'IN').trim().toUpperCase().includes('OUT') ? 'OUT' : 'IN';
+        const requestedActionRaw = String(action_type || 'IN').trim().toUpperCase();
+        const isOutAction = requestedActionRaw.includes('OUT');
+        if (isOutAction && !allowCheckout) {
+            const error = new Error('Không được gửi action_type OUT qua endpoint check-in. Vui lòng sử dụng POST /api/attendance/check-out!');
+            error.statusCode = 400;
+            error.code = 'INVALID_ACTION_TYPE';
+            throw error;
+        }
+        const requestedAction = isOutAction ? 'OUT' : 'IN';
         const { getVietnamDateString, getVietnamTimeString } = require('../utils/timeHelper');
         const today = currentTime instanceof Date ? currentTime : new Date();
         const dateStr = getVietnamDateString(today);
@@ -2851,7 +2859,7 @@ class AttendanceService {
             throw error;
         }
         if (emp.role === 'accountant' || current_user.role === 'accountant') {
-            const perms = await getAccountantPermissions().catch(() => ({}));
+            const perms = await getAccountantPermissions();
             if (!perms?.accountant_manual_checkin) {
                 const error = new Error('Tài khoản Kế toán đang ở chế độ tự động tính công, không cần chấm công thủ công.');
                 error.statusCode = 403;
@@ -3946,7 +3954,23 @@ class AttendanceService {
             };
         }
 
-        const perms = forceManualSettle ? { accountant_manual_checkin: true } : await getAccountantPermissions().catch(() => ({}));
+        let perms;
+        if (forceManualSettle) {
+            perms = { accountant_manual_checkin: true };
+        } else {
+            try {
+                perms = await getAccountantPermissions();
+            } catch {
+                return {
+                    settled_count: 0,
+                    auto_accountant_count: 0,
+                    settled_records: [],
+                    skipped_reason: 'PERMISSIONS_UNAVAILABLE',
+                    today_vn: todayVN,
+                    target_date: targetIso
+                };
+            }
+        }
         const accountantManualEnabled = Boolean(perms?.accountant_manual_checkin);
 
         const empParams = [];
@@ -4180,7 +4204,12 @@ class AttendanceService {
     } = {}) {
         const todayVN = todayOverride || getVietnamDateString(new Date());
         if (!forceRun) {
-            const perms = await getAccountantPermissions().catch(() => ({}));
+            let perms;
+            try {
+                perms = await getAccountantPermissions();
+            } catch {
+                return { inserted_count: 0, skipped_reason: 'PERMISSIONS_UNAVAILABLE', today_vn: todayVN };
+            }
             if (perms?.accountant_manual_checkin) {
                 return { inserted_count: 0, skipped_reason: 'MANUAL_CHECKIN_ENABLED', today_vn: todayVN };
             }

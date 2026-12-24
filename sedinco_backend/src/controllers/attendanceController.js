@@ -241,6 +241,7 @@ class AttendanceController {
                 field_note,
                 shift_type,
                 action_type: 'OUT',
+                allowCheckout: true,
                 current_user: req.user,
                 ip_address: ip
             });

@@ -44,7 +44,8 @@ class PayrollController {
                 return res.status(401).json({ success: false, message: 'Yêu cầu đăng nhập!' });
             }
             const targetCode = ma_nv ? String(ma_nv).trim() : '';
-            if (targetCode && targetCode !== req.user.ma_nv) {
+            const userCode = String(req.user.ma_nv || '').trim();
+            if (targetCode && targetCode.toLowerCase() !== userCode.toLowerCase()) {
                 const userRole = req.user.role === 'employee' ? 'worker' : req.user.role;
                 let canViewAll = userRole === 'admin';
                 if (!canViewAll && userRole === 'accountant') {
