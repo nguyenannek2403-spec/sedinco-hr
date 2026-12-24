@@ -86,6 +86,8 @@ const coreSubmoduleDirs = [
 ];
 const coreFiles = [
     'sedinco_backend/src/middlewares/authMiddleware.js',
+    'sedinco_backend/src/controllers/payrollController.js',
+    'sedinco_backend/src/utils/zaloAdapter.js',
     'sedinco_backend/src/services/payrollService.js',
     'sedinco_backend/src/services/employeeService.js',
     'sedinco_backend/src/services/attendanceService.js',

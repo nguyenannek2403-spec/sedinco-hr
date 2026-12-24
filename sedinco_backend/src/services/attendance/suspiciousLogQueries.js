@@ -33,7 +33,7 @@ async function getAttendanceStats(dateStr = null, deps = {}) {
     const db = resolveDb(deps);
     const { getVietnamDateString } = require('../../utils/timeHelper');
     const targetDate = dateStr || getVietnamDateString(new Date());
-    const [totalEmpRow] = await db.query('SELECT COUNT(*) as total FROM employees WHERE status != "inactive" AND (role IS NULL OR role != "admin")');
+    const [totalEmpRow] = await db.query('SELECT COUNT(*) as total FROM employees WHERE status != "inactive" AND deleted_at IS NULL AND (role IS NULL OR role != "admin")');
     const totalEmployees = totalEmpRow ? Number(totalEmpRow.total) : 0;
 
     const logs = await db.query(

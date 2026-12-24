@@ -290,6 +290,27 @@ function findAllMatches(src, regex) {
             assert.strictEqual(entry.details.safe, 42);
             assert.strictEqual(captured.length, 1);
             assert.strictEqual(JSON.parse(captured[0]).tag, 'UNIT_TEST_TAG');
+
+            assert.strictEqual(
+                logger.sanitizeErrorMessage('password="my secret phrase"'),
+                'password="[REDACTED]"'
+            );
+            assert.strictEqual(
+                logger.sanitizeErrorMessage("token='a b c' ok=1"),
+                "token='[REDACTED]' ok=1"
+            );
+            assert.strictEqual(
+                logger.sanitizeErrorMessage('api_key=rawvalue123&next=ok'),
+                'api_key=[REDACTED]&next=ok'
+            );
+            const quotedEntry = logger.logWarning(
+                'UNIT_TEST_QUOTED',
+                'Quoted secret error',
+                new Error('login failed password="my secret phrase"')
+            );
+            assert.strictEqual(quotedEntry.error, 'login failed password="[REDACTED]"');
+            assert(!quotedEntry.error.includes('secret'));
+            assert(!quotedEntry.error.includes('phrase'));
         } finally {
             console.warn = origWarn;
         }

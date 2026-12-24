@@ -121,7 +121,10 @@ async function confirmOrDisputeSalary({
                 [ma_nv, m, y]
             );
             const existing = existingRows && existingRows[0] ? existingRows[0] : null;
-            const periodRows = await txQuery('SELECT payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => []);
+            const periodRows = await txQuery('SELECT payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch((err) => {
+                logWarning('PAYROLL_PERIOD_READ', 'Failed to read payroll_periods payment_status during confirm/dispute', err, { ma_nv, month: m, year: y });
+                return [];
+            });
             const periodPaid = Boolean(periodRows && periodRows[0] && periodRows[0].payment_status === 'PAID');
             const currentStatus = existing ? existing.salary_confirm_status : null;
             const currentPayout = existing ? existing.payout_status : null;
@@ -354,7 +357,10 @@ async function autoResolveSalaryDisputes({
             ? `SELECT id, ma_nv FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? AND (dispute_status = 'OPEN' OR salary_confirm_status = 'DISPUTED' OR payout_status = 'DISPUTED')`
             : `SELECT id, ma_nv FROM attendance WHERE thang = ? AND nam = ? AND (dispute_status = 'OPEN' OR salary_confirm_status = 'DISPUTED' OR payout_status = 'DISPUTED')`,
         cleanMaNv ? [cleanMaNv, m, y] : [m, y]
-    ).catch(() => []);
+    ).catch((err) => {
+        logWarning('PAYROLL_DISPUTE_OPEN_READ', 'Failed to query open salary disputes during auto-resolve', err, { ma_nv: cleanMaNv, month: m, year: y });
+        return [];
+    });
 
     if (!openRows || openRows.length === 0) {
         return { resolvedCount: 0, affectedEmployees: [] };

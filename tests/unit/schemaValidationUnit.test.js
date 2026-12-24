@@ -275,6 +275,18 @@ function assertValidationError(outcome, expectedField = null) {
             assertValidationError(await runMiddleware(empMw, { body: { ma_nv: 'NV9', luong_cb: -1000 } }), 'luong_cb');
             assert.strictEqual((await runMiddleware(empMw, { body: { phone: '0901234567', ho_ten: 'Nguyen Van A', luong_cb: '12.000.000' } })).nextCalled, true);
 
+            const empUpdMw = validateRequest(schemas.updateEmployeeSchema);
+            assertValidationError(await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { luong_cb: null } }), 'luong_cb');
+            assertValidationError(await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { luong_cb: '' } }), 'luong_cb');
+            assertValidationError(await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { phu_cap_an_trua: null } }), 'phu_cap_an_trua');
+            assertValidationError(await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { phu_cap_xang_xe: null } }), 'phu_cap_xang_xe');
+            assertValidationError(await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { phu_cap_nha_o: null } }), 'phu_cap_nha_o');
+            assertValidationError(await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { thuong_htcv: null } }), 'thuong_htcv');
+            assertValidationError(await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { phu_cap_trach_nhiem: null } }), 'phu_cap_trach_nhiem');
+            assertValidationError(await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { phu_cap_tiep_khach: null } }), 'phu_cap_tiep_khach');
+            assert.strictEqual((await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { ho_ten: 'Updated Name' } })).nextCalled, true);
+            assert.strictEqual((await runMiddleware(empUpdMw, { params: { id: 'NV001' }, body: { phu_cap_an_trua: '' } })).nextCalled, true);
+
             const coMw = validateRequest(schemas.updateCompanySchema);
             assertValidationError(await runMiddleware(coMw, { body: { company_name: 'C'.repeat(201) } }), 'company_name');
             assertValidationError(await runMiddleware(coMw, { body: { work_start: '25:99' } }), 'work_start');

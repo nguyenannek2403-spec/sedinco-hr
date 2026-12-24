@@ -1,5 +1,7 @@
 'use strict';
 
+const { logWarning } = require('../../utils/structuredLogger');
+
 function resolveDb(deps) {
     return (deps && deps.db) ? deps.db : require('../../config/db');
 }
@@ -141,7 +143,10 @@ async function lockPeriod({ month, year, reason, locked_by = 'admin', current_us
     // V25: Tự động đồng bộ bảng lương tháng & gửi thông báo tới toàn bộ nhân viên + Admin
     const payrollService = require('../payrollService');
     const notificationService = require('../notificationService');
-    await payrollService.calculateMonthlyPayroll(m, y, { exportAll: true }).catch(() => []);
+    await payrollService.calculateMonthlyPayroll(m, y, { exportAll: true }).catch((err) => {
+        logWarning('PERIOD_LOCK_PAYROLL_SYNC', 'Failed to sync monthly payroll after locking period', err, { month: m, year: y });
+        return [];
+    });
     const notifSummary = await notificationService.broadcastPeriodLockNotifications({
         month: m,
         year: y,

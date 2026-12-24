@@ -7,6 +7,7 @@
 
 const crypto = require('crypto');
 const env = require('../config/env');
+const { logWarning } = require('./structuredLogger');
 
 const ZALO_GRAPH_TIMEOUT_MS = 8000;
 const REPLAY_TTL_MS = 15 * 60 * 1000;
@@ -95,8 +96,12 @@ async function persistTokenHashReplay(hash, actorId = 'zalo_guard', endpoint = '
              VALUES (?, ?, ?, 200, NULL)
              ON DUPLICATE KEY UPDATE created_at = NOW(), actor_id = VALUES(actor_id)`,
             [hash, String(actorId || 'zalo_guard').slice(0, 50), String(endpoint).slice(0, 145)]
-        ).catch(() => {});
-    } catch {}
+        ).catch((err) => {
+            logWarning('ZALO_REPLAY_PERSIST', 'Failed to persist token hash replay guard', err, { endpoint });
+        });
+    } catch (err) {
+        logWarning('ZALO_REPLAY_PERSIST', 'Failed to execute token hash replay persistence', err, { endpoint });
+    }
 }
 
 function resolveLocationProofSecret() {

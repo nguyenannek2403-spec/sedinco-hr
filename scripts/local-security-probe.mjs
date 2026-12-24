@@ -26,6 +26,7 @@ const REQUEST_TIMEOUT_MS = 4_000;
 
 const UNAUTH_SENSITIVE_PATHS = [
     '/.env',
+    '/%2eenv',
     '/.git/HEAD',
     '/api/health/metrics',
     '/api/diagnostics/status',

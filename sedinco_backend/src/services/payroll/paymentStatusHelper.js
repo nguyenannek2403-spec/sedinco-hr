@@ -1,6 +1,7 @@
 'use strict';
 
 const { formatVietnamDateTime, getMonthlyStandardWorkdays } = require('../../utils/timeHelper');
+const { logWarning } = require('../../utils/structuredLogger');
 
 function resolveDb(deps) {
     return (deps && deps.db) ? deps.db : require('../../config/db');
@@ -79,7 +80,10 @@ async function updateEmployeePaymentStatus(service, { ma_nv, month, year, status
         : defaultTransferNote;
 
     const slipSnapshot = cleanStatus === 'PAID'
-        ? await service.getMyPayroll(cleanMaNv, m, y).catch(() => null)
+        ? await service.getMyPayroll(cleanMaNv, m, y).catch((err) => {
+            logWarning('PAYROLL_PAID_SNAPSHOT', 'Failed to load payroll slip snapshot before marking paid', err, { ma_nv: cleanMaNv, month: m, year: y });
+            return null;
+        })
         : null;
     const paidAmountNum = slipSnapshot ? Math.max(0, Math.round(Number(slipSnapshot.netSalary) || 0)) : 0;
 

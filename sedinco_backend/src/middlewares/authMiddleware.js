@@ -322,6 +322,9 @@ async function authenticateToken(req, res, next) {
             // Xác thực tức thì trạng thái tài khoản từ CSDL (Fail-Closed: không cho qua nếu mất kết nối DB)
             const dbCheck = await verifyUserStatusInDb(user);
             if (!dbCheck || dbCheck.dbError) {
+                if (typeof req.app?.setCorsHeadersIfAllowed === 'function') {
+                    req.app.setCorsHeadersIfAllowed(req, res);
+                }
                 return res.status(503).json({
                     success: false,
                     code: 'AUTH_VERIFICATION_UNAVAILABLE',

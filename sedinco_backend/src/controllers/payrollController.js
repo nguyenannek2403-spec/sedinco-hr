@@ -1,6 +1,7 @@
 const payrollService = require('../services/payrollService');
 const { getAccountantPermissions } = require('../middlewares/authMiddleware');
 const { getVietnamDateParts } = require('../utils/timeHelper');
+const { logWarning } = require('../utils/structuredLogger');
 
 class PayrollController {
     async getPayroll(req, res, next) {
@@ -91,14 +92,20 @@ class PayrollController {
                 err.code = 'PERIOD_LOCKED';
                 throw err;
             }
-            await attendanceService.ensureAccountantAutoAttendanceForPeriod(m, y).catch(() => {});
-            await attendanceService.ensurePastUnclosedCheckinsSettled(m, y).catch(() => {});
+            await attendanceService.ensureAccountantAutoAttendanceForPeriod(m, y).catch((err) => {
+                logWarning('PAYROLL_CALCULATE_PRE_STEP', 'Failed to ensure accountant auto attendance before payroll calculation', err, { month: m, year: y });
+            });
+            await attendanceService.ensurePastUnclosedCheckinsSettled(m, y).catch((err) => {
+                logWarning('PAYROLL_CALCULATE_PRE_STEP', 'Failed to settle past unclosed check-ins before payroll calculation', err, { month: m, year: y });
+            });
             await payrollService.autoResolveSalaryDisputes({
                 month: m,
                 year: y,
                 resolved_note: `Quản trị viên / Kế toán đã tính toán lại bảng lương Tháng ${m}/${y}`,
                 current_user: req.user
-            }).catch(() => {});
+            }).catch((err) => {
+                logWarning('PAYROLL_CALCULATE_PRE_STEP', 'Failed to auto-resolve salary disputes before payroll calculation', err, { month: m, year: y });
+            });
             const data = await payrollService.calculateMonthlyPayroll(m, y, { exportAll: true });
             return res.json({ success: true, message: 'Tính toán bảng lương thành công!', data });
         } catch (err) {

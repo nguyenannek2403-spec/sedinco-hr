@@ -68,7 +68,15 @@ function sanitizeErrorMessage(raw) {
         .replace(/data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[^,\s"'`)]*)?,[^\s"'`)]+/gi, '[REDACTED_DATA_URL]')
         .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED_TOKEN]')
         .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
-        .replace(/(\b(?:access_?token|refresh_?token|id_?token|auth_?token|token|api_?secret|api_?key|password|passwd|secret)\s*[=:]\s*['"]?)[^\s&;,}'"]+/gi, '$1[REDACTED]');
+        .replace(
+            /(\b(?:access_?token|refresh_?token|id_?token|auth_?token|token|api_?secret|api_?key|password|passwd|secret)\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&;,}'"]+)/gi,
+            (full, prefix) => {
+                const rest = full.slice(prefix.length);
+                if (rest.startsWith('"') && rest.endsWith('"')) return `${prefix}"[REDACTED]"`;
+                if (rest.startsWith("'") && rest.endsWith("'")) return `${prefix}'[REDACTED]'`;
+                return `${prefix}[REDACTED]`;
+            }
+        );
     if (cleaned.length <= MAX_ERROR_MESSAGE_LENGTH) return cleaned;
     return `${cleaned.slice(0, MAX_ERROR_MESSAGE_LENGTH - 3)}...`;
 }
@@ -111,5 +119,6 @@ module.exports = {
     getRejectionMetrics,
     resetRejectionMetrics,
     sanitizeDetails,
+    sanitizeErrorMessage,
     maskString
 };

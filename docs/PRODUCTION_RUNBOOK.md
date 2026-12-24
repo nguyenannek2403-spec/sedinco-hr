@@ -61,26 +61,38 @@ Use `scripts/backup_db.sh` (uses `MYSQL_PWD` env, `--single-transaction`, `--qui
 
 ### Backup
 ```bash
-DB_HOST=<host> DB_PORT=<port> DB_USER=<user> DB_PASSWORD=<password> DB_NAME=<db_name> \
+# Prompt for the DB password without echoing to the terminal or shell history
+read -rsp "DB password: " DB_PASSWORD && echo
+export DB_PASSWORD
+
+DB_HOST=<host> DB_PORT=<port> DB_USER=<user> DB_NAME=<db_name> \
   BACKUP_DIR=./backups ./scripts/backup_db.sh
+
+unset DB_PASSWORD
 ```
 Store the resulting `.sql.gz` artifact in encrypted, access-controlled off-host storage and verify `gzip -t` passes.
 
 ### Restore Drill (Always into a Scratch Non-Prod DB First)
 ```bash
+# Export non-prod DB password without placing it inline in shell history or process args
+read -rsp "Non-prod DB password: " MYSQL_PWD && echo
+export MYSQL_PWD
+
 # 1. Verify archive integrity
 gzip -t ./backups/<archive>.sql.gz
 
 # 2. Restore into a dedicated scratch database (never overwrite production directly)
-MYSQL_PWD=<password> mysql -h <nonprod_host> -P <port> -u <user> -e "CREATE DATABASE IF NOT EXISTS sedinco_hr_restore_drill CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-gzip -dc ./backups/<archive>.sql.gz | MYSQL_PWD=<password> mysql -h <nonprod_host> -P <port> -u <user> sedinco_hr_restore_drill
+mysql -h <nonprod_host> -P <port> -u <user> -e "CREATE DATABASE IF NOT EXISTS sedinco_hr_restore_drill CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+gzip -dc ./backups/<archive>.sql.gz | mysql -h <nonprod_host> -P <port> -u <user> sedinco_hr_restore_drill
 
 # 3. Spot-check table presence and row counts
-MYSQL_PWD=<password> mysql -h <nonprod_host> -P <port> -u <user> sedinco_hr_restore_drill \
+mysql -h <nonprod_host> -P <port> -u <user> sedinco_hr_restore_drill \
   -e "SHOW TABLES; SELECT COUNT(*) AS employees_cnt FROM employees; SELECT COUNT(*) AS attendance_cnt FROM attendance;"
 
 # 4. Drop scratch DB once drill evidence is recorded
-MYSQL_PWD=<password> mysql -h <nonprod_host> -P <port> -u <user> -e "DROP DATABASE sedinco_hr_restore_drill;"
+mysql -h <nonprod_host> -P <port> -u <user> -e "DROP DATABASE sedinco_hr_restore_drill;"
+
+unset MYSQL_PWD
 ```
 
 ---
@@ -167,10 +179,13 @@ ffuf -ac -u http://127.0.0.1:5000/FUZZ -w /path/to/local-endpoints.txt -mc all -
 
 ## 9. Interim Payroll Operational Safeguards (`DEC-01` – `DEC-14`)
 
-Until the owner and accounting/legal stakeholders sign off on `DEC-01` through `DEC-14` in [05-business-decision-register.md](./implementation/attendance-payroll/05-business-decision-register.md) (currently `0/14` finalized):
+Until the owner and accounting/legal stakeholders sign off on `DEC-01` through `DEC-14` in `docs/implementation/attendance-payroll/05-business-decision-register.md` (currently `0/14` finalized):
+
+> Note: `docs/implementation/attendance-payroll/05-business-decision-register.md` is maintained locally until committed, so it is referenced by path rather than a relative hyperlink.
 
 - Treat automated payroll calculations as **provisional** — require manual dual review (Accountant + Owner/Admin) and sign-off against source attendance sheets before releasing bank transfers.
 - Take a verified `scripts/backup_db.sh` snapshot before every payroll calculation lock and payout batch.
 - Keep `attendance` and `payroll` period locks enforced; do **not** bypass locks or alter `PAID` historical periods directly — record corrections as explicit adjustment entries with supporting evidence.
-- Manually double-check edge cases covered by open decisions: monthly standard workdays (`DEC-01`), session rates/rounding (`DEC-03`/`DEC-04`), missing `IN`/`OUT` punches (`DEC-05`), OT caps (`DEC-06`), mid-month grace/policy changes (`DEC-07`), sick leave (`DEC-08`), social insurance/negative net debt (`DEC-09`), allowances/advances (`DEC-10`), partial payouts (`DEC-11`), bank-card/lock permissions (`DEC-12`), legacy paid-period proofs (`DEC-13`), and holiday/weekend calendar multipliers (`DEC-14`).
+- `PUT /api/employees/:id` remains intentionally unlocked during period locks so HR can prepare next-month compensation/profile changes; effective-dated compensation snapshots will be introduced in Phase 4 (`DEC-07`).
+- Manually double-check edge cases covered by open decisions: monthly standard workdays (`DEC-01`), Hình thức trả lương (`DEC-02`: `MONTHLY`/`DAILY`/`HOURLY`/`PIECE_RATE`), session rates/rounding (`DEC-03`/`DEC-04`), missing `IN`/`OUT` punches (`DEC-05`), OT caps (`DEC-06`), mid-month grace/policy changes (`DEC-07`), sick leave (`DEC-08`), social insurance/negative net debt (`DEC-09`), allowances/advances (`DEC-10`), partial payouts (`DEC-11`), bank-card/lock permissions (`DEC-12`), legacy paid-period proofs (`DEC-13`), and holiday/weekend calendar multipliers (`DEC-14`).
 - Once each `DEC-xx` is signed in the register, schedule the corresponding Phase 3/4 engine update rather than hot-patching formulas in production.

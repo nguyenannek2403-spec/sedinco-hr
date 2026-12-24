@@ -358,7 +358,19 @@ app.use('/api', apiRoutes);
 
 // SPA Fallback cho Frontend Router (Tương thích Express v5)
 app.use((req, res, next) => {
-    if (req.method !== 'GET' || req.path.startsWith('/api') || /(^|\/)\./.test(req.path)) {
+    let decodedPath = req.path;
+    try {
+        decodedPath = decodeURIComponent(req.path);
+    } catch {
+        decodedPath = req.path;
+    }
+    if (
+        req.method !== 'GET' ||
+        decodedPath.startsWith('/api') ||
+        req.path.startsWith('/api') ||
+        /(^|\/)\./.test(decodedPath) ||
+        /(^|\/)\./.test(req.path)
+    ) {
         return next();
     }
     res.sendFile(path.join(frontendDistPath, 'index.html'), (err) => {
