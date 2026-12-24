@@ -40,7 +40,7 @@ export default function CollapsibleFilterBar({
               <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               <span>Bộ lọc nâng cao</span>
               {activeFilterCount > 0 && (
-                <span className="min-w-[18px] px-1.5 py-0.5 rounded-full bg-[#E11D48] text-white text-[11px] font-black leading-none text-center">
+                <span className="min-w-[18px] px-1.5 py-0.5 rounded-full bg-[#E11D48] text-white text-xs font-black leading-none text-center">
                   {activeFilterCount}
                 </span>
               )}

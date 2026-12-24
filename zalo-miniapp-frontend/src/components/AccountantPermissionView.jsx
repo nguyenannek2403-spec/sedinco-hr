@@ -101,7 +101,7 @@ function SmartAccordion({
           {isDirty && (
             <span
               data-testid={`unsaved-badge-${id}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               ● Chưa lưu
             </span>
@@ -315,7 +315,7 @@ export default function AccountantPermissionView({ showToast }) {
             Phân quyền Kế toán • Đang bật {totalEnabledCount}/{ACCOUNTANT_ENFORCED_PERMISSION_KEYS.length} quyền
           </span>
           {isAnyDirty && (
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-[11px] font-semibold whitespace-nowrap shrink-0">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-xs font-semibold whitespace-nowrap shrink-0">
               ● Chưa lưu
             </span>
           )}
@@ -408,7 +408,7 @@ export default function AccountantPermissionView({ showToast }) {
                               {item.name}
                             </span>
                             {item.sodWarning && (
-                              <span className="inline-block ml-1.5 text-[11px] px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70 font-semibold whitespace-normal break-words leading-snug">
+                              <span className="inline-block ml-1.5 text-xs px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70 font-semibold whitespace-normal break-words leading-snug">
                                 {item.sodWarning}
                               </span>
                             )}
@@ -518,7 +518,7 @@ export default function AccountantPermissionView({ showToast }) {
                         })()}
                       </span>
                     </div>
-                    <span className="text-slate-400 shrink-0 text-[11.5px]">
+                    <span className="text-slate-400 shrink-0 text-xs">
                       {log.created_at ? new Date(log.created_at).toLocaleString("vi-VN") : ""}
                     </span>
                   </div>

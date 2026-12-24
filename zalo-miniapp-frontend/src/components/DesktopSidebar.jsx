@@ -202,10 +202,10 @@ export default function DesktopSidebar({
         <div className="flex items-center gap-3 min-w-0">
           <CompanyLogo size="compact" theme={isDark ? "dark" : "light"} iconOnly />
           <div className="min-w-0">
-            <h1 className="font-extrabold text-[#111C2D] dark:text-white text-base tracking-tight leading-tight truncate">
+            <h1 className="font-extrabold text-[#111C2D] dark:text-white text-base tracking-tight leading-snug whitespace-normal break-words">
               Sedinco HR
             </h1>
-            <p className="text-xs font-extrabold text-[#B80035] dark:text-rose-400 uppercase tracking-wider truncate">
+            <p className="text-xs font-extrabold text-[#B80035] dark:text-rose-400 uppercase tracking-wider leading-snug whitespace-normal break-words">
               {effectiveRole === ROLES.ADMIN ? "ADMIN PORTAL" : ROLE_LABELS[effectiveRole] || "KẾ TOÁN"}
             </p>
           </div>
@@ -240,14 +240,14 @@ export default function DesktopSidebar({
               data-tab={item.id}
               data-active={isActive ? "true" : "false"}
               onClick={() => handleSelect(item.id)}
-              className={`w-full min-h-[48px] flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold transition-colors duration-150 cursor-pointer ${
+              className={`w-full min-h-[48px] flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-bold text-left transition-colors duration-150 cursor-pointer ${
                 isActive
                   ? "bg-[#E11D48] text-white shadow-[0_8px_20px_-4px_rgba(225,29,72,0.35)] dark:bg-rose-600"
                   : "text-slate-700 dark:text-slate-300 hover:bg-[#F0F3FF] dark:hover:bg-slate-800 hover:text-[#111C2D] dark:hover:text-white"
               }`}
             >
               <Icon className="w-5 h-5 shrink-0" />
-              <span className="truncate">{item.label}</span>
+              <span className="whitespace-normal break-words leading-snug">{item.label}</span>
             </button>
           );
         })}

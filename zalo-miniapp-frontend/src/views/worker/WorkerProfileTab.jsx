@@ -377,7 +377,7 @@ export default function WorkerProfileTab({
                 <h3 className="text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                   Thẻ ngân hàng nhận lương
                 </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-normal break-words">
+                <p className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                   Dùng để nhận chuyển khoản lương hàng tháng
                 </p>
               </div>
@@ -457,7 +457,7 @@ export default function WorkerProfileTab({
               {Boolean(profileUser?.must_change_password) && (
                 <span
                   data-testid="profile-temp-pw-reminder"
-                  className="block text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5 whitespace-normal break-words"
+                  className="block text-xs font-semibold text-amber-700 dark:text-amber-300 mt-0.5 whitespace-normal break-words"
                 >
                   Đang dùng mật khẩu tạm — chạm để đổi khi rảnh
                 </span>

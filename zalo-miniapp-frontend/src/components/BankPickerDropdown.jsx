@@ -29,7 +29,7 @@ export function BankBrandLogo({ bank, sizeClass = "w-9 h-9" }) {
       <div
         data-testid={`bank-logo-fallback-${bank.code}`}
         style={{ backgroundColor: bank.brandColor || "#0051CA" }}
-        className={`${sizeClass} rounded-lg border border-black/10 flex items-center justify-center shrink-0 text-white font-black text-[11px] tracking-tighter select-none`}
+        className={`${sizeClass} rounded-lg border border-black/10 flex items-center justify-center shrink-0 text-white font-black text-xs tracking-tighter select-none`}
       >
         {String(bank.code || bank.shortName || "BK").slice(0, 4).toUpperCase()}
       </div>

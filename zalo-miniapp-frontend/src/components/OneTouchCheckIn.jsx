@@ -1017,7 +1017,7 @@ export default function OneTouchCheckIn({
                 ? "📍 Đi công trình: Cho phép chấm công GPS tự do mọi nơi"
                 : locationFriendlyBadge?.text || "📍 Chấm công theo vị trí chi nhánh"}
             </span>
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0 text-right">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0 text-right">
               {networkBadge?.online ? (networkBadge.networkType === "wifi" ? "Wi-Fi sẵn sàng" : "Mạng di động") : "Mất kết nối"}
             </span>
           </div>

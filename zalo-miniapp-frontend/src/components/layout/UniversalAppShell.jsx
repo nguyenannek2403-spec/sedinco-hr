@@ -171,15 +171,13 @@ export function UnifiedBottomNav({
               <div className="relative">
                 <Icon className={`w-5 h-5 shrink-0 ${isActive ? "stroke-[2.5]" : "stroke-[2]"}`} />
                 {badgeCount > 0 && (
-                  <span className="absolute -top-1 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E11D48] text-white text-[11px] leading-none font-extrabold flex items-center justify-center">
+                  <span className="absolute -top-1 -right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E11D48] text-white text-xs leading-none font-extrabold flex items-center justify-center">
                     {badgeCount > 99 ? "99+" : badgeCount}
                   </span>
                 )}
               </div>
               <span
-                className={`${
-                  items.length >= 5 ? "text-[11px] min-[390px]:text-xs" : "text-xs"
-                } mt-0.5 leading-tight max-w-full text-center whitespace-normal break-words`}
+                className="text-xs mt-0.5 leading-tight max-w-full text-center whitespace-normal break-words"
               >
                 {item.shortLabel || item.label}
               </span>

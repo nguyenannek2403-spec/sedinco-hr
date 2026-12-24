@@ -972,7 +972,7 @@ export default function SalarySlipModal({
                     </div>
                   </div>
                   {payoutStatusBadge && (
-                    <span className={`px-2.5 py-1 rounded-full border text-[11px] font-bold whitespace-nowrap shrink-0 ${payoutStatusBadge.cls}`}>
+                    <span className={`px-2.5 py-1 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 ${payoutStatusBadge.cls}`}>
                       {payoutStatusBadge.label}
                     </span>
                   )}
@@ -1527,7 +1527,7 @@ export default function SalarySlipModal({
                           {hasHolWork && row.holidayMultiplier > 0 && (
                             <span
                               data-testid={`payslip-day-holiday-${row.iso}`}
-                              className="px-1.5 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/70 border border-purple-200 dark:border-purple-700 text-purple-800 dark:text-purple-200 text-[11px] font-bold whitespace-nowrap"
+                              className="px-1.5 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/70 border border-purple-200 dark:border-purple-700 text-purple-800 dark:text-purple-200 text-xs font-bold whitespace-nowrap"
                             >
                               Đi làm lễ x{formatViNumber(row.holidayMultiplier, 2)}
                             </span>
@@ -1535,7 +1535,7 @@ export default function SalarySlipModal({
                           {hasOt && (
                             <span
                               data-testid={`payslip-day-ot-${row.iso}`}
-                              className="px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200 text-[11px] font-bold whitespace-nowrap"
+                              className="px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200 text-xs font-bold whitespace-nowrap"
                             >
                               +{formatViNumber(row.otHours)} giờ OT
                             </span>
@@ -1543,7 +1543,7 @@ export default function SalarySlipModal({
                           {hasPen && (
                             <span
                               data-testid={`payslip-day-penalty-${row.iso}`}
-                              className="px-1.5 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold whitespace-nowrap"
+                              className="px-1.5 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold whitespace-nowrap"
                             >
                               -Phạt
                             </span>
@@ -1665,7 +1665,7 @@ export default function SalarySlipModal({
                             </span>
                           </div>
                           {row.dailyEarnedAmount < 0 && (
-                            <div className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200 text-[11px] font-bold whitespace-normal break-words">
+                            <div className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/60 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200 text-xs font-bold whitespace-normal break-words">
                               Phạt đi trễ vượt tiền công ngày
                             </div>
                           )}
@@ -1677,7 +1677,7 @@ export default function SalarySlipModal({
                                 return (
                                   <span
                                     key={req.id || rIdx}
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-normal break-words ${rInfo.bgClass}`}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-semibold whitespace-normal break-words ${rInfo.bgClass}`}
                                   >
                                     {getRequestTypeLabel(req.request_type)}
                                     {req.shift_scope ? ` (${req.shift_scope})` : ""} • {rInfo.label}

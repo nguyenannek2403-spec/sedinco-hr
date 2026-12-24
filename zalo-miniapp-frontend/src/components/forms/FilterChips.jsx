@@ -32,7 +32,7 @@ export default function FilterChips({
             <span>{opt.label}</span>
             {opt.count !== undefined && (
               <span
-                className={`px-1.5 py-0.5 rounded-full text-[11px] font-black leading-none ${
+                className={`px-1.5 py-0.5 rounded-full text-xs font-black leading-none ${
                   active
                     ? "bg-white/25 text-white"
                     : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300"

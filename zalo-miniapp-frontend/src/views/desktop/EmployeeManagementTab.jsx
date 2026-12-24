@@ -1678,7 +1678,7 @@ export default function EmployeeManagementTab({
                         <span>3. Phiên thiết bị đăng nhập (tối đa 5 máy)</span>
                       </h3>
                       {latestSeenAt && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                           Hoạt động gần nhất: {formatViDateTime(latestSeenAt)}
                         </p>
                       )}

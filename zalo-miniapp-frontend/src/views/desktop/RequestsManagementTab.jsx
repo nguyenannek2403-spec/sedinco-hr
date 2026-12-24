@@ -487,7 +487,7 @@ export default function RequestsManagementTab({
               <div className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                 Tất cả nhân viên
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-normal break-words">
+              <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                 Hiển thị đơn từ của toàn bộ nhân sự
               </div>
             </div>
@@ -536,7 +536,7 @@ export default function RequestsManagementTab({
                     <div className="text-xs sm:text-sm font-extrabold text-[#111C2D] dark:text-white whitespace-normal break-words">
                       {emp.ho_ten || "Nhân viên"}
                     </div>
-                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words">
+                    <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                       {deptLabel}
                     </div>
                   </div>
@@ -797,7 +797,7 @@ export default function RequestsManagementTab({
                         </span>
                       )}
                       {isSelf && latestPending && managerCanAct && (
-                        <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-xs font-bold">
                           Đơn của bạn (Không tự duyệt)
                         </span>
                       )}
@@ -815,17 +815,17 @@ export default function RequestsManagementTab({
                             labelOverride={getRequestStatusLabel(latestSt)}
                           />
                           {latestUnitsBadge && (
-                            <span className="px-2 py-0.5 rounded-full bg-[#F0F3FF] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-extrabold text-[#0051CA] dark:text-blue-300">
+                            <span className="px-2 py-0.5 rounded-full bg-[#F0F3FF] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-extrabold text-[#0051CA] dark:text-blue-300">
                               {latestUnitsBadge}
                             </span>
                           )}
                           {latestShiftLabel && latest.shift_scope !== "CUSTOM" && (
-                            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold">
                               {latestShiftLabel}
                             </span>
                           )}
                           {Number(latest.advance_amount) > 0 && (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-extrabold">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono text-xs font-extrabold">
                               {formatViCurrency(latest.advance_amount)}
                             </span>
                           )}
@@ -839,7 +839,7 @@ export default function RequestsManagementTab({
                         )}
 
                         {latestImpactedChips.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1 text-xs">
                             <span className="font-semibold text-slate-500 dark:text-slate-400">
                               Ngày ảnh hưởng:
                             </span>
@@ -1035,17 +1035,17 @@ export default function RequestsManagementTab({
                             labelOverride={getRequestStatusLabel(st)}
                           />
                           {unitsBadge && (
-                            <span className="px-2.5 py-0.5 rounded-full bg-[#F0F3FF] dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-extrabold text-[#0051CA] dark:text-blue-300">
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#F0F3FF] dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-extrabold text-[#0051CA] dark:text-blue-300">
                               {unitsBadge}
                             </span>
                           )}
                           {shiftLabel && req.shift_scope !== "CUSTOM" && (
-                            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[11px] font-bold">
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold">
                               {shiftLabel}
                             </span>
                           )}
                           {corrLabel && (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                            <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-800 dark:text-amber-200">
                               {corrLabel}
                             </span>
                           )}
@@ -1122,7 +1122,7 @@ export default function RequestsManagementTab({
                               : processedLabel || getRequestStatusLabel(st)}
                           </div>
                           {!isPending && approverName && (
-                            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-normal break-words">
+                            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 whitespace-normal break-words">
                               Người xử lý: <span className="font-bold">{approverName}</span>
                             </div>
                           )}

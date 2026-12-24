@@ -236,7 +236,7 @@ function SmartAccordion({
           {isDirty && (
             <span
               data-testid={`unsaved-badge-${id}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               ● Chưa lưu
             </span>
@@ -1734,7 +1734,7 @@ export default function CompanySettingsTab({ showToast }) {
                           {isDefault && (
                             <span
                               data-testid="default-department-badge"
-                              className="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-700 text-[#B80035] dark:text-rose-300 text-[11px] font-bold whitespace-nowrap shrink-0"
+                              className="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-700 text-[#B80035] dark:text-rose-300 text-xs font-bold whitespace-nowrap shrink-0"
                             >
                               Mặc định
                             </span>

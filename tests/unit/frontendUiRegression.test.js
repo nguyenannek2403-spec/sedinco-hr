@@ -1018,6 +1018,71 @@ async function runCase(id, name, fn) {
     );
   });
 
+  await runCase('FE-UIUX-PRO-01', 'UI/UX Pro Max: >=12px readable scale, zero JSX truncation/line-clamp & 100dvh viewport hygiene', () => {
+    const tokensCss = fs.readFileSync(path.join(frontendRoot, 'src/css/layout-tokens.css'), 'utf8');
+    assert(tokensCss.includes('--visual-vh: 100vh;'), 'layout-tokens.css must keep 100vh fallback for older WebViews');
+    assert(
+      /@supports\s*\(\s*height:\s*100dvh\s*\)\s*\{[\s\S]*--visual-vh:\s*100dvh;/.test(tokensCss),
+      'layout-tokens.css must upgrade --visual-vh to 100dvh inside @supports (height: 100dvh)'
+    );
+
+    const srcRoot = path.join(frontendRoot, 'src');
+    const sourceFiles = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(js|jsx|css|scss)$/.test(entry.name)) sourceFiles.push(full);
+      }
+    };
+    walk(srcRoot);
+
+    const sub12Matches = [];
+    const truncateMatches = [];
+    for (const file of sourceFiles) {
+      const rel = path.relative(frontendRoot, file);
+      const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        if (/text-\[([0-9]|1[01])(\.[0-9]+)?px\]/.test(line)) {
+          sub12Matches.push(`${rel}:${idx + 1}: ${line.trim()}`);
+        }
+        const trimmed = line.trim();
+        const isComment =
+          trimmed.startsWith('//') ||
+          trimmed.startsWith('/*') ||
+          trimmed.startsWith('*') ||
+          trimmed.startsWith('{/*');
+        if (!isComment && /\b(truncate|line-clamp-\d+)\b/.test(line)) {
+          truncateMatches.push(`${rel}:${idx + 1}: ${trimmed}`);
+        }
+      });
+    }
+
+    assert.strictEqual(
+      sub12Matches.length,
+      0,
+      `Found sub-12px Tailwind typography classes:\n${sub12Matches.join('\n')}`
+    );
+    assert.strictEqual(
+      truncateMatches.length,
+      0,
+      `Found JSX truncate/line-clamp classes hiding labels:\n${truncateMatches.join('\n')}`
+    );
+
+    const dropdownSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/overlays/DropdownMenu.jsx'), 'utf8');
+    assert(dropdownSrc.includes('whitespace-normal break-words'), 'DropdownMenu labels must wrap cleanly');
+
+    const sidebarSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/DesktopSidebar.jsx'), 'utf8');
+    assert(sidebarSrc.includes('whitespace-normal break-words'), 'DesktopSidebar brand/nav labels must wrap cleanly');
+
+    const matrixSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/AttendanceMatrixTable.jsx'), 'utf8');
+    assert(
+      matrixSrc.includes('title={dayTitle}') &&
+        matrixSrc.includes('whitespace-normal break-words leading-tight'),
+      'AttendanceMatrixTable calendar cells must wrap shift codes cleanly and expose full title tooltip'
+    );
+  });
+
   console.table(results);
   const failed = results.filter((r) => r.status === 'FAIL');
   if (failed.length > 0) {

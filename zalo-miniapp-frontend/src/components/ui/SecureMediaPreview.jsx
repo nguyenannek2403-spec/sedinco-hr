@@ -119,7 +119,7 @@ export default function SecureMediaPreview({
           className="w-full max-h-56 rounded-xl border border-slate-300 dark:border-slate-700 bg-black"
         />
         {!compact && (
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
             <Video className="w-3.5 h-3.5" />
             <span>{filename || "Video minh chứng bảo vệ riêng tư"}</span>
           </div>
@@ -139,7 +139,7 @@ export default function SecureMediaPreview({
             <div className="text-xs font-bold text-[#111C2D] dark:text-white whitespace-normal break-all">
               {filename || "Tài liệu PDF đính kèm"}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
               Tệp PDF được bảo vệ xác thực
             </div>
           </div>

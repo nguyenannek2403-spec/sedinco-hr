@@ -161,7 +161,7 @@ function SmartAccordion({
           {isDirty && (
             <span
               data-testid={`unsaved-badge-${id}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               ● Chưa lưu
             </span>
@@ -419,7 +419,7 @@ export default function MediaStorageManagementTab({ showToast }) {
                 </span>
               </span>
               <span
-                className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap shrink-0 ${badge.cls}`}
+                className={`px-2 py-0.5 rounded-full border text-xs font-semibold whitespace-nowrap shrink-0 ${badge.cls}`}
               >
                 {badge.label}
               </span>
@@ -444,49 +444,49 @@ export default function MediaStorageManagementTab({ showToast }) {
           {/* Lưới 4 chỉ số chính nén gọn, hiển thị đầy đủ không cắt chữ */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70">
-              <div className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug">
                 Dung lượng lưu trữ
               </div>
               <div className="text-[14px] font-bold text-slate-900 dark:text-white mt-0.5 font-mono whitespace-normal break-words">
                 {formatBytes(summary.active_bytes)}
               </div>
-              <div className="text-[11.5px] text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug mt-0.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug mt-0.5">
                 Hôm nay: {formatBytes(summary.bytes_today)}
               </div>
             </div>
 
             <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70">
-              <div className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug">
                 Băng thông / Tín dụng
               </div>
               <div className="text-[14px] font-bold text-slate-900 dark:text-white mt-0.5 font-mono whitespace-normal break-words">
                 {formatBytes(snapshot?.cloud_bandwidth_bytes || 0)}
               </div>
-              <div className="text-[11.5px] text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug mt-0.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug mt-0.5">
                 Biến đổi: {formatViNumber(snapshot?.cloud_transformations || 0, 0)}
               </div>
             </div>
 
             <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70">
-              <div className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug">
                 Số tệp hoạt động
               </div>
               <div className="text-[14px] font-bold text-slate-900 dark:text-white mt-0.5 whitespace-normal break-words">
                 {formatViNumber(summary.active_files || 0, 0)} tệp
               </div>
-              <div className="text-[11.5px] text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug mt-0.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug mt-0.5">
                 Ảnh: {summary.image_files || 0} • TL: {summary.document_files || 0}
               </div>
             </div>
 
             <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70">
-              <div className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug">
                 Ngưỡng cảnh báo
               </div>
               <div className="text-[14px] font-bold text-slate-900 dark:text-white mt-0.5 font-mono whitespace-normal break-words">
                 70% / 85% / 95%
               </div>
-              <div className="text-[11.5px] text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug mt-0.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-normal break-words leading-snug mt-0.5">
                 Gói: {snapshot?.plan_name || "Tiêu chuẩn"}
               </div>
             </div>
@@ -775,7 +775,7 @@ export default function MediaStorageManagementTab({ showToast }) {
                           <span className="text-[13.5px] font-semibold text-slate-900 dark:text-white whitespace-normal break-words overflow-visible leading-snug">
                             {item.original_filename || item.asset_uuid.slice(0, 12)}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-normal break-words">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-normal break-words">
                             {categoryName}
                           </span>
                         </div>

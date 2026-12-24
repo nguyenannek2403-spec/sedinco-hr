@@ -1246,7 +1246,7 @@ export default function SmartLeaveRequestModal({
                 <label className="text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
                   Chọn nhanh khung giờ ca
                 </label>
-                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                   Ca chuẩn: {shiftConfig.work_start} – {shiftConfig.work_end}
                 </span>
               </div>
@@ -1294,7 +1294,7 @@ export default function SmartLeaveRequestModal({
                         {preset.label}
                       </span>
                       <span
-                        className={`text-[11px] font-mono leading-snug ${
+                        className={`text-xs font-mono leading-snug ${
                           active ? "text-rose-100" : "text-slate-500 dark:text-slate-400"
                         }`}
                       >
@@ -1481,7 +1481,7 @@ export default function SmartLeaveRequestModal({
                   filename={evidencePicker.stagedMedia.filename}
                   className="w-full max-h-40 object-cover rounded-xl border border-slate-300 dark:border-slate-600"
                 />
-                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-normal break-words">
+                <p className="text-[13px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-normal break-words">
                   Đã chọn tệp tạm trên máy ({evidencePicker.stagedMedia.filename}). Hệ thống chỉ tải lên khi bạn bấm &ldquo;Nộp đơn xét duyệt&rdquo;.
                 </p>
               </div>

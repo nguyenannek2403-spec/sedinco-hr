@@ -54,7 +54,7 @@ export default function DropdownMenu({
               }`}
             >
               {Icon && <Icon className="w-4 h-4 shrink-0" />}
-              <span className="truncate">{item.label}</span>
+              <span className="whitespace-normal break-words leading-snug">{item.label}</span>
             </button>
           );
         })}

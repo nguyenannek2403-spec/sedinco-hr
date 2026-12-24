@@ -202,7 +202,7 @@ export default function WorkerDashboard({
                   {unreadCount > 0 && (
                     <span
                       data-testid="worker-bell-badge"
-                      className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#E11D48] text-white text-[11px] font-extrabold flex items-center justify-center shadow-sm"
+                      className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E11D48] text-white text-xs leading-none font-extrabold flex items-center justify-center shadow-sm"
                     >
                       {unreadCount > 99 ? "99+" : unreadCount}
                     </span>

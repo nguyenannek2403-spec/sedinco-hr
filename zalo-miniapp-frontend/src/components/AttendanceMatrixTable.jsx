@@ -698,7 +698,7 @@ export default function AttendanceMatrixTable({
 
                     {/* Các chỉ số phát sinh (CHỈ hiển thị khi > 0) + Gợi ý thao tác "Xem & chỉnh công ›" */}
                     <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/90 flex items-center justify-between gap-2 w-full">
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold min-w-0">
                         {nonZeroBadges.map((b) => (
                           <span
                             key={b.key}
@@ -779,7 +779,7 @@ export default function AttendanceMatrixTable({
                     </div>
 
                     {activeNonZeroBadges.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-700/70 text-[11px] font-bold">
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-700/70 text-xs font-bold">
                         {activeNonZeroBadges.map((b) => (
                           <span
                             key={b.key}
@@ -809,7 +809,7 @@ export default function AttendanceMatrixTable({
                   )}
 
                   {/* Hàng thứ T2 -> CN */}
-                  <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-extrabold text-slate-500 dark:text-slate-400">
+                  <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center text-xs font-extrabold text-slate-500 dark:text-slate-400">
                     {WEEKDAYS.map((wd) => (
                       <div key={wd} className={wd === "CN" ? "text-rose-600 dark:text-rose-400" : ""}>
                         {wd}
@@ -818,7 +818,7 @@ export default function AttendanceMatrixTable({
                   </div>
 
                   {/* Lưới lịch tháng 1..31 (Chỉ hiển thị số ngày thuần 1..31) */}
-                  <div className="grid grid-cols-7 gap-1.5">
+                  <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
                     {Array.from({ length: leadingEmptyDays }, (_, idx) => (
                       <div key={`empty-${idx}`} className="min-h-[62px]" />
                     ))}
@@ -883,74 +883,93 @@ export default function AttendanceMatrixTable({
                             detail.check_out_mode === "FIELD_WORK")
                       );
 
+                      const timeRangeTitle =
+                        checkInShort || checkOutShort
+                          ? `${checkInShort || "--:--"}${checkOutShort ? `-${checkOutShort}` : ""}`
+                          : "";
+                      const dayTitleParts = [`Ngày ${d}/${month}: ${displayCode}`];
+                      if (timeRangeTitle) dayTitleParts.push(timeRangeTitle);
+                      if (isFieldWorkDay) {
+                        dayTitleParts.push(
+                          `[Công trình] ${detail?.field_note || detail?.attendance_note || "Chấm công đi công trình"}`
+                        );
+                      } else if (detail?.attendance_note) {
+                        dayTitleParts.push(detail.attendance_note);
+                      }
+                      const dayTitle = dayTitleParts.join(" • ");
+
                       return (
                         <button
                           key={d}
                           type="button"
                           data-testid={`att-cal-day-${d}`}
                           onClick={() => handleCellClick(activeDetailEmp, dIdx)}
-                          title={
-                            isFieldWorkDay
-                              ? `[Công trình] ${detail?.field_note || detail?.attendance_note || "Chấm công đi công trình"}`
-                              : detail?.attendance_note || undefined
-                          }
-                          className={`relative min-h-[62px] rounded-xl border p-1 flex flex-col items-center justify-between transition active:scale-95 cursor-pointer ${
+                          title={dayTitle}
+                          className={`relative min-h-[68px] rounded-xl border p-0.5 sm:p-1 flex flex-col items-center justify-between gap-0.5 transition active:scale-95 cursor-pointer ${
                             isSunday
                               ? "bg-slate-100/80 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700"
                               : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-rose-400"
                           }`}
                         >
-                          {isFieldWorkDay && (
-                            <span
-                              data-testid={`att-cal-field-badge-${d}`}
-                              className="absolute top-0.5 left-0.5 px-1 py-0.5 rounded bg-amber-500 text-white text-[11px] font-black leading-none"
-                            >
-                              CT
+                          <div className="w-full flex flex-wrap items-center justify-center sm:justify-between gap-0.5 min-h-[16px]">
+                            {(isFieldWorkDay || detail?.duration_status === "AUTO_ACCOUNTANT") && (
+                              <span className="flex items-center shrink-0">
+                                {isFieldWorkDay && (
+                                  <span
+                                    data-testid={`att-cal-field-badge-${d}`}
+                                    className="px-1 py-0.5 rounded bg-amber-500 text-white text-xs font-black leading-none"
+                                  >
+                                    CT
+                                  </span>
+                                )}
+                                {!isFieldWorkDay && detail?.duration_status === "AUTO_ACCOUNTANT" && (
+                                  <span
+                                    data-testid={`att-cal-auto-acc-badge-${d}`}
+                                    className="px-1 py-0.5 rounded bg-blue-600 text-white text-xs font-black leading-none"
+                                  >
+                                    TĐ
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                            <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200 leading-none">
+                              {d}
                             </span>
-                          )}
-                          {!isFieldWorkDay && detail?.duration_status === "AUTO_ACCOUNTANT" && (
-                            <span
-                              data-testid={`att-cal-auto-acc-badge-${d}`}
-                              className="absolute top-0.5 left-0.5 px-1 py-0.5 rounded bg-blue-600 text-white text-[11px] font-black leading-none"
-                            >
-                              TĐ
-                            </span>
-                          )}
-                          {(hasLateEarly || (effectiveRole === ROLES.ADMIN && detail?.has_device_warning)) && (
-                            <span className="absolute top-1 right-1 flex items-center gap-0.5">
-                              {hasLateEarly && (
-                                <span
-                                  aria-hidden="true"
-                                  className="w-2 h-2 rounded-full bg-amber-500"
-                                />
-                              )}
-                              {effectiveRole === ROLES.ADMIN && detail?.has_device_warning && (
-                                <span
-                                  data-testid={`att-cal-device-warn-${d}`}
-                                  aria-label={detail.device_warning_note || "Cảnh báo thiết bị"}
-                                  title={detail.device_warning_note || "Cảnh báo thiết bị"}
-                                  className={`w-2 h-2 rounded-full ${
-                                    String(detail.check_in_device_warning || "").includes("SHARED") ||
-                                    String(detail.check_out_device_warning || "").includes("SHARED")
-                                      ? "bg-rose-500"
-                                      : "bg-orange-500"
-                                  }`}
-                                />
-                              )}
-                            </span>
-                          )}
-                          <div className="text-xs font-extrabold text-slate-700 dark:text-slate-200 leading-none">
-                            {d}
+                            {(hasLateEarly || (effectiveRole === ROLES.ADMIN && detail?.has_device_warning)) && (
+                              <span className="flex items-center gap-0.5 shrink-0">
+                                {hasLateEarly && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-2 h-2 rounded-full bg-amber-500"
+                                  />
+                                )}
+                                {effectiveRole === ROLES.ADMIN && detail?.has_device_warning && (
+                                  <span
+                                    data-testid={`att-cal-device-warn-${d}`}
+                                    aria-label={detail.device_warning_note || "Cảnh báo thiết bị"}
+                                    title={detail.device_warning_note || "Cảnh báo thiết bị"}
+                                    className={`w-2 h-2 rounded-full ${
+                                      String(detail.check_in_device_warning || "").includes("SHARED") ||
+                                      String(detail.check_out_device_warning || "").includes("SHARED")
+                                        ? "bg-rose-500"
+                                        : "bg-orange-500"
+                                    }`}
+                                  />
+                                )}
+                              </span>
+                            )}
                           </div>
                           <div
-                            className={`w-full py-0.5 rounded-lg text-xs font-black text-center truncate px-0.5 ${badgeClass}`}
+                            className={`w-full py-0.5 rounded-lg text-xs font-black text-center whitespace-normal break-words leading-tight px-0.5 ${badgeClass}`}
                           >
                             {displayCode}
                           </div>
                           {(checkInShort || checkOutShort) && (
-                            <div className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 leading-none truncate max-w-full">
-                              {checkInShort || "--:--"}
-                              {checkOutShort ? `-${checkOutShort}` : ""}
+                            <div className="w-full text-xs font-mono font-semibold text-slate-500 dark:text-slate-400 leading-tight text-center flex flex-col items-center">
+                              <span className="whitespace-nowrap">{checkInShort || "--:--"}</span>
+                              {checkOutShort && (
+                                <span className="whitespace-nowrap">{checkOutShort}</span>
+                              )}
                             </div>
                           )}
                         </button>
@@ -1092,7 +1111,7 @@ export default function AttendanceMatrixTable({
                         {isFieldWorkCell && (
                           <span
                             data-testid="att-detail-fieldwork-badge"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[11px] font-extrabold"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-xs font-extrabold"
                           >
                             👷 Công trình
                           </span>
@@ -1100,7 +1119,7 @@ export default function AttendanceMatrixTable({
                         {cellDetail?.duration_status === "AUTO_ACCOUNTANT" && (
                           <span
                             data-testid="att-detail-auto-accountant-badge"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-extrabold"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs font-extrabold"
                           >
                             ✓ Tự động tính công Kế toán
                           </span>
@@ -1108,7 +1127,7 @@ export default function AttendanceMatrixTable({
                         {isForgotOut && (
                           <span
                             data-testid="att-detail-forgot-checkout-badge"
-                            className="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-extrabold"
+                            className="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-600 text-white text-xs font-extrabold"
                           >
                             Quên chấm công ra
                           </span>
@@ -1186,7 +1205,7 @@ export default function AttendanceMatrixTable({
                                 return (
                                   <span
                                     key={req.id || idx}
-                                    className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${rInfo.bgClass}`}
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-md border text-xs font-semibold ${rInfo.bgClass}`}
                                   >
                                     {getRequestTypeLabel(req.request_type)}
                                     {req.shift_scope ? ` (${req.shift_scope})` : ""} • {rInfo.label}

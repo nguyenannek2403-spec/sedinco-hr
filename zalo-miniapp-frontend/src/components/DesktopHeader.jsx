@@ -208,7 +208,7 @@ export default function DesktopHeader({
               {totalBellCount > 0 && (
                 <span
                   data-testid="desktop-bell-badge"
-                  className={`min-w-[18px] h-[18px] px-1 rounded-full text-white text-[11px] leading-none font-extrabold flex items-center justify-center ${
+                  className={`min-w-[18px] h-[18px] px-1 rounded-full text-white text-xs leading-none font-extrabold flex items-center justify-center ${
                     unreadCriticalCount > 0 ? "bg-[#E11D48]" : "bg-amber-600"
                   }`}
                 >

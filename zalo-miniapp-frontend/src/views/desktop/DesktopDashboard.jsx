@@ -600,7 +600,7 @@ export default function DesktopDashboard({
                             <ActiveSettingIcon className="w-5 h-5" />
                           </div>
                           <div className="min-w-0 flex-1">
-                            <span className="block text-[11px] font-extrabold uppercase tracking-wider text-[#E11D48] dark:text-rose-400 leading-snug">
+                            <span className="block text-xs font-extrabold uppercase tracking-wider text-[#E11D48] dark:text-rose-400 leading-snug">
                               Danh mục cài đặt
                             </span>
                             <div className="font-extrabold text-sm sm:text-base text-[#111C2D] dark:text-white whitespace-normal break-words overflow-visible leading-snug">
