@@ -6,6 +6,7 @@ const {
 } = require('../utils/payrollCalculator');
 const { logAuditEvent } = require('../middlewares/authMiddleware');
 const { formatVietnamDateTime, getMonthlyStandardWorkdays } = require('../utils/timeHelper');
+const { parseStrictVndAmount } = require('../utils/currencyHelper');
 
 function formatViCurrencyServer(amount) {
     const rounded = Math.round(Number(amount) || 0);
@@ -717,9 +718,9 @@ class PayrollService {
                     dispute_status = CASE WHEN VALUES(salary_confirm_status) = 'DISPUTED' THEN 'OPEN' WHEN dispute_status = 'OPEN' THEN 'RESOLVED' ELSE dispute_status END,
                     dispute_resolved_at = CASE WHEN VALUES(salary_confirm_status) = 'DISPUTED' THEN NULL WHEN dispute_status = 'OPEN' THEN NOW() ELSE dispute_resolved_at END,
                     dispute_resolved_note = CASE WHEN VALUES(salary_confirm_status) = 'DISPUTED' THEN NULL ELSE dispute_resolved_note END,
-                    dispute_reason = VALUES(dispute_reason),
-                    dispute_note = VALUES(dispute_note),
-                    dispute_evidence_media = CASE WHEN VALUES(salary_confirm_status) = 'DISPUTED' THEN COALESCE(VALUES(dispute_evidence_media), dispute_evidence_media) ELSE NULL END,
+                    dispute_reason = CASE WHEN VALUES(salary_confirm_status) = 'DISPUTED' THEN VALUES(dispute_reason) ELSE dispute_reason END,
+                    dispute_note = CASE WHEN VALUES(salary_confirm_status) = 'DISPUTED' THEN VALUES(dispute_note) ELSE dispute_note END,
+                    dispute_evidence_media = CASE WHEN VALUES(salary_confirm_status) = 'DISPUTED' THEN COALESCE(VALUES(dispute_evidence_media), dispute_evidence_media) ELSE dispute_evidence_media END,
                     confirmed_at = COALESCE(confirmed_at, NOW())
             `, [
                 ma_nv,
@@ -736,6 +737,31 @@ class PayrollService {
                 normalizedStatus === 'DISPUTED' ? (validatedDisputeMedia || null) : null,
                 normalizedStatus === 'RECEIVED' ? savedReceivedAt : null
             ]);
+
+            if (normalizedStatus === 'DISPUTED') {
+                await txQuery(`
+                    INSERT INTO payroll_disputes (
+                        ma_nv, thang, nam, dispute_reason, dispute_note, dispute_evidence_media, status
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'OPEN')
+                `, [
+                    ma_nv,
+                    m,
+                    y,
+                    cleanDisputeNote,
+                    cleanDisputeNote,
+                    validatedDisputeMedia || null
+                ]);
+            } else if (existing && resolveIsOpenDispute(existing)) {
+                await txQuery(`
+                    UPDATE payroll_disputes
+                    SET status = 'RESOLVED',
+                        admin_response = COALESCE(NULLIF(admin_response, ''), ?),
+                        resolved_by = COALESCE(resolved_by, ?),
+                        resolved_at = COALESCE(resolved_at, NOW())
+                    WHERE ma_nv = ? AND thang = ? AND nam = ? AND status = 'OPEN'
+                `, ['Nhân viên đã xác nhận lại bảng lương', ma_nv, ma_nv, m, y]);
+            }
 
             if (normalizedStatus === 'DISPUTED' && validatedDisputeMedia) {
                 const mediaLifecycleService = require('./mediaLifecycleService');
@@ -837,7 +863,8 @@ class PayrollService {
         resolved_note = null,
         notifyEmployee = true,
         nextPayoutStatus = 'DRAFT',
-        current_user = null
+        current_user = null,
+        txQuery: externalTxQuery = null
     } = {}) {
         const m = parseInt(month, 10);
         const y = parseInt(year, 10);
@@ -851,8 +878,10 @@ class PayrollService {
         const cleanNextPayout = ['DRAFT', 'REPORT_SENT', 'CONFIRMED'].includes(String(nextPayoutStatus || '').toUpperCase())
             ? String(nextPayoutStatus).toUpperCase()
             : 'DRAFT';
+        const resolvedBy = current_user ? (current_user.ma_nv || current_user.username) : 'system';
 
-        const openRows = await query(
+        const readRunner = externalTxQuery || query;
+        const openRows = await readRunner(
             cleanMaNv
                 ? `SELECT id, ma_nv FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? AND (dispute_status = 'OPEN' OR salary_confirm_status = 'DISPUTED' OR payout_status = 'DISPUTED')`
                 : `SELECT id, ma_nv FROM attendance WHERE thang = ? AND nam = ? AND (dispute_status = 'OPEN' OR salary_confirm_status = 'DISPUTED' OR payout_status = 'DISPUTED')`,
@@ -863,34 +892,43 @@ class PayrollService {
             return { resolvedCount: 0, affectedEmployees: [] };
         }
 
-        await withTransaction(async (txQuery) => {
+        const runUpdates = async (txQuery) => {
             await txQuery(
                 cleanMaNv
                     ? `UPDATE attendance
                        SET dispute_status = 'RESOLVED',
                            dispute_resolved_at = NOW(),
                            dispute_resolved_note = ?,
-                           salary_confirm_status = CASE WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'CONFIRMED' ELSE 'PENDING' END,
-                           payout_status = CASE WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'PAID' ELSE ? END,
-                           dispute_reason = NULL,
-                           dispute_note = NULL,
-                           dispute_evidence_media = NULL,
-                           admin_response = NULL
+                           salary_confirm_status = CASE WHEN payout_status IN ('PAID', 'RECEIVED') OR payment_status = 'PAID' OR received_at IS NOT NULL THEN 'CONFIRMED' ELSE 'PENDING' END,
+                           payout_status = CASE WHEN payout_status = 'RECEIVED' OR received_at IS NOT NULL THEN 'RECEIVED' WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'PAID' ELSE ? END
                        WHERE ma_nv = ? AND thang = ? AND nam = ?
                          AND (dispute_status = 'OPEN' OR salary_confirm_status = 'DISPUTED' OR payout_status = 'DISPUTED')`
                     : `UPDATE attendance
                        SET dispute_status = 'RESOLVED',
                            dispute_resolved_at = NOW(),
                            dispute_resolved_note = ?,
-                           salary_confirm_status = CASE WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'CONFIRMED' ELSE 'PENDING' END,
-                           payout_status = CASE WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'PAID' ELSE ? END,
-                           dispute_reason = NULL,
-                           dispute_note = NULL,
-                           dispute_evidence_media = NULL,
-                           admin_response = NULL
+                           salary_confirm_status = CASE WHEN payout_status IN ('PAID', 'RECEIVED') OR payment_status = 'PAID' OR received_at IS NOT NULL THEN 'CONFIRMED' ELSE 'PENDING' END,
+                           payout_status = CASE WHEN payout_status = 'RECEIVED' OR received_at IS NOT NULL THEN 'RECEIVED' WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'PAID' ELSE ? END
                        WHERE thang = ? AND nam = ?
                          AND (dispute_status = 'OPEN' OR salary_confirm_status = 'DISPUTED' OR payout_status = 'DISPUTED')`,
                 cleanMaNv ? [cleanNote, cleanNextPayout, cleanMaNv, m, y] : [cleanNote, cleanNextPayout, m, y]
+            );
+
+            await txQuery(
+                cleanMaNv
+                    ? `UPDATE payroll_disputes
+                       SET status = 'RESOLVED',
+                           admin_response = COALESCE(NULLIF(admin_response, ''), ?),
+                           resolved_by = COALESCE(resolved_by, ?),
+                           resolved_at = COALESCE(resolved_at, NOW())
+                       WHERE ma_nv = ? AND thang = ? AND nam = ? AND status = 'OPEN'`
+                    : `UPDATE payroll_disputes
+                       SET status = 'RESOLVED',
+                           admin_response = COALESCE(NULLIF(admin_response, ''), ?),
+                           resolved_by = COALESCE(resolved_by, ?),
+                           resolved_at = COALESCE(resolved_at, NOW())
+                       WHERE thang = ? AND nam = ? AND status = 'OPEN'`,
+                cleanMaNv ? [cleanNote, resolvedBy, cleanMaNv, m, y] : [cleanNote, resolvedBy, m, y]
             );
 
             for (const row of openRows) {
@@ -929,22 +967,30 @@ class PayrollService {
                     ]).catch(() => {});
                 }
             }
-        });
+        };
 
-        await logAuditEvent({
-            actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'system',
-            actor_role: current_user ? current_user.role : 'admin',
-            action: 'AUTO_RESOLVE_SALARY_DISPUTES',
-            resource: 'payroll',
-            details: {
-                month: m,
-                year: y,
-                ma_nv: cleanMaNv,
-                resolved_count: openRows.length,
-                affected_employees: openRows.map((r) => r.ma_nv),
-                resolved_note: cleanNote
-            }
-        }).catch(() => {});
+        if (externalTxQuery) {
+            await runUpdates(externalTxQuery);
+        } else {
+            await withTransaction(runUpdates);
+        }
+
+        if (!externalTxQuery) {
+            await logAuditEvent({
+                actor_id: resolvedBy,
+                actor_role: current_user ? current_user.role : 'admin',
+                action: 'AUTO_RESOLVE_SALARY_DISPUTES',
+                resource: 'payroll',
+                details: {
+                    month: m,
+                    year: y,
+                    ma_nv: cleanMaNv,
+                    resolved_count: openRows.length,
+                    affected_employees: openRows.map((r) => r.ma_nv),
+                    resolved_note: cleanNote
+                }
+            }).catch(() => {});
+        }
 
         return {
             resolvedCount: openRows.length,
@@ -993,6 +1039,8 @@ class PayrollService {
             ? String(admin_response).trim().slice(0, 255)
             : 'Quản trị viên đã kiểm tra và đánh dấu đã giải quyết';
 
+        const resolvedBy = current_user ? (current_user.ma_nv || current_user.username) : 'admin';
+
         await withTransaction(async (txQuery) => {
             const existingRows = await txQuery(
                 'SELECT id FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? LIMIT 1 FOR UPDATE',
@@ -1005,20 +1053,21 @@ class PayrollService {
                     ma_nv, thang, nam, cong_chuan,
                     salary_confirm_status, payout_status,
                     dispute_status, dispute_resolved_at, dispute_resolved_note,
-                    dispute_reason, dispute_note, dispute_evidence_media, admin_response
+                    admin_response
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                     cong_chuan = VALUES(cong_chuan),
                     salary_confirm_status = VALUES(salary_confirm_status),
-                    payout_status = CASE WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'PAID' ELSE VALUES(payout_status) END,
+                    payout_status = CASE
+                        WHEN payout_status = 'RECEIVED' OR received_at IS NOT NULL THEN 'RECEIVED'
+                        WHEN payout_status = 'PAID' OR payment_status = 'PAID' THEN 'PAID'
+                        ELSE VALUES(payout_status)
+                    END,
                     dispute_status = VALUES(dispute_status),
                     dispute_resolved_at = VALUES(dispute_resolved_at),
                     dispute_resolved_note = VALUES(dispute_resolved_note),
-                    dispute_reason = IF(? = 1, dispute_reason, NULL),
-                    dispute_note = IF(? = 1, dispute_note, NULL),
-                    dispute_evidence_media = IF(? = 1, dispute_evidence_media, NULL),
-                    admin_response = IF(? = 1, VALUES(admin_response), NULL)
+                    admin_response = VALUES(admin_response)
             `, [
                 cleanMaNv,
                 m,
@@ -1029,14 +1078,19 @@ class PayrollService {
                 isKeepingDispute ? 'OPEN' : 'RESOLVED',
                 isKeepingDispute ? null : new Date(),
                 isKeepingDispute ? null : cleanResponse,
-                isKeepingDispute ? cleanResponse : null,
-                isKeepingDispute ? 1 : 0,
-                isKeepingDispute ? 1 : 0,
-                isKeepingDispute ? 1 : 0,
-                isKeepingDispute ? 1 : 0
+                cleanResponse
             ]);
 
             if (!isKeepingDispute) {
+                await txQuery(`
+                    UPDATE payroll_disputes
+                    SET status = 'RESOLVED',
+                        admin_response = ?,
+                        resolved_by = ?,
+                        resolved_at = NOW()
+                    WHERE ma_nv = ? AND thang = ? AND nam = ? AND status = 'OPEN'
+                `, [cleanResponse, resolvedBy, cleanMaNv, m, y]);
+
                 if (attId) {
                     await txQuery(
                         `UPDATE user_notifications SET is_read = 1, read_at = NOW() WHERE alert_key IN (?, ?) AND is_read = 0`,
@@ -1070,6 +1124,12 @@ class PayrollService {
                     cleanMaNv,
                     `${m}-${y}`
                 ]).catch(() => {});
+            } else {
+                await txQuery(`
+                    UPDATE payroll_disputes
+                    SET admin_response = ?
+                    WHERE ma_nv = ? AND thang = ? AND nam = ? AND status = 'OPEN'
+                `, [cleanResponse, cleanMaNv, m, y]);
             }
         });
 
@@ -1100,70 +1160,74 @@ class PayrollService {
         const m = parseInt(month, 10) || (new Date().getMonth() + 1);
         const y = parseInt(year, 10) || new Date().getFullYear();
 
-        const empRows = await query('SELECT ma_nv, role FROM employees WHERE ma_nv = ? LIMIT 1', [ma_nv]);
-        if (!empRows || empRows.length === 0) {
-            const err = new Error(`Không tìm thấy nhân viên ${ma_nv}!`);
-            err.statusCode = 404;
-            throw err;
-        }
-        if (empRows[0].role === 'admin') {
-            const err = new Error('Tài khoản Quản trị viên không thuộc danh sách tính lương!');
-            err.statusCode = 400;
-            throw err;
-        }
-        const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim().toUpperCase() : '';
-        if (current_user && current_user.role !== 'admin' && actorId && actorId === String(empRows[0].ma_nv).trim().toUpperCase()) {
-            const err = new Error('Theo nguyên tắc kiểm soát nội bộ, bạn không thể tự điều chỉnh thưởng, phạt hoặc tạm ứng lương của chính mình!');
-            err.statusCode = 403;
-            err.code = 'FORBIDDEN_SELF_PRIVILEGE_EDIT';
-            throw err;
-        }
-
-        const lockRows = await query('SELECT is_locked FROM period_locks WHERE month = ? AND year = ? LIMIT 1', [m, y]);
-        if (lockRows && lockRows.length > 0 && Boolean(lockRows[0].is_locked)) {
-            const err = new Error(`Kỳ công Tháng ${m}/${y} đã bị KHÓA SỔ. Không thể điều chỉnh thưởng/phạt!`);
-            err.statusCode = 400;
-            err.code = 'PERIOD_LOCKED';
-            throw err;
-        }
-
         const hasBonus = bonus_amount !== undefined ? 1 : 0;
         const hasPenalty = penalty_amount !== undefined ? 1 : 0;
         const hasAdvance = advance_deduction !== undefined ? 1 : 0;
         const hasNote = adjustment_note !== undefined ? 1 : 0;
 
-        const cleanBonus = Math.max(0, Math.round(Number(bonus_amount) || 0));
-        const cleanPenalty = Math.max(0, Math.round(Number(penalty_amount) || 0));
-        const cleanAdvance = Math.max(0, Math.round(Number(advance_deduction) || 0));
+        // Validate explicitly provided numeric fields strictly (reject null, NaN, Infinity, negative, invalid strings)
+        const cleanBonus = hasBonus ? parseStrictVndAmount(bonus_amount, { fieldName: 'bonus_amount', allowNegative: false }) : 0;
+        const cleanPenalty = hasPenalty ? parseStrictVndAmount(penalty_amount, { fieldName: 'penalty_amount', allowNegative: false }) : 0;
+        const cleanAdvance = hasAdvance ? parseStrictVndAmount(advance_deduction, { fieldName: 'advance_deduction', allowNegative: false }) : 0;
         const cleanNote = adjustment_note ? String(adjustment_note).trim().slice(0, 255) : null;
 
         const stdDays = getMonthlyStandardWorkdays(m, y);
 
-        // Bảo toàn các khoản điều chỉnh/tạm ứng đã duyệt trước đó nếu client chỉ gửi cập nhật một phần
-        await query(`
-            INSERT INTO attendance (ma_nv, thang, nam, cong_chuan, bonus_amount, penalty_amount, advance_deduction, adjustment_note)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE
-                cong_chuan = VALUES(cong_chuan),
-                bonus_amount = IF(?, ?, COALESCE(bonus_amount, 0)),
-                penalty_amount = IF(?, ?, COALESCE(penalty_amount, 0)),
-                advance_deduction = IF(?, ?, COALESCE(advance_deduction, 0)),
-                adjustment_note = IF(?, ?, adjustment_note)
-        `, [
-            ma_nv, m, y, stdDays, cleanBonus, cleanPenalty, cleanAdvance, cleanNote,
-            hasBonus, cleanBonus,
-            hasPenalty, cleanPenalty,
-            hasAdvance, cleanAdvance,
-            hasNote, cleanNote
-        ]);
+        await withTransaction(async (txQuery) => {
+            const empRows = await txQuery('SELECT ma_nv, role FROM employees WHERE ma_nv = ? LIMIT 1', [ma_nv]);
+            if (!empRows || empRows.length === 0) {
+                const err = new Error(`Không tìm thấy nhân viên ${ma_nv}!`);
+                err.statusCode = 404;
+                throw err;
+            }
+            if (empRows[0].role === 'admin') {
+                const err = new Error('Tài khoản Quản trị viên không thuộc danh sách tính lương!');
+                err.statusCode = 400;
+                throw err;
+            }
+            const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim().toUpperCase() : '';
+            if (current_user && current_user.role !== 'admin' && actorId && actorId === String(empRows[0].ma_nv).trim().toUpperCase()) {
+                const err = new Error('Theo nguyên tắc kiểm soát nội bộ, bạn không thể tự điều chỉnh thưởng, phạt hoặc tạm ứng lương của chính mình!');
+                err.statusCode = 403;
+                err.code = 'FORBIDDEN_SELF_PRIVILEGE_EDIT';
+                throw err;
+            }
 
-        await this.autoResolveSalaryDisputes({
-            ma_nv,
-            month: m,
-            year: y,
-            resolved_note: 'Đã điều chỉnh thưởng / phạt / tạm ứng kỳ lương',
-            current_user
-        }).catch(() => {});
+            const lockRows = await txQuery('SELECT is_locked FROM period_locks WHERE month = ? AND year = ? LIMIT 1 FOR UPDATE', [m, y]);
+            if (lockRows && lockRows.length > 0 && Boolean(lockRows[0].is_locked)) {
+                const err = new Error(`Kỳ công Tháng ${m}/${y} đã bị KHÓA SỔ. Không thể điều chỉnh thưởng/phạt!`);
+                err.statusCode = 400;
+                err.code = 'PERIOD_LOCKED';
+                throw err;
+            }
+
+            // Bảo toàn các khoản điều chỉnh/tạm ứng đã duyệt trước đó nếu client chỉ gửi cập nhật một phần
+            await txQuery(`
+                INSERT INTO attendance (ma_nv, thang, nam, cong_chuan, bonus_amount, penalty_amount, advance_deduction, adjustment_note)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    cong_chuan = VALUES(cong_chuan),
+                    bonus_amount = IF(?, ?, COALESCE(bonus_amount, 0)),
+                    penalty_amount = IF(?, ?, COALESCE(penalty_amount, 0)),
+                    advance_deduction = IF(?, ?, COALESCE(advance_deduction, 0)),
+                    adjustment_note = IF(?, ?, adjustment_note)
+            `, [
+                ma_nv, m, y, stdDays, cleanBonus, cleanPenalty, cleanAdvance, cleanNote,
+                hasBonus, cleanBonus,
+                hasPenalty, cleanPenalty,
+                hasAdvance, cleanAdvance,
+                hasNote, cleanNote
+            ]);
+
+            await this.autoResolveSalaryDisputes({
+                ma_nv,
+                month: m,
+                year: y,
+                resolved_note: 'Đã điều chỉnh thưởng / phạt / tạm ứng kỳ lương',
+                current_user,
+                txQuery
+            });
+        });
 
         const updatedSlip = await this.getMyPayroll(ma_nv, m, y);
 
@@ -1277,14 +1341,18 @@ class PayrollService {
                             WHEN dispute_status = 'OPEN' OR salary_confirm_status = 'DISPUTED' OR payout_status = 'DISPUTED' THEN 'Đã gửi lại báo cáo lương mới sau khi kiểm tra'
                             ELSE dispute_resolved_note
                         END,
-                        dispute_reason = NULL,
-                        dispute_note = NULL,
-                        dispute_evidence_media = NULL,
-                        admin_response = NULL,
                         report_sent_at = NOW()
                 `, [targetId, m, y, stdDays]);
 
                 if (hadOpenDispute) {
+                    await txQuery(`
+                        UPDATE payroll_disputes
+                        SET status = 'RESOLVED',
+                            admin_response = COALESCE(NULLIF(admin_response, ''), ?),
+                            resolved_by = COALESCE(resolved_by, ?),
+                            resolved_at = COALESCE(resolved_at, NOW())
+                        WHERE ma_nv = ? AND thang = ? AND nam = ? AND status = 'OPEN'
+                    `, ['Đã gửi lại báo cáo lương mới sau khi kiểm tra', actorId, targetId, m, y]);
                     const attRows = await txQuery('SELECT id FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? LIMIT 1', [targetId, m, y]).catch(() => []);
                     const attId = attRows && attRows[0] ? attRows[0].id : null;
                     await txQuery(
@@ -1422,7 +1490,7 @@ class PayrollService {
             const stdDays = getMonthlyStandardWorkdays(m, y);
 
             const existingAtt = await txQuery(
-                'SELECT id, payment_status, payout_status, paid_at, paid_by, transfer_note, salary_confirm_status, received_at FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? LIMIT 1 FOR UPDATE',
+                'SELECT id, payment_status, payout_status, paid_at, paid_by, transfer_note, salary_confirm_status, report_sent_at, received_at FROM attendance WHERE ma_nv = ? AND thang = ? AND nam = ? LIMIT 1 FOR UPDATE',
                 [cleanMaNv, m, y]
             );
             const existingRow = existingAtt && existingAtt[0] ? existingAtt[0] : null;

@@ -427,6 +427,24 @@ async function initDatabase() {
             INDEX idx_revoked_expires (expires_at)
         ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
 
+        // 15. Bảng Khiếu nại lương bền vững (payroll_disputes - không bao giờ xóa/NULL minh chứng)
+        await query(`CREATE TABLE IF NOT EXISTS payroll_disputes (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            ma_nv VARCHAR(20) NOT NULL,
+            thang INT NOT NULL,
+            nam INT NOT NULL,
+            dispute_reason TEXT NULL,
+            dispute_note TEXT NULL,
+            dispute_evidence_media MEDIUMTEXT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'OPEN',
+            admin_response TEXT NULL,
+            resolved_by VARCHAR(50) NULL,
+            resolved_at DATETIME NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_pd_emp_period (ma_nv, nam, thang),
+            INDEX idx_pd_status (status, nam, thang)
+        ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+
         await query("ALTER TABLE attendance_logs ADD COLUMN location_source VARCHAR(20) DEFAULT 'raw'").catch(() => {});
         await query("ALTER TABLE attendance_logs ADD COLUMN is_low_trust TINYINT(1) DEFAULT 0").catch(() => {});
         await query("ALTER TABLE attendance_logs ADD COLUMN late_minutes INT DEFAULT 0").catch(() => {});
@@ -632,18 +650,6 @@ async function initDatabase() {
             SET dispute_status = 'OPEN'
             WHERE (salary_confirm_status = 'DISPUTED' OR payout_status = 'DISPUTED')
               AND (dispute_status IS NULL OR dispute_status = '')
-        `).catch(() => {});
-        await query(`
-            UPDATE attendance
-            SET dispute_status = 'RESOLVED',
-                dispute_resolved_at = COALESCE(dispute_resolved_at, confirmed_at, NOW()),
-                dispute_resolved_note = COALESCE(dispute_resolved_note, NULLIF(admin_response, ''), 'Đã kiểm tra và xử lý xong'),
-                dispute_reason = NULL,
-                dispute_note = NULL,
-                dispute_evidence_media = NULL
-            WHERE salary_confirm_status != 'DISPUTED'
-              AND (payout_status IS NULL OR payout_status != 'DISPUTED')
-              AND (dispute_reason IS NOT NULL OR dispute_note IS NOT NULL OR dispute_status = 'OPEN')
         `).catch(() => {});
 
         // V18: Account Phone/Custom Username & Persistent Theme Preference + Cleanup Legacy Multi-Model Device Names
@@ -899,6 +905,55 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
         { name: 'revoked_at', definition: 'DATETIME DEFAULT CURRENT_TIMESTAMP' }
     ]);
     await ensureTableIndex('revoked_tokens', 'idx_revoked_expires', 'expires_at');
+
+    // 1a. Đảm bảo bảng payroll_disputes tồn tại (lưu bền vững lịch sử khiếu nại & minh chứng lương)
+    if (!existingTables.has('payroll_disputes')) {
+        const createDisputesSql = `
+            CREATE TABLE IF NOT EXISTS payroll_disputes (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                ma_nv VARCHAR(20) NOT NULL,
+                thang INT NOT NULL,
+                nam INT NOT NULL,
+                dispute_reason TEXT NULL,
+                dispute_note TEXT NULL,
+                dispute_evidence_media MEDIUMTEXT NULL,
+                status VARCHAR(20) NOT NULL DEFAULT 'OPEN',
+                admin_response TEXT NULL,
+                resolved_by VARCHAR(50) NULL,
+                resolved_at DATETIME NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_pd_emp_period (ma_nv, nam, thang),
+                INDEX idx_pd_status (status, nam, thang)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+        `;
+        try {
+            await execMigrationSql(dbPool, createDisputesSql);
+            existingTables.add('payroll_disputes');
+            addedColumns.push('payroll_disputes (table)');
+        } catch (err) {
+            console.error('[MIGRATION ERROR]', {
+                dbName,
+                table: 'payroll_disputes',
+                code: err.code || null,
+                errno: err.errno || null,
+                sqlMessage: err.sqlMessage || err.message
+            });
+            throw err;
+        }
+    }
+
+    await ensureTableColumns('payroll_disputes', [
+        { name: 'dispute_reason', definition: 'TEXT NULL' },
+        { name: 'dispute_note', definition: 'TEXT NULL' },
+        { name: 'dispute_evidence_media', definition: 'MEDIUMTEXT NULL' },
+        { name: 'status', definition: "VARCHAR(20) NOT NULL DEFAULT 'OPEN'" },
+        { name: 'admin_response', definition: 'TEXT NULL' },
+        { name: 'resolved_by', definition: 'VARCHAR(50) NULL' },
+        { name: 'resolved_at', definition: 'DATETIME NULL' },
+        { name: 'created_at', definition: 'DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP' }
+    ]);
+    await ensureTableIndex('payroll_disputes', 'idx_pd_emp_period', 'ma_nv, nam, thang');
+    await ensureTableIndex('payroll_disputes', 'idx_pd_status', 'status, nam, thang');
 
     // 1. Đảm bảo bảng user_device_logs tồn tại (V70)
     if (!existingTables.has('user_device_logs')) {

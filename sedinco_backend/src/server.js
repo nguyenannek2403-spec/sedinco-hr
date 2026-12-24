@@ -21,6 +21,7 @@ const REQUIRED_TABLES = [
     'login_rate_limits',
     'idempotency_keys',
     'revoked_tokens',
+    'payroll_disputes',
     'media_assets',
     'media_upload_events',
     'media_usage_snapshots',

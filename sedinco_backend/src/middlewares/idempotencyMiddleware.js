@@ -22,9 +22,20 @@ function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getHeader(req, name) {
+    const headers = req && req.headers ? req.headers : {};
+    const target = String(name).toLowerCase();
+    let val = headers[target];
+    if (val === undefined) {
+        const matchedKey = Object.keys(headers).find((k) => k.toLowerCase() === target);
+        if (matchedKey) val = headers[matchedKey];
+    }
+    return Array.isArray(val) ? val[0] : val;
+}
+
 /**
  * Middleware Idempotency & Chống bấm đúp (Single-Flight + Deduplication Window 5s).
- * - Hỗ trợ header `X-Idempotency-Key` (hoặc `Idempotency-Key`).
+ * - Hỗ trợ header `X-Idempotency-Key` (hoặc `Idempotency-Key`), kể cả cho `multipart/form-data` trước khi Busboy parse body.
  * - Nếu không có header, tự động chống trùng lặp trong cửa sổ 5 giây cho cùng `actor_id + endpoint + payload_hash`.
  */
 function idempotencyMiddleware(options = {}) {
@@ -40,7 +51,7 @@ function idempotencyMiddleware(options = {}) {
             : String(req.clientIp || req.ip || 'anon');
         const endpoint = `${req.method}:${req.baseUrl || ''}${req.path || ''}`.slice(0, 145);
 
-        const rawHeaderKey = req.headers['x-idempotency-key'] || req.headers['idempotency-key'];
+        const rawHeaderKey = getHeader(req, 'x-idempotency-key') || getHeader(req, 'idempotency-key');
         const explicitKey = typeof rawHeaderKey === 'string' && rawHeaderKey.trim()
             ? rawHeaderKey.trim().slice(0, 128)
             : null;
@@ -52,7 +63,7 @@ function idempotencyMiddleware(options = {}) {
         if (explicitKey) {
             keyHash = sha256(`explicit|${actorId}|${endpoint}|${explicitKey}`);
         } else {
-            const contentType = String(req.headers['content-type'] || '').toLowerCase();
+            const contentType = String(getHeader(req, 'content-type') || '').trim().toLowerCase();
             if (contentType.startsWith('multipart/form-data')) {
                 // Luồng multipart chưa parse req.body: không gom tất cả về '{}' để tránh chặn sai hai file khác nhau;
                 // trùng lặp nội dung đã được kiểm tra bằng checksum SHA-256 trong CloudinaryService.

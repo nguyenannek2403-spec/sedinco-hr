@@ -4,6 +4,7 @@ const { SAFE_EMPLOYEE_FIELDS, resolveUserRole, logAuditEvent, invalidateUserCach
 const { sanitizeBankCardInput } = require('../utils/bankValidator');
 const { sanitizeAvatarInput } = require('../utils/avatarValidator');
 const { hashPassword, validatePasswordPolicy } = require('../utils/passwordHelper');
+const { parseStrictVndAmount } = require('../utils/currencyHelper');
 const departmentService = require('./departmentService');
 const {
     computeDeviceShortTag,
@@ -107,18 +108,17 @@ async function ensureAllowanceSchema() {
     await query("ALTER TABLE company_settings ADD COLUMN allowance_presets TEXT NULL").catch(() => {});
 }
 
-function parseCleanIntegerAmount(rawVal) {
+function parseCleanIntegerAmount(rawVal, fieldName = 'số tiền', { strict = true } = {}) {
     if (rawVal === undefined || rawVal === null || rawVal === '') return 0;
-    if (typeof rawVal === 'number') {
-        return Number.isFinite(rawVal) ? Math.max(0, Math.round(rawVal)) : 0;
+    try {
+        return parseStrictVndAmount(rawVal, { fieldName, allowNegative: false });
+    } catch (err) {
+        if (strict) throw err;
+        return 0;
     }
-    const digits = String(rawVal).replace(/[^\d-]/g, '');
-    if (!digits) return 0;
-    const parsed = Number(digits);
-    return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0;
 }
 
-function normalizeCustomAllowances(rawVal, empFallback = null) {
+function normalizeCustomAllowances(rawVal, empFallback = null, { strict = true } = {}) {
     if (rawVal !== undefined && rawVal !== null) {
         let arr = [];
         if (Array.isArray(rawVal)) {
@@ -138,7 +138,7 @@ function normalizeCustomAllowances(rawVal, empFallback = null) {
             .map((item, idx) => {
                 if (!item || typeof item !== 'object') return null;
                 const name = String(item.name || item.label || '').trim().slice(0, 100);
-                const amount = parseCleanIntegerAmount(item.amount);
+                const amount = parseCleanIntegerAmount(item.amount, 'custom_allowances.amount', { strict });
                 if (!name || amount <= 0) return null;
                 return {
                     id: String(item.id || `alw_${idx + 1}`).trim().slice(0, 40),
@@ -162,7 +162,7 @@ function normalizeCustomAllowances(rawVal, empFallback = null) {
             .map((d) => ({
                 id: d.id,
                 name: d.name,
-                amount: parseCleanIntegerAmount(d.val)
+                amount: parseCleanIntegerAmount(d.val, d.id, { strict })
             }))
             .filter((item) => item.amount > 0);
     }
@@ -222,7 +222,7 @@ const sanitizeEmployeeRecord = (emp, monthlyQuota = 1, paidUsageMap = null) => {
         bank_name: emp.bank_name || null,
         bank_account_number: emp.bank_account_number || null,
         bank_account_name: emp.bank_account_name || null,
-        custom_allowances: normalizeCustomAllowances(emp.custom_allowances, emp)
+        custom_allowances: normalizeCustomAllowances(emp.custom_allowances, emp, { strict: false })
     };
     if (base.role === 'admin') {
         return {
@@ -412,15 +412,23 @@ class EmployeeService {
 
         const hashedPassword = hashPassword(rawPassword);
 
+        const cleanLuongCb = parseCleanIntegerAmount(luong_cb, 'luong_cb');
+        const cleanAnTrua = parseCleanIntegerAmount(phu_cap_an_trua, 'phu_cap_an_trua');
+        const cleanXangXe = parseCleanIntegerAmount(phu_cap_xang_xe, 'phu_cap_xang_xe');
+        const cleanNhaO = parseCleanIntegerAmount(phu_cap_nha_o, 'phu_cap_nha_o');
+        const cleanThuongHtcv = parseCleanIntegerAmount(thuong_htcv, 'thuong_htcv');
+        const cleanTrachNhiem = parseCleanIntegerAmount(phu_cap_trach_nhiem, 'phu_cap_trach_nhiem');
+        const cleanTiepKhach = parseCleanIntegerAmount(phu_cap_tiep_khach, 'phu_cap_tiep_khach');
+
         const cleanCustomAllowances = custom_allowances !== undefined
             ? normalizeCustomAllowances(custom_allowances)
             : normalizeCustomAllowances(null, {
-                phu_cap_an_trua,
-                phu_cap_xang_xe,
-                phu_cap_nha_o,
-                thuong_htcv,
-                phu_cap_trach_nhiem,
-                phu_cap_tiep_khach
+                phu_cap_an_trua: cleanAnTrua,
+                phu_cap_xang_xe: cleanXangXe,
+                phu_cap_nha_o: cleanNhaO,
+                thuong_htcv: cleanThuongHtcv,
+                phu_cap_trach_nhiem: cleanTrachNhiem,
+                phu_cap_tiep_khach: cleanTiepKhach
             });
 
         const sql = `
@@ -437,9 +445,9 @@ class EmployeeService {
             : await departmentService.getDefaultDepartmentName();
         const values = [
             finalMaNv, ho_ten, ngay_sinh || null, cleanPhone || '', cleanPhone, finalLoginUsername, email || '', chuc_danh || '', cleanDepartment, normalizedRole,
-            ngay_bat_dau_lam || null, ngay_chinh_thuc || null, luong_cb || 0,
-            phu_cap_an_trua || 0, phu_cap_xang_xe || 0, phu_cap_nha_o || 0,
-            thuong_htcv || 0, phu_cap_trach_nhiem || 0, phu_cap_tiep_khach || 0,
+            ngay_bat_dau_lam || null, ngay_chinh_thuc || null, cleanLuongCb,
+            cleanAnTrua, cleanXangXe, cleanNhaO,
+            cleanThuongHtcv, cleanTrachNhiem, cleanTiepKhach,
             JSON.stringify(cleanCustomAllowances),
             has_insurance ? 1 : 0,
             status || 'active',
@@ -592,13 +600,13 @@ class EmployeeService {
         if (chuc_danh !== undefined) addField('chuc_danh', chuc_danh || '');
         if (ngay_bat_dau_lam !== undefined) addField('ngay_bat_dau_lam', ngay_bat_dau_lam || null);
         if (ngay_chinh_thuc !== undefined) addField('ngay_chinh_thuc', ngay_chinh_thuc || null);
-        if (luong_cb !== undefined) addField('luong_cb', parseCleanIntegerAmount(luong_cb));
-        if (phu_cap_an_trua !== undefined) addField('phu_cap_an_trua', parseCleanIntegerAmount(phu_cap_an_trua));
-        if (phu_cap_xang_xe !== undefined) addField('phu_cap_xang_xe', parseCleanIntegerAmount(phu_cap_xang_xe));
-        if (phu_cap_nha_o !== undefined) addField('phu_cap_nha_o', parseCleanIntegerAmount(phu_cap_nha_o));
-        if (thuong_htcv !== undefined) addField('thuong_htcv', parseCleanIntegerAmount(thuong_htcv));
-        if (phu_cap_trach_nhiem !== undefined) addField('phu_cap_trach_nhiem', parseCleanIntegerAmount(phu_cap_trach_nhiem));
-        if (phu_cap_tiep_khach !== undefined) addField('phu_cap_tiep_khach', parseCleanIntegerAmount(phu_cap_tiep_khach));
+        if (luong_cb !== undefined) addField('luong_cb', parseCleanIntegerAmount(luong_cb, 'luong_cb'));
+        if (phu_cap_an_trua !== undefined) addField('phu_cap_an_trua', parseCleanIntegerAmount(phu_cap_an_trua, 'phu_cap_an_trua'));
+        if (phu_cap_xang_xe !== undefined) addField('phu_cap_xang_xe', parseCleanIntegerAmount(phu_cap_xang_xe, 'phu_cap_xang_xe'));
+        if (phu_cap_nha_o !== undefined) addField('phu_cap_nha_o', parseCleanIntegerAmount(phu_cap_nha_o, 'phu_cap_nha_o'));
+        if (thuong_htcv !== undefined) addField('thuong_htcv', parseCleanIntegerAmount(thuong_htcv, 'thuong_htcv'));
+        if (phu_cap_trach_nhiem !== undefined) addField('phu_cap_trach_nhiem', parseCleanIntegerAmount(phu_cap_trach_nhiem, 'phu_cap_trach_nhiem'));
+        if (phu_cap_tiep_khach !== undefined) addField('phu_cap_tiep_khach', parseCleanIntegerAmount(phu_cap_tiep_khach, 'phu_cap_tiep_khach'));
         if (custom_allowances !== undefined) {
             const cleanAllowances = normalizeCustomAllowances(custom_allowances);
             const serializedAllowances = JSON.stringify(Array.isArray(cleanAllowances) ? cleanAllowances : []);
