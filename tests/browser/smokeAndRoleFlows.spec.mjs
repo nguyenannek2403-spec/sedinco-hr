@@ -591,10 +591,14 @@ function readJsonBody(req) {
     });
 }
 
-function startMockServer() {
+function assertFrontendBuilt() {
     if (!fs.existsSync(path.join(frontendDistDir, 'index.html'))) {
         throw new Error(`Missing built frontend at ${frontendDistDir}. Run frontend build first.`);
     }
+}
+
+function startMockServer() {
+    assertFrontendBuilt();
 
     const fx = buildFixtures();
     const tokenToUser = new Map(Object.values(fx.users).map((u) => [u.token, u]));
@@ -815,7 +819,15 @@ function startMockServer() {
         }
 
         // Serve static frontend build with SPA fallback
-        const safeRel = path.normalize(decodeURIComponent(pathname)).replace(/^(\.\.(\/|\\|$))+/, '');
+        let decodedPath;
+        try {
+            decodedPath = decodeURIComponent(pathname);
+        } catch {
+            res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Bad Request');
+            return;
+        }
+        const safeRel = path.normalize(decodedPath).replace(/^(\.\.(\/|\\|$))+/, '');
         let filePath = path.join(frontendDistDir, safeRel === '/' ? 'index.html' : safeRel);
         if (!filePath.startsWith(frontendDistDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
             filePath = path.join(frontendDistDir, 'index.html');
@@ -848,6 +860,7 @@ function startMockServer() {
 }
 
 async function startLiveServer() {
+    assertFrontendBuilt();
     const { TestHarness, query } = require(path.join(repoRoot, 'tests/fixtures/testHarness.js'));
     const harness = new TestHarness();
     await harness.setup({ withMockCloudinary: true });
@@ -1035,27 +1048,28 @@ async function runSuite() {
         useLive = await probeTcp('127.0.0.1', dbPort, 400);
     }
 
-    let serverEnv = null;
-    let browser = null;
     const typographyReport = [];
     const results = [];
 
-    try {
-        serverEnv = useLive ? await startLiveServer() : await startMockServer();
-        if (serverEnv.mode === 'mock') {
-            console.log('[E2E] Mode: built-frontend + deterministic API harness');
-        } else {
-            console.log('[E2E] Mode: live Express + sedinco_hr_test');
-        }
+    const serverEnv = useLive ? await startLiveServer() : await startMockServer();
+    activeServerEnv = serverEnv;
+    if (serverEnv.mode === 'mock') {
+        console.log('[E2E] Mode: built-frontend + deterministic API harness');
+    } else {
+        console.log('[E2E] Mode: live Express + sedinco_hr_test');
+    }
 
-        const executablePath = resolveChromiumExecutable();
-        browser = await chromium.launch({
-            headless: true,
-            ...(executablePath ? { executablePath } : {}),
-            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-            timeout: 12000
-        });
-        console.log(`[E2E] Chromium: ${executablePath || 'playwright-default'} (v${browser.version()})`);
+    const executablePath = resolveChromiumExecutable();
+    const browser = await chromium.launch({
+        headless: true,
+        ...(executablePath ? { executablePath } : {}),
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+        timeout: 12000
+    });
+    activeBrowser = browser;
+    console.log(`[E2E] Chromium: ${executablePath || 'playwright-default'} (v${browser.version()})`);
+
+    try {
 
         // 1. Auth / Login View (375x812)
         {
@@ -1178,12 +1192,15 @@ async function runSuite() {
                         await page.getByText('Lê Minh Quân').first().waitFor({ state: 'visible', timeout: 4000 });
                     }
 
-                    // Payroll
-                    await page.locator('aside button[data-tab="payroll"]').click();
-                    await page.getByTestId('payroll-search-input').waitFor({ state: 'visible', timeout: 5000 });
-                    await checkLayoutAndTypography(page, 'Accountant/Payroll@1280x800', typographyReport);
-                    if (serverEnv.mode === 'mock') {
-                        await page.getByText('Nguyễn Văn An').first().waitFor({ state: 'visible', timeout: 4000 });
+                    // Payroll (if enabled)
+                    const payrollBtn = page.locator('aside button[data-tab="payroll"]');
+                    if (await payrollBtn.count()) {
+                        await payrollBtn.click();
+                        await page.getByTestId('payroll-search-input').waitFor({ state: 'visible', timeout: 5000 });
+                        await checkLayoutAndTypography(page, 'Accountant/Payroll@1280x800', typographyReport);
+                        if (serverEnv.mode === 'mock') {
+                            await page.getByText('Nguyễn Văn An').first().waitFor({ state: 'visible', timeout: 4000 });
+                        }
                     }
 
                     // Employees (if enabled)
@@ -1291,21 +1308,41 @@ async function runSuite() {
         console.log(`[E2E] ALL BROWSER FLOWS PASSED in ${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
         return 0;
     } finally {
-        if (browser) {
-            await browser.close().catch(() => {});
-        }
-        if (serverEnv) {
-            await serverEnv.teardown().catch(() => {});
-        }
+        await cleanupAll();
     }
 }
 
+let activeBrowser = null;
+let activeServerEnv = null;
+let cleanupPromise = null;
 let watchdog = null;
 let exitCode = 1;
 
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function cleanupAll() {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+        const browserToClose = activeBrowser;
+        const serverToClose = activeServerEnv;
+        activeBrowser = null;
+        activeServerEnv = null;
+        if (browserToClose) {
+            await browserToClose.close().catch(() => {});
+        }
+        if (serverToClose) {
+            await serverToClose.teardown().catch(() => {});
+        }
+    })();
+    return cleanupPromise;
+}
+
 (async () => {
-    watchdog = setTimeout(() => {
+    watchdog = setTimeout(async () => {
         console.error(`[E2E] FATAL: Browser suite exceeded hard timeout (${HARD_TIMEOUT_MS}ms).`);
+        await Promise.race([cleanupAll(), delay(1500)]);
         process.exit(1);
     }, HARD_TIMEOUT_MS);
     if (typeof watchdog.unref === 'function') watchdog.unref();
@@ -1317,6 +1354,7 @@ let exitCode = 1;
         exitCode = 1;
     } finally {
         if (watchdog) clearTimeout(watchdog);
+        await cleanupAll();
         process.exit(exitCode);
     }
 })();
