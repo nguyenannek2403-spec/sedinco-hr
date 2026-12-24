@@ -1,0 +1,47 @@
+# Version control
+.git
+.gitignore
+
+# Dependencies
+node_modules
+**/node_modules
+
+# Environment files & secrets (keep *.example templates only)
+.env
+.env.*
+**/.env
+**/.env.*
+!*.example
+!**/.env*.example
+
+# Internal engineering metadata, docs & tests
+.superpowers
+.project-intelligence
+.agents
+AI-ENGINEERING-FACTORY
+docs
+tests
+.wrangler
+.vscode
+.idea
+
+# Build outputs, backups & logs
+dist
+zalo-miniapp-frontend/www
+backups
+reports
+logs
+sedinco_backend/logs
+*.log
+**/*.log
+*.jsonl
+**/*.jsonl
+*.zip
+**/*.zip
+
+# OS & temporary files
+.DS_Store
+**/.DS_Store
+Thumbs.db
+data/*credentials*.csv
+data/*distribution*.csv

@@ -1,0 +1,48 @@
+services:
+  mysql-test:
+    image: mysql:8.0
+    command:
+      - --default-time-zone=+07:00
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: sedinco_hr_test
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-sedinco_local_test_only}
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - sedinco_mysql_test_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  backend:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    depends_on:
+      mysql-test:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: "5000"
+      DB_HOST: mysql-test
+      DB_PORT: "3306"
+      DB_USER: ${DB_USER:-root}
+      DB_PASSWORD: ${DB_PASSWORD:-${MYSQL_ROOT_PASSWORD:-sedinco_local_test_only}}
+      DB_NAME: ${DB_NAME:-sedinco_hr_test}
+      DB_SSL: "false"
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5000,http://127.0.0.1:5000}
+      JWT_SECRET: ${JWT_SECRET:-local-dev-only-jwt-secret-change-me-min-32-chars}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+
+volumes:
+  sedinco_mysql_test_data:
