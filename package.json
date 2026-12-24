@@ -20,7 +20,8 @@
     "test:e2e": "NODE_ENV=test node tests/e2e/crossModuleFlows.test.js",
     "test:security": "NODE_ENV=test node tests/security/redTeamSuite.test.js && NODE_ENV=test node tests/security/auditRegressionApi.test.js && NODE_ENV=test node tests/security/phase1RemediationApi.test.js",
     "test:bench": "NODE_ENV=test node tests/performance/loadAndQueryBench.test.js",
-    "test:browser": "NODE_ENV=test node tests/browser/smokeAndRoleFlows.spec.mjs"
+    "test:browser": "NODE_ENV=test node tests/browser/smokeAndRoleFlows.spec.mjs",
+    "security:probe": "NODE_ENV=test node scripts/local-security-probe.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"
