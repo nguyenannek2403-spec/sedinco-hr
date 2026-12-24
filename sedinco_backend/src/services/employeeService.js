@@ -5,6 +5,7 @@ const { sanitizeBankCardInput } = require('../utils/bankValidator');
 const { sanitizeAvatarInput } = require('../utils/avatarValidator');
 const { hashPassword, validatePasswordPolicy } = require('../utils/passwordHelper');
 const { parseStrictVndAmount } = require('../utils/currencyHelper');
+const { logWarning } = require('../utils/structuredLogger');
 const departmentService = require('./departmentService');
 const {
     computeDeviceShortTag,
@@ -181,7 +182,9 @@ async function mergeAllowancePresetsIntoCompanySettings(customAllowances = []) {
                 if (Array.isArray(parsed) && parsed.length > 0) {
                     currentPresets = parsed.map((x) => String(x || '').trim()).filter(Boolean);
                 }
-            } catch {}
+            } catch (err) {
+                logWarning('EMP_ALLOWANCE_PRESETS_PARSE', 'Invalid allowance_presets JSON in company_settings', err);
+            }
         }
         const existingLower = new Set(currentPresets.map((p) => p.toLowerCase()));
         let added = false;
@@ -197,9 +200,13 @@ async function mergeAllowancePresetsIntoCompanySettings(customAllowances = []) {
             await query('UPDATE company_settings SET allowance_presets = ? WHERE id = ?', [
                 JSON.stringify(currentPresets.slice(0, 30)),
                 cs.id
-            ]).catch(() => {});
+            ]).catch((err) => {
+                logWarning('EMP_ALLOWANCE_PRESETS_SAVE', 'Failed to persist merged allowance presets', err);
+            });
         }
-    } catch {}
+    } catch (err) {
+        logWarning('EMP_ALLOWANCE_PRESETS_SYNC', 'Failed to sync custom allowances to company presets', err);
+    }
 }
 
 const sanitizeEmployeeRecord = (emp, monthlyQuota = 1, paidUsageMap = null) => {
@@ -475,7 +482,9 @@ class EmployeeService {
             await notificationService.syncPasswordReminderNotification(
                 { ma_nv: finalMaNv, role: normalizedRole },
                 { resetUnread: true }
-            ).catch(() => {});
+            ).catch((err) => {
+                logWarning('EMP_NOTIF_PASSWORD_REMINDER', 'Failed to sync password reminder after employee creation', err, { ma_nv: finalMaNv });
+            });
         }
 
         return { 
@@ -848,7 +857,9 @@ class EmployeeService {
             await notificationService.syncPasswordReminderNotification(
                 { ma_nv: id, role: existingTarget.role || 'worker' },
                 { resetUnread: true }
-            ).catch(() => {});
+            ).catch((err) => {
+                logWarning('EMP_NOTIF_PASSWORD_REMINDER', 'Failed to sync password reminder after employee update', err, { ma_nv: id });
+            });
         }
 
         return { success: true, data: { avatar_url: sanitizedNextAvatar !== undefined ? sanitizedNextAvatar : existingTarget.avatar_url } };

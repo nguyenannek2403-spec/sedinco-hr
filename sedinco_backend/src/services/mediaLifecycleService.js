@@ -12,16 +12,25 @@ const { getUploadSecurityConfig } = require('../config/cloudinaryConfig');
 const { logAuditEvent } = require('../middlewares/authMiddleware');
 const { extractAssetUuidFromMediaRef } = require('../utils/mediaValidator');
 
+const MEDIA_ASSET_FIELDS = `
+    id, asset_uuid, public_id, asset_id, secure_url, delivery_type, access_level,
+    resource_type, format, bytes, width, height, asset_folder, folder_mode,
+    upload_category, original_filename, mime_type, checksum, uploaded_by,
+    uploader_role, employee_id, related_entity_type, related_entity_id,
+    upload_status, orphan_since, deleted_at, deleted_by, delete_reason,
+    created_at, updated_at
+`.replace(/\s+/g, ' ').trim();
+
 async function findAssetByRef(mediaRef, execQuery = query) {
     if (!mediaRef || typeof mediaRef !== 'string') return null;
     const trimmed = mediaRef.trim();
     const uuid = extractAssetUuidFromMediaRef(trimmed);
     if (uuid) {
-        const rows = await execQuery('SELECT * FROM media_assets WHERE asset_uuid = ? LIMIT 1', [uuid]).catch(() => []);
+        const rows = await execQuery(`SELECT ${MEDIA_ASSET_FIELDS} FROM media_assets WHERE asset_uuid = ? LIMIT 1`, [uuid]).catch(() => []);
         if (rows?.[0]) return rows[0];
     }
     if (trimmed.startsWith('https://res.cloudinary.com/')) {
-        const rows = await execQuery('SELECT * FROM media_assets WHERE secure_url = ? LIMIT 1', [trimmed]).catch(() => []);
+        const rows = await execQuery(`SELECT ${MEDIA_ASSET_FIELDS} FROM media_assets WHERE secure_url = ? LIMIT 1`, [trimmed]).catch(() => []);
         if (rows?.[0]) return rows[0];
     }
     return null;
@@ -146,7 +155,7 @@ class MediaLifecycleService {
             : secCfg.orphanRetentionHours;
 
         const candidates = await query(
-            `SELECT * FROM media_assets
+            `SELECT ${MEDIA_ASSET_FIELDS} FROM media_assets
              WHERE (
                  (upload_status = 'orphan_candidate' AND orphan_since <= DATE_SUB(NOW(), INTERVAL ? HOUR))
                  OR
@@ -250,7 +259,7 @@ class MediaLifecycleService {
             err.statusCode = 401;
             throw err;
         }
-        const rows = await query('SELECT * FROM media_assets WHERE asset_uuid = ? LIMIT 1', [assetUuid]);
+        const rows = await query(`SELECT ${MEDIA_ASSET_FIELDS} FROM media_assets WHERE asset_uuid = ? LIMIT 1`, [assetUuid]);
         if (!rows || rows.length === 0) {
             const err = new Error('Không tìm thấy tài nguyên media yêu cầu!');
             err.statusCode = 404;

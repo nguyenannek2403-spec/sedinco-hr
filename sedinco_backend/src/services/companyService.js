@@ -223,9 +223,22 @@ function parseAllowedLocations(rawJson, fallbackLat = 16.0544, fallbackLng = 108
     return defaultList;
 }
 
+const COMPANY_SETTINGS_FIELDS = `
+    id, company_name, phone, address, tax_code, logo_url,
+    work_start, work_end, lunch_start, lunch_end,
+    grace_period_minutes, penalty_per_minute, penalty_fixed_block, penalty_salary_percent,
+    latitude, longitude, radius_meters, holidays_v47_synced,
+    standard_work_days, probation_salary_percent, ot_rate_weekday, ot_rate_weekend, ot_rate_holiday,
+    custom_ot_hourly_rate, insurance_rate, log_retention_days, allowed_locations, office_ip_whitelist,
+    announcement_text, announcement_updated_at, late_policy_type, free_late_occurrences,
+    late_penalty_per_minute, late_penalty_amount, max_late_minutes_for_half_day,
+    probation_allowance_full, ot_calculation_mode, free_late_exempts_halfday,
+    negative_salary_policy, allowance_presets, monthly_paid_leave_limit, early_penalty_per_minute
+`.replace(/\s+/g, ' ').trim();
+
 class CompanyService {
     async getCompanyConfig(clientIp = '') {
-        const results = await query('SELECT * FROM company_settings LIMIT 1');
+        const results = await query(`SELECT ${COMPANY_SETTINGS_FIELDS} FROM company_settings LIMIT 1`);
         const row = results?.[0] || {};
         const allowed_locations = parseAllowedLocations(
             row.allowed_locations,

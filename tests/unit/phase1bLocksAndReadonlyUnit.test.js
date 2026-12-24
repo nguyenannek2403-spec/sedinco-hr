@@ -207,7 +207,7 @@ async function runTests() {
         await withMockedDb(
             async (sql, params, meta) => {
                 queries.push({ sql, params, inTx: meta.inTx });
-                if (/SELECT \* FROM requests WHERE id = \? FOR UPDATE/i.test(sql)) {
+                if (/SELECT\s+.*FROM requests WHERE id = \? FOR UPDATE/i.test(sql)) {
                     return [{
                         id: 99,
                         employee_id: 'NV001',

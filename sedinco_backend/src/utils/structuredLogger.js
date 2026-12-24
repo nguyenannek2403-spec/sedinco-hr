@@ -60,6 +60,24 @@ function logRejection({ code = 'UNKNOWN_REJECTION', message = '', actor_id = nul
     return logEntry;
 }
 
+function logWarning(tag, message, err = null, details = {}) {
+    const errMsg = err ? (err.sqlMessage || err.message || String(err)) : null;
+    const logEntry = {
+        level: 'WARN',
+        type: 'RUNTIME_WARNING',
+        tag: String(tag || 'APP').trim(),
+        message: String(message || ''),
+        ...(errMsg ? { error: errMsg } : {}),
+        ...(err && err.code ? { code: err.code } : {}),
+        details: sanitizeDetails(details),
+        timestamp: new Date().toISOString()
+    };
+
+    console.warn(JSON.stringify(logEntry));
+
+    return logEntry;
+}
+
 function getRejectionMetrics() {
     const total = Object.values(rejectionCounters).reduce((acc, v) => acc + v, 0);
     return {
@@ -76,6 +94,7 @@ function resetRejectionMetrics() {
 
 module.exports = {
     logRejection,
+    logWarning,
     getRejectionMetrics,
     resetRejectionMetrics,
     sanitizeDetails,

@@ -8,6 +8,25 @@ const { logAuditEvent } = require('../middlewares/authMiddleware');
 const { formatVietnamDateTime, getMonthlyStandardWorkdays } = require('../utils/timeHelper');
 const { parseStrictVndAmount } = require('../utils/currencyHelper');
 const { assertPeriodUnlocked } = require('../utils/periodLockGuard');
+const { logWarning } = require('../utils/structuredLogger');
+
+const PAYROLL_COMPANY_SETTINGS_FIELDS = `
+    work_start, lunch_start, lunch_end, work_end, grace_period_minutes,
+    penalty_per_minute, penalty_fixed_block, late_policy_type, free_late_occurrences,
+    late_penalty_per_minute, early_penalty_per_minute, late_penalty_amount,
+    max_late_minutes_for_half_day, free_late_exempts_halfday,
+    probation_salary_percent, probation_allowance_full,
+    ot_rate_weekday, ot_rate_weekend, ot_rate_holiday, custom_ot_hourly_rate,
+    ot_calculation_mode, insurance_rate, monthly_paid_leave_limit, negative_salary_policy
+`.replace(/\s+/g, ' ').trim();
+
+const PAYROLL_EMPLOYEE_FIELDS = `
+    e.ma_nv, e.ho_ten, e.chuc_danh, e.department, e.role, e.avatar_url, e.status,
+    e.ngay_chinh_thuc, e.luong_cb, e.phu_cap_an_trua, e.phu_cap_xang_xe, e.phu_cap_nha_o,
+    e.thuong_htcv, e.phu_cap_trach_nhiem, e.phu_cap_tiep_khach, e.custom_allowances,
+    e.has_insurance, e.shift_type, e.custom_start_time, e.custom_end_time,
+    e.bank_code, e.bank_name, e.bank_account_number, e.bank_account_name
+`.replace(/\s+/g, ' ').trim();
 
 function formatViCurrencyServer(amount) {
     const rounded = Math.round(Number(amount) || 0);
@@ -47,12 +66,12 @@ class PayrollService {
         const page = Math.max(1, parseInt(pagination.page, 10) || 1);
         const offset = (page - 1) * limit;
 
-        const csRows = await query('SELECT * FROM company_settings LIMIT 1').catch(() => []);
+        const csRows = await query(`SELECT ${PAYROLL_COMPANY_SETTINGS_FIELDS} FROM company_settings LIMIT 1`).catch(() => []);
         const companySettings = (csRows && csRows[0]) ? csRows[0] : {};
         const defaultStandardDays = getMonthlyStandardWorkdays(m, y);
 
         const sql = `
-            SELECT e.*, ? as cong_chuan,
+            SELECT ${PAYROLL_EMPLOYEE_FIELDS}, ? as cong_chuan,
                    COALESCE(a.salary_confirm_status, 'PENDING') as salary_confirm_status,
                    COALESCE(a.payout_status, 'DRAFT') as payout_status,
                    a.report_sent_at, a.dispute_note, a.transfer_note, a.received_at,
@@ -278,12 +297,12 @@ class PayrollService {
         const m = parseInt(month, 10) || (new Date().getMonth() + 1);
         const y = parseInt(year, 10) || new Date().getFullYear();
 
-        const csRows = await query('SELECT * FROM company_settings LIMIT 1').catch(() => []);
+        const csRows = await query(`SELECT ${PAYROLL_COMPANY_SETTINGS_FIELDS} FROM company_settings LIMIT 1`).catch(() => []);
         const companySettings = (csRows && csRows[0]) ? csRows[0] : {};
         const defaultStandardDays = getMonthlyStandardWorkdays(m, y);
 
         const sql = `
-            SELECT e.*, ? as cong_chuan,
+            SELECT ${PAYROLL_EMPLOYEE_FIELDS}, ? as cong_chuan,
                    COALESCE(a.salary_confirm_status, 'PENDING') as salary_confirm_status,
                    COALESCE(a.payout_status, 'DRAFT') as payout_status,
                    a.report_sent_at, a.dispute_note, a.transfer_note, a.received_at,
@@ -766,7 +785,9 @@ class PayrollService {
                 await txQuery(
                     `UPDATE user_notifications SET is_read = 1, read_at = NOW() WHERE alert_key IN (?, ?) AND is_read = 0`,
                     [`dispute:${existing.id}`, `salary_confirm_admin_${m}_${y}_${ma_nv}`]
-                ).catch(() => {});
+                ).catch((err) => {
+                    logWarning('PAYROLL_NOTIF_MARK_READ', 'Failed to mark dispute notifications read', err, { ma_nv, month: m, year: y });
+                });
             }
 
             // V73: CHỈ bắn thông báo vào chuông Admin khi nhân viên gửi KHIẾU NẠI / BÁO SAI LỆCH LƯƠNG (cắt bỏ RECEIVED / CONFIRMED)
@@ -923,7 +944,9 @@ class PayrollService {
                 await txQuery(
                     `UPDATE user_notifications SET is_read = 1, read_at = NOW() WHERE alert_key IN (?, ?) AND is_read = 0`,
                     [`dispute:${row.id}`, `salary_confirm_admin_${m}_${y}_${row.ma_nv}`]
-                ).catch(() => {});
+                ).catch((err) => {
+                    logWarning('PAYROLL_NOTIF_MARK_READ', 'Failed to mark dispute notifications read during auto-resolve', err, { ma_nv: row.ma_nv, month: m, year: y });
+                });
 
                 if (notifyEmployee) {
                     const notifTitle = `✅ Đã cập nhật phản ánh lương/công T${m}/${y}`;
@@ -952,7 +975,9 @@ class PayrollService {
                         y,
                         row.ma_nv,
                         `${m}-${y}`
-                    ]).catch(() => {});
+                    ]).catch((err) => {
+                        logWarning('PAYROLL_NOTIF_INSERT', 'Failed to insert dispute-resolved notification', err, { ma_nv: row.ma_nv, month: m, year: y });
+                    });
                 }
             }
         };
@@ -977,7 +1002,9 @@ class PayrollService {
                     affected_employees: openRows.map((r) => r.ma_nv),
                     resolved_note: cleanNote
                 }
-            }).catch(() => {});
+            }).catch((err) => {
+                logWarning('PAYROLL_AUDIT_LOG', 'Failed to write auto-resolve salary dispute audit log', err, { month: m, year: y, ma_nv: cleanMaNv });
+            });
         }
 
         return {
@@ -1088,7 +1115,9 @@ class PayrollService {
                     await txQuery(
                         `UPDATE user_notifications SET is_read = 1, read_at = NOW() WHERE alert_key IN (?, ?) AND is_read = 0`,
                         [`dispute:${attId}`, `salary_confirm_admin_${m}_${y}_${cleanMaNv}`]
-                    ).catch(() => {});
+                    ).catch((err) => {
+                        logWarning('PAYROLL_NOTIF_MARK_READ', 'Failed to mark dispute notification read on resolve', err, { ma_nv: cleanMaNv, month: m, year: y });
+                    });
                 }
                 const notifTitle = `✅ Đã giải quyết phản ánh lương T${m}/${y}`;
                 const notifMessage = `Phản ánh sai lệch lương/công Tháng ${m}/${y} đã được Quản trị viên kiểm tra và cập nhật.`;
@@ -1116,7 +1145,9 @@ class PayrollService {
                     y,
                     cleanMaNv,
                     `${m}-${y}`
-                ]).catch(() => {});
+                ]).catch((err) => {
+                    logWarning('PAYROLL_NOTIF_INSERT', 'Failed to insert salary dispute resolved notification', err, { ma_nv: cleanMaNv, month: m, year: y });
+                });
             } else {
                 await txQuery(`
                     UPDATE payroll_disputes
@@ -1352,7 +1383,9 @@ class PayrollService {
                     await txQuery(
                         `UPDATE user_notifications SET is_read = 1, read_at = NOW() WHERE alert_key IN (?, ?) AND is_read = 0`,
                         [attId ? `dispute:${attId}` : '', `salary_confirm_admin_${m}_${y}_${targetId}`]
-                    ).catch(() => {});
+                    ).catch((err) => {
+                        logWarning('PAYROLL_NOTIF_MARK_READ', 'Failed to mark dispute notifications read on salary report resend', err, { ma_nv: targetId, month: m, year: y });
+                    });
                 }
 
                 const netStr = formatViCurrencyServer(row.netSalary || 0);

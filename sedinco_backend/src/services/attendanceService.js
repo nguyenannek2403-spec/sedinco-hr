@@ -2,6 +2,28 @@ const crypto = require('crypto');
 const { query, withTransaction } = require('../config/db');
 const { logAuditEvent, getAccountantPermissions } = require('../middlewares/authMiddleware');
 const { calculateDistanceMeters } = require('../utils/geoHelper');
+const { logWarning } = require('../utils/structuredLogger');
+
+const ATTENDANCE_COMPANY_SETTINGS_FIELDS = `
+    work_start, lunch_start, lunch_end, work_end, grace_period_minutes,
+    penalty_per_minute, penalty_fixed_block, late_policy_type, free_late_occurrences,
+    late_penalty_per_minute, early_penalty_per_minute, late_penalty_amount,
+    max_late_minutes_for_half_day, free_late_exempts_halfday,
+    probation_salary_percent, probation_allowance_full,
+    ot_rate_weekday, ot_rate_weekend, ot_rate_holiday, custom_ot_hourly_rate,
+    ot_calculation_mode, insurance_rate, monthly_paid_leave_limit, negative_salary_policy,
+    allowed_locations, latitude, longitude, radius_meters, office_ip_whitelist
+`.replace(/\s+/g, ' ').trim();
+
+const ATTENDANCE_LOG_FIELDS = `
+    id, employee_id, record_date, status, ot_hours, check_in_time, check_out_time,
+    check_in_lat, check_in_lng, check_in_method, is_suspicious, suspicious_reason,
+    device_fingerprint, morning_worked_minutes, afternoon_worked_minutes, work_credit,
+    duration_status, check_in_device_id, check_in_device_name, check_in_device_warning,
+    check_out_device_id, check_out_device_name, check_out_device_warning, device_warning_note,
+    location_source, is_low_trust, late_minutes, early_leave_minutes, work_hours,
+    location_name, field_note, work_location_type, shift_type, proxy_by, proxy_note, linked_request_ids
+`.replace(/\s+/g, ' ').trim();
 const { parseAllowedLocations, normalizeIp } = require('./companyService');
 const { parseDeviceIdentity, normalizeCleanDeviceName, recordEmployeeDeviceActivity } = require('../utils/deviceIdentityHelper');
 const {
@@ -638,7 +660,7 @@ class AttendanceService {
         const emp = (empRows && empRows[0]) ? empRows[0] : {};
         const cs = await fetchCompanyShiftSettings(txQuery);
         const attRows = await txQuery(
-            'SELECT * FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE',
+            `SELECT ${ATTENDANCE_LOG_FIELDS} FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE`,
             [employeeId, cleanIso]
         );
         const att = (attRows && attRows[0]) ? attRows[0] : null;
@@ -1044,7 +1066,7 @@ class AttendanceService {
 
         const notificationService = require('./notificationService');
         const [csRows, logs, holidays, otRegs, approvedReqs, nameMap] = await Promise.all([
-            query('SELECT * FROM company_settings LIMIT 1').catch(() => []),
+            query(`SELECT ${ATTENDANCE_COMPANY_SETTINGS_FIELDS} FROM company_settings LIMIT 1`).catch(() => []),
             query(
                 `SELECT employee_id, DAY(record_date) as day,
                         DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
@@ -1330,7 +1352,7 @@ class AttendanceService {
         const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
         const notificationService = require('./notificationService');
         const [csRows, logs, holidays, otRegs, todayLogRows, nameMap, monthNonApprovedReqs] = await Promise.all([
-            query('SELECT * FROM company_settings LIMIT 1').catch(() => []),
+            query(`SELECT ${ATTENDANCE_COMPANY_SETTINGS_FIELDS} FROM company_settings LIMIT 1`).catch(() => []),
             query(
                 `SELECT DATE_FORMAT(record_date, '%Y-%m-%d') as record_date,
                         DATE_FORMAT(record_date, '%Y-%m-%d') as record_date_iso,
@@ -2372,7 +2394,9 @@ class AttendanceService {
                                 resolved_note: `Quản trị viên đã cập nhật bảng công ngày ${dateStr}`,
                                 current_user,
                                 txQuery
-                            }).catch(() => {});
+                            }).catch((err) => {
+                                logWarning('ATT_DISPUTE_AUTO_RESOLVE', 'Failed to auto-resolve salary disputes after attendance delete', err, { ma_nv, date: dateStr });
+                            });
                         }
                     }
                 }
@@ -2466,7 +2490,9 @@ class AttendanceService {
                             resolved_note: `Quản trị viên đã cập nhật bảng công ngày ${dateStr}`,
                             current_user,
                             txQuery
-                        }).catch(() => {});
+                        }).catch((err) => {
+                            logWarning('ATT_DISPUTE_AUTO_RESOLVE', 'Failed to auto-resolve salary disputes after attendance update', err, { ma_nv, date: dateStr });
+                        });
                     }
                 }
             }
@@ -2648,7 +2674,7 @@ class AttendanceService {
                 [ma_nv]
             ),
             query('SELECT allowed_locations, latitude, longitude, radius_meters, office_ip_whitelist, work_start, lunch_start, lunch_end, work_end FROM company_settings LIMIT 1'),
-            query('SELECT * FROM attendance_logs WHERE employee_id = ? AND record_date = ? LIMIT 1', [ma_nv, dateStr]),
+            query(`SELECT ${ATTENDANCE_LOG_FIELDS} FROM attendance_logs WHERE employee_id = ? AND record_date = ? LIMIT 1`, [ma_nv, dateStr]),
             query(
                 "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays WHERE start_date <= ? AND end_date >= ? LIMIT 1",
                 [dateStr, dateStr]
@@ -2871,7 +2897,7 @@ class AttendanceService {
         const deviceStr = deviceIdentity.deviceId || null;
 
         // Đọc cấu hình công ty (tọa độ GPS + bán kính + danh sách Wi-Fi công ty)
-        const companySettingsRows = await query('SELECT * FROM company_settings LIMIT 1');
+        const companySettingsRows = await query(`SELECT ${ATTENDANCE_COMPANY_SETTINGS_FIELDS} FROM company_settings LIMIT 1`);
         const cs = (companySettingsRows && companySettingsRows[0]) ? companySettingsRows[0] : {};
         const allowedLocations = parseAllowedLocations(
             cs.allowed_locations,
@@ -3172,7 +3198,7 @@ class AttendanceService {
 
             let targetRecordDate = dateStr;
             const existingRows = await txQuery(
-                'SELECT * FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE',
+                `SELECT ${ATTENDANCE_LOG_FIELDS} FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE`,
                 [ma_nv, targetRecordDate]
             );
             let existingLog = existingRows && existingRows.length > 0 ? existingRows[0] : null;
@@ -3180,7 +3206,7 @@ class AttendanceService {
             // Xử lý ranh giới qua đêm dành riêng cho NIGHT_SHIFT (trước 06:00 sáng đóng ca đêm ngày hôm trước)
             if (!existingLog && activeShiftCode === 'NIGHT_SHIFT' && currentMins < 360) {
                 const prevNightRows = await txQuery(
-                    "SELECT * FROM attendance_logs WHERE employee_id = ? AND record_date = ? AND shift_type = 'NIGHT_SHIFT' AND check_in_time IS NOT NULL AND (check_out_time IS NULL OR check_out_time = '') FOR UPDATE",
+                    `SELECT ${ATTENDANCE_LOG_FIELDS} FROM attendance_logs WHERE employee_id = ? AND record_date = ? AND shift_type = 'NIGHT_SHIFT' AND check_in_time IS NOT NULL AND (check_out_time IS NULL OR check_out_time = '') FOR UPDATE`,
                     [ma_nv, prevDateStr]
                 );
                 if (prevNightRows && prevNightRows.length > 0) {
@@ -3664,7 +3690,9 @@ class AttendanceService {
         });
         } catch (txErr) {
             if (cloudinaryService && uploadedAsset) {
-                await cloudinaryService.rollbackUploadedAssets([uploadedAsset]).catch(() => {});
+                await cloudinaryService.rollbackUploadedAssets([uploadedAsset]).catch((err) => {
+                    logWarning('ATT_MEDIA_ROLLBACK', 'Failed to rollback uploaded attendance image after TX failure', err, { ma_nv });
+                });
             }
             throw txErr;
         }
@@ -4092,7 +4120,9 @@ class AttendanceService {
                                 emp.ma_nv,
                                 targetIso
                             ]
-                        ).catch(() => {});
+                        ).catch((err) => {
+                            logWarning('ATT_AUTO_SETTLE_UPDATE', 'Failed to settle existing unclosed check-in log', err, { ma_nv: emp.ma_nv, date: targetIso });
+                        });
                     }
                     continue;
                 }
@@ -4149,7 +4179,9 @@ class AttendanceService {
                             ELSE 'AUTO_SETTLED_NEXT_DAY'
                         END`,
                     [emp.ma_nv, targetIso]
-                ).catch(() => {});
+                ).catch((err) => {
+                    logWarning('ATT_AUTO_SETTLE_INSERT', 'Failed to auto-settle absent attendance log', err, { ma_nv: emp.ma_nv, date: targetIso });
+                });
             }
         }
 

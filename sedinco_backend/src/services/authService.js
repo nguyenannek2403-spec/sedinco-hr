@@ -1,5 +1,12 @@
 const { query } = require('../config/db');
 const { sanitizeBankCardInput } = require('../utils/bankValidator');
+const { logWarning } = require('../utils/structuredLogger');
+
+const ADMIN_LOGIN_FIELDS = `
+    id, username, password, ho_ten, avatar_url, phone, login_username,
+    theme_preference, COALESCE(font_scale, 100) as font_scale,
+    must_change_password, COALESCE(token_version, 1) as token_version
+`.replace(/\s+/g, ' ').trim();
 const { sanitizeAvatarInput } = require('../utils/avatarValidator');
 const {
     sanitizeUserResponse,
@@ -189,12 +196,16 @@ async function checkRateLimitDb(keyName, maxAttempts, lockoutSec = 900) {
             const remainSec = Math.ceil((lockedUntilTime - now) / 1000);
             return { blocked: true, remainSec, count: rec.attempt_count };
         }
-        await query('DELETE FROM login_rate_limits WHERE key_name = ?', [keyName]).catch(() => {});
+        await query('DELETE FROM login_rate_limits WHERE key_name = ?', [keyName]).catch((err) => {
+            logWarning('AUTH_RATE_LIMIT_CLEANUP', 'Failed to delete expired rate-limit lockout row', err);
+        });
         return { blocked: false, count: 0 };
     }
 
     if (rec.age_sec > lockoutSec) {
-        await query('DELETE FROM login_rate_limits WHERE key_name = ?', [keyName]).catch(() => {});
+        await query('DELETE FROM login_rate_limits WHERE key_name = ?', [keyName]).catch((err) => {
+            logWarning('AUTH_RATE_LIMIT_CLEANUP', 'Failed to delete stale rate-limit row', err);
+        });
         return { blocked: false, count: 0 };
     }
 
@@ -217,7 +228,9 @@ async function recordFailedAttemptDb(keyName, targetType, identifier, maxAttempt
 }
 
 async function resetCompositeAttemptsDb(keyName) {
-    await query('DELETE FROM login_rate_limits WHERE key_name = ?', [keyName]).catch(() => {});
+    await query('DELETE FROM login_rate_limits WHERE key_name = ?', [keyName]).catch((err) => {
+        logWarning('AUTH_RATE_LIMIT_RESET', 'Failed to clear composite rate-limit attempts', err);
+    });
 }
 
 async function isKnownLegitIp(ma_nv, normalizedIp) {
@@ -239,13 +252,17 @@ async function recordKnownLegitIp(ma_nv, normalizedIp) {
         INSERT INTO login_rate_limits (key_name, target_type, identifier, attempt_count, first_attempt, last_attempt, locked_until)
         VALUES (?, 'known_ip', ?, 0, NOW(), NOW(), NULL)
         ON DUPLICATE KEY UPDATE last_attempt = NOW()
-    `, [knownKey, ma_nv]).catch(() => {});
+    `, [knownKey, ma_nv]).catch((err) => {
+        logWarning('AUTH_KNOWN_IP_SAVE', 'Failed to record known legitimate IP', err, { ma_nv });
+    });
 }
 
 async function resetRateLimitState() {
     accountAttempts.clear();
     ipAttempts.clear();
-    await query('DELETE FROM login_rate_limits').catch(() => {});
+    await query('DELETE FROM login_rate_limits').catch((err) => {
+        logWarning('AUTH_RATE_LIMIT_RESET', 'Failed to clear login_rate_limits table', err);
+    });
 }
 
 class AuthService {
@@ -350,7 +367,7 @@ class AuthService {
         }
 
         const results = await query(
-            'SELECT * FROM employees WHERE LOWER(ma_nv) = LOWER(?) OR LOWER(login_username) = LOWER(?) OR phone = ? OR dien_thoai = ? LIMIT 1',
+            `SELECT ${SAFE_EMPLOYEE_FIELDS}, password FROM employees WHERE LOWER(ma_nv) = LOWER(?) OR LOWER(login_username) = LOWER(?) OR phone = ? OR dien_thoai = ? LIMIT 1`,
             [cleanId, cleanId, cleanId, cleanId]
         );
         if (!results || results.length === 0) {
@@ -440,7 +457,9 @@ class AuthService {
         // ✅ Đăng nhập thành công → Reset rate limiter cho composite key & ghi nhận IP tin cậy
         await resetCompositeAttemptsDb(compositeKey);
         if (canonicalLower !== lowerId) {
-            await resetCompositeAttemptsDb(`composite:${canonicalLower}:${normalizedIp}`).catch(() => {});
+            await resetCompositeAttemptsDb(`composite:${canonicalLower}:${normalizedIp}`).catch((err) => {
+                logWarning('AUTH_RATE_LIMIT_RESET', 'Failed to clear canonical employee composite rate-limit key', err, { ma_nv });
+            });
         }
         await recordKnownLegitIp(ma_nv, normalizedIp);
         const role = resolveUserRole(emp);
@@ -507,9 +526,13 @@ class AuthService {
             await notificationService.syncPasswordReminderNotification(
                 { ma_nv: emp.ma_nv, role },
                 { resetUnread: true }
-            ).catch(() => {});
+            ).catch((err) => {
+                logWarning('AUTH_NOTIF_PASSWORD_REMINDER', 'Failed to sync employee password reminder on login', err, { ma_nv: emp.ma_nv });
+            });
         } else {
-            await notificationService.clearPasswordReminderNotification(emp.ma_nv).catch(() => {});
+            await notificationService.clearPasswordReminderNotification(emp.ma_nv).catch((err) => {
+                logWarning('AUTH_NOTIF_PASSWORD_CLEAR', 'Failed to clear employee password reminder on login', err, { ma_nv: emp.ma_nv });
+            });
         }
         // V75: Không trả device_warning gây bật popup trên UI nhân viên; cảnh báo nhẹ nhàng gửi qua Chuông thông báo
         return { 
@@ -543,7 +566,7 @@ class AuthService {
         }
 
         const results = await query(
-            'SELECT * FROM admins WHERE LOWER(username) = LOWER(?) OR LOWER(login_username) = LOWER(?) OR phone = ? LIMIT 1',
+            `SELECT ${ADMIN_LOGIN_FIELDS} FROM admins WHERE LOWER(username) = LOWER(?) OR LOWER(login_username) = LOWER(?) OR phone = ? LIMIT 1`,
             [cleanAdminId, cleanAdminId, cleanAdminId]
         );
         if (!results || results.length === 0) {
@@ -606,7 +629,9 @@ class AuthService {
         // ✅ Đăng nhập thành công → Reset rate limiter cho composite key & ghi nhận IP tin cậy
         await resetCompositeAttemptsDb(adminAcctKey);
         if (canonicalAdminLower !== lowerAdminId) {
-            await resetCompositeAttemptsDb(`composite:${canonicalAdminLower}:${normalizedIp}`).catch(() => {});
+            await resetCompositeAttemptsDb(`composite:${canonicalAdminLower}:${normalizedIp}`).catch((err) => {
+                logWarning('AUTH_RATE_LIMIT_RESET', 'Failed to clear canonical admin composite rate-limit key', err, { username: admin.username });
+            });
         }
         await recordKnownLegitIp(admin.username, normalizedIp);
 
@@ -638,7 +663,9 @@ class AuthService {
                 source: 'login',
                 action_type: 'LOGIN',
                 notify_admin: false
-            }).catch(() => {});
+            }).catch((err) => {
+                logWarning('AUTH_DEVICE_ACTIVITY', 'Failed to record admin device activity on login', err, { username: admin.username });
+            });
         }
 
         await logAuditEvent({
@@ -656,9 +683,13 @@ class AuthService {
             await notificationService.syncPasswordReminderNotification(
                 { username: admin.username, role: 'admin' },
                 { resetUnread: true }
-            ).catch(() => {});
+            ).catch((err) => {
+                logWarning('AUTH_NOTIF_PASSWORD_REMINDER', 'Failed to sync admin password reminder on login', err, { username: admin.username });
+            });
         } else {
-            await notificationService.clearPasswordReminderNotification('ADMIN').catch(() => {});
+            await notificationService.clearPasswordReminderNotification('ADMIN').catch((err) => {
+                logWarning('AUTH_NOTIF_PASSWORD_CLEAR', 'Failed to clear admin password reminder on login', err);
+            });
         }
 
         return { 
@@ -692,7 +723,7 @@ class AuthService {
             }
         }
 
-        const existing = await query('SELECT * FROM admins WHERE username = ?', [username]);
+        const existing = await query('SELECT id FROM admins WHERE username = ? LIMIT 1', [username]);
         if (existing && existing.length > 0) {
             return { success: false, message: 'Tên đăng nhập này đã tồn tại!' };
         }
@@ -852,7 +883,9 @@ class AuthService {
         invalidateUserCache(ma_nv);
         if (hashedNew) {
             const notificationService = require('./notificationService');
-            await notificationService.clearPasswordReminderNotification(isPureAdmin ? 'ADMIN' : ma_nv).catch(() => {});
+            await notificationService.clearPasswordReminderNotification(isPureAdmin ? 'ADMIN' : ma_nv).catch((err) => {
+                logWarning('AUTH_NOTIF_PASSWORD_CLEAR', 'Failed to clear password reminder after password change', err, { target: isPureAdmin ? 'ADMIN' : ma_nv });
+            });
         }
 
         await logAuditEvent({
@@ -1133,7 +1166,9 @@ class AuthService {
                         source: 'session_sync',
                         action_type: 'SESSION_SYNC',
                         notify_admin: false
-                    }).catch(() => {});
+                    }).catch((err) => {
+                        logWarning('AUTH_DEVICE_ACTIVITY', 'Failed to sync employee device activity on session check', err, { ma_nv: emp.ma_nv });
+                    });
                 }
                 const safe = sanitizeUserResponse(emp);
                 safe.role = role;
@@ -1173,7 +1208,9 @@ class AuthService {
                         source: 'session_sync',
                         action_type: 'SESSION_SYNC',
                         notify_admin: false
-                    }).catch(() => {});
+                    }).catch((err) => {
+                        logWarning('AUTH_DEVICE_ACTIVITY', 'Failed to sync admin device activity on session check', err, { username: adm.username });
+                    });
                 }
                 const safeAdm = sanitizeUserResponse(adm);
                 safeAdm.role = 'admin';
@@ -1207,7 +1244,9 @@ class AuthService {
         await notificationService.syncPasswordReminderNotification(
             { ma_nv, role: 'worker' },
             { resetUnread: true }
-        ).catch(() => {});
+        ).catch((err) => {
+            logWarning('AUTH_NOTIF_PASSWORD_REMINDER', 'Failed to sync password reminder after forcePasswordChange', err, { ma_nv });
+        });
         await logAuditEvent({
             actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'admin',
             actor_role: current_user ? current_user.role : 'admin',
@@ -1239,7 +1278,9 @@ class AuthService {
         await notificationService.syncPasswordReminderNotification(
             { ma_nv, role: 'worker' },
             { resetUnread: true }
-        ).catch(() => {});
+        ).catch((err) => {
+            logWarning('AUTH_NOTIF_PASSWORD_REMINDER', 'Failed to sync password reminder after adminResetPassword', err, { ma_nv });
+        });
         await logAuditEvent({
             actor_id: current_user ? (current_user.ma_nv || current_user.username) : 'admin',
             actor_role: current_user ? current_user.role : 'admin',
@@ -1480,7 +1521,9 @@ class AuthService {
             resource: 'auth',
             details: { device_id: cleanDevId, updated_sessions: result.updated },
             ip_address: ip_address || ''
-        }).catch(() => {});
+        }).catch((err) => {
+            logWarning('AUTH_LOGOUT_AUDIT', 'Failed to write logout audit log', err, { actor_id: actorId });
+        });
         return {
             success: true,
             updated: result.updated,
@@ -1492,7 +1535,9 @@ class AuthService {
     async resetRateLimitState() {
         accountAttempts.clear();
         ipAttempts.clear();
-        await query('DELETE FROM login_rate_limits').catch(() => {});
+        await query('DELETE FROM login_rate_limits').catch((err) => {
+            logWarning('AUTH_RATE_LIMIT_RESET', 'Failed to clear login_rate_limits table', err);
+        });
     }
 }
 

@@ -21,6 +21,13 @@ const {
 const { validateMediaReference } = require('../utils/mediaValidator');
 const { assertPeriodUnlocked, listMonthsInDateRange } = require('../utils/periodLockGuard');
 
+const REQUEST_LOCK_FIELDS = `
+    r.id, r.employee_id, r.request_type, r.request_date, r.reason, r.status, r.created_at,
+    r.advance_amount, r.correction_mode, r.check_in_time, r.check_out_time,
+    r.processed_at, r.processed_by, r.reject_reason, r.start_datetime, r.end_datetime,
+    r.estimated_units, r.estimated_hours, r.shift_scope, r.approved_by
+`.replace(/\s+/g, ' ').trim();
+
 const ALLOWED_SHIFT_SCOPES = ['MORNING', 'AFTERNOON', 'FULL_DAY', 'CUSTOM'];
 
 function isValidCalendarDate(y, m, d) {
@@ -1692,7 +1699,7 @@ class RequestService {
 
         const reqData = await withTransaction(async (txQuery) => {
             const results = await txQuery(
-                `SELECT r.*,
+                `SELECT ${REQUEST_LOCK_FIELDS},
                         DATE_FORMAT(r.request_date, '%Y-%m-%d') as request_date_iso,
                         DATE_FORMAT(r.start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
                         DATE_FORMAT(r.end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
@@ -1986,7 +1993,7 @@ class RequestService {
                 } else if (reqCategory === 'LATE_EARLY') {
                     for (const dateIso of impactedDates) {
                         const attRows = await txQuery(
-                            'SELECT * FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE',
+                            'SELECT check_in_time, check_out_time, shift_type, linked_request_ids FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE',
                             [row.employee_id, dateIso]
                         );
                         const existingAtt = attRows?.[0] || null;
@@ -2202,7 +2209,10 @@ class RequestService {
         }
 
         const reqData = await withTransaction(async (txQuery) => {
-            const results = await txQuery('SELECT * FROM requests WHERE id = ? FOR UPDATE', [reqId]);
+            const results = await txQuery(
+                'SELECT id, employee_id, status, request_date, start_datetime, end_datetime FROM requests WHERE id = ? FOR UPDATE',
+                [reqId]
+            );
             if (!results || results.length === 0) {
                 const error = new Error('Không tìm thấy đơn từ yêu cầu!');
                 error.statusCode = 404;
@@ -2373,7 +2383,10 @@ class RequestService {
         const approver = current_user ? (current_user.username || current_user.ma_nv) : 'admin';
 
         const reg = await withTransaction(async (txQuery) => {
-            const rows = await txQuery('SELECT * FROM ot_registrations WHERE id = ? FOR UPDATE', [id]);
+            const rows = await txQuery(
+                'SELECT id, employee_id, status, work_date, expected_hours FROM ot_registrations WHERE id = ? FOR UPDATE',
+                [id]
+            );
             if (!rows || rows.length === 0) {
                 const error = new Error('Không tìm thấy đơn đăng ký làm thêm giờ!');
                 error.statusCode = 404;

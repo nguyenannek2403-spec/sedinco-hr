@@ -5,6 +5,7 @@
  */
 
 const crypto = require('crypto');
+const { logWarning } = require('../utils/structuredLogger');
 
 // BẮT BUỘC: JWT_SECRET phải có độ dài tối thiểu 32 ký tự, tuyệt đối không dùng secret mặc định yếu ở môi trường chạy
 const RAW_JWT_SECRET = process.env.JWT_SECRET;
@@ -91,7 +92,9 @@ function resolveRevokedTokenExpiresAt(token) {
             if (payload) {
                 return toSafeMysqlExpiryDate(payload.exp);
             }
-        } catch {}
+        } catch (err) {
+            logWarning('AUTH_TOKEN_DECODE', 'Malformed JWT payload during revocation expiry decode', err);
+        }
     }
     return null;
 }
@@ -123,7 +126,9 @@ async function revokeAuthToken(token, actorId = 'user') {
         const firstKey = revokedTokenMemoryCache.values().next().value;
         if (firstKey) revokedTokenMemoryCache.delete(firstKey);
     }
-    await query('DELETE FROM revoked_tokens WHERE expires_at < NOW()').catch(() => {});
+    await query('DELETE FROM revoked_tokens WHERE expires_at < NOW()').catch((err) => {
+        logWarning('AUTH_REVOKE_CLEANUP', 'Failed to prune expired revoked tokens', err);
+    });
     return true;
 }
 

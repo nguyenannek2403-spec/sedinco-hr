@@ -18,6 +18,15 @@ const cloudinary = require('cloudinary').v2;
 const { query, withTransaction } = require('../config/db');
 const { getCloudinaryCredentialsConfig, getUploadSecurityConfig } = require('../config/cloudinaryConfig');
 const { getAccountantPermissions, logAuditEvent } = require('../middlewares/authMiddleware');
+
+const MEDIA_ASSET_FIELDS = `
+    id, asset_uuid, public_id, asset_id, secure_url, delivery_type, access_level,
+    resource_type, format, bytes, width, height, asset_folder, folder_mode,
+    upload_category, original_filename, mime_type, checksum, uploaded_by,
+    uploader_role, employee_id, related_entity_type, related_entity_id,
+    upload_status, orphan_since, deleted_at, deleted_by, delete_reason,
+    created_at, updated_at
+`.replace(/\s+/g, ' ').trim();
 const {
     detectForbiddenUploadParams,
     resolveCategoryPolicy,
@@ -383,7 +392,7 @@ class CloudinaryService {
                 // Bước 9: Kiểm tra trùng lặp SHA-256 của cùng người dùng, cùng nhân viên mục tiêu & danh mục trong 24h
                 if (secCfg.duplicateCheckEnabled) {
                     const dupRows = await query(
-                        `SELECT * FROM media_assets
+                        `SELECT ${MEDIA_ASSET_FIELDS} FROM media_assets
                          WHERE checksum = ?
                            AND uploaded_by = ?
                            AND upload_category = ?
@@ -766,7 +775,7 @@ class CloudinaryService {
         }
 
         const rows = await query(
-            `SELECT * FROM media_assets WHERE asset_uuid = ? AND upload_status != 'deleted' LIMIT 1`,
+            `SELECT ${MEDIA_ASSET_FIELDS} FROM media_assets WHERE asset_uuid = ? AND upload_status != 'deleted' LIMIT 1`,
             [assetUuid]
         );
         if (!rows || rows.length === 0) {

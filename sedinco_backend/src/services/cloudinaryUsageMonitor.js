@@ -12,6 +12,13 @@ const { logAuditEvent } = require('../middlewares/authMiddleware');
 const { getVietnamDateString } = require('../utils/timeHelper');
 const { withAdvisoryLock } = require('../utils/schedulerLock');
 
+const MEDIA_USAGE_SNAPSHOT_FIELDS = `
+    id, plan_name, folder_mode, cloud_storage_bytes, cloud_storage_limit_bytes,
+    cloud_bandwidth_bytes, cloud_bandwidth_limit_bytes, cloud_transformations,
+    cloud_transformations_limit, cloud_objects, cloud_credits_used, cloud_credits_limit,
+    internal_active_bytes, internal_active_assets, raw_usage_json, sync_source, synced_at
+`.replace(/\s+/g, ' ').trim();
+
 const SYNC_COOLDOWN_SECONDS = 300; // 5 phút cho Admin sync thủ công
 const AUTO_SYNC_INTERVAL_MS = 24 * 3600 * 1000; // 24 giờ cho auto-sync nền
 let schedulerStarted = false;
@@ -40,7 +47,7 @@ class CloudinaryUsageMonitor {
 
     async getLatestSnapshot() {
         const rows = await query(
-            `SELECT * FROM media_usage_snapshots ORDER BY synced_at DESC, id DESC LIMIT 1`
+            `SELECT ${MEDIA_USAGE_SNAPSHOT_FIELDS} FROM media_usage_snapshots ORDER BY synced_at DESC, id DESC LIMIT 1`
         ).catch(() => []);
         return rows?.[0] || null;
     }
