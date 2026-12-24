@@ -1103,17 +1103,17 @@ class EmployeeService {
                 throw err;
             }
 
-            const [attRows, logRows, reqRows, dispRows] = await Promise.all([
-                txQuery('SELECT 1 FROM attendance WHERE ma_nv = ? LIMIT 1', [id]),
-                txQuery('SELECT 1 FROM attendance_logs WHERE employee_id = ? LIMIT 1', [id]),
-                txQuery('SELECT 1 FROM requests WHERE employee_id = ? LIMIT 1', [id]),
-                txQuery('SELECT 1 FROM payroll_disputes WHERE ma_nv = ? LIMIT 1', [id])
-            ]);
+            const attRows = await txQuery('SELECT 1 FROM attendance WHERE ma_nv = ? LIMIT 1', [id]);
+            const logRows = await txQuery('SELECT 1 FROM attendance_logs WHERE employee_id = ? LIMIT 1', [id]);
+            const reqRows = await txQuery('SELECT 1 FROM requests WHERE employee_id = ? LIMIT 1', [id]);
+            const dispRows = await txQuery('SELECT 1 FROM payroll_disputes WHERE ma_nv = ? LIMIT 1', [id]);
+            const otRows = await txQuery('SELECT 1 FROM ot_registrations WHERE employee_id = ? LIMIT 1', [id]);
             const hasHistory =
                 (attRows && attRows.length > 0) ||
                 (logRows && logRows.length > 0) ||
                 (reqRows && reqRows.length > 0) ||
-                (dispRows && dispRows.length > 0);
+                (dispRows && dispRows.length > 0) ||
+                (otRows && otRows.length > 0);
 
             if (hasHistory) {
                 await txQuery(
@@ -1214,6 +1214,7 @@ class EmployeeService {
             WHERE ((pending_device_id IS NOT NULL AND pending_device_id != '')
                OR COALESCE(multi_device_alert, 0) = 1)
               AND (role IS NULL OR role != 'admin')
+              AND deleted_at IS NULL
             ORDER BY COALESCE(multi_device_alert, 0) DESC, ma_nv ASC
         `);
         return rows || [];

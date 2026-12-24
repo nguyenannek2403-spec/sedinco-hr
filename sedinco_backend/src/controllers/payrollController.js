@@ -1,5 +1,6 @@
 const payrollService = require('../services/payrollService');
 const { getAccountantPermissions } = require('../middlewares/authMiddleware');
+const { getVietnamDateParts } = require('../utils/timeHelper');
 
 class PayrollController {
     async getPayroll(req, res, next) {
@@ -79,9 +80,17 @@ class PayrollController {
         try {
             const month = req.body?.month || req.query?.month;
             const year = req.body?.year || req.query?.year;
-            const m = parseInt(month, 10) || (new Date().getMonth() + 1);
-            const y = parseInt(year, 10) || new Date().getFullYear();
+            const vnNow = getVietnamDateParts();
+            const m = parseInt(month, 10) || vnNow.month;
+            const y = parseInt(year, 10) || vnNow.year;
             const attendanceService = require('../services/attendanceService');
+            const isLocked = await attendanceService.isPeriodLocked(m, y);
+            if (isLocked) {
+                const err = new Error(`Kỳ công Tháng ${m}/${y} đã bị KHÓA SỔ. Không thể tính toán lại bảng lương!`);
+                err.statusCode = 400;
+                err.code = 'PERIOD_LOCKED';
+                throw err;
+            }
             await attendanceService.ensureAccountantAutoAttendanceForPeriod(m, y).catch(() => {});
             await attendanceService.ensurePastUnclosedCheckinsSettled(m, y).catch(() => {});
             await payrollService.autoResolveSalaryDisputes({

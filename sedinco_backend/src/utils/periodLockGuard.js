@@ -3,11 +3,14 @@
  * Reuse inside withTransaction() on every mutation that can affect a closed payroll/attendance month.
  */
 
+const { getVietnamDateParts } = require('./timeHelper');
+
 function parseIsoMonthYear(rawDate) {
     if (!rawDate) return null;
     if (rawDate instanceof Date) {
         if (Number.isNaN(rawDate.getTime())) return null;
-        return { year: rawDate.getUTCFullYear(), month: rawDate.getUTCMonth() + 1 };
+        const vnParts = getVietnamDateParts(rawDate);
+        return { year: vnParts.year, month: vnParts.month };
     }
     const str = String(rawDate).trim();
     const match = str.match(/^(\d{4})-(\d{2})(?:-\d{2})?/);
@@ -70,5 +73,6 @@ async function assertPeriodUnlocked(txQuery, month, year, customMessage = null) 
 
 module.exports = {
     assertPeriodUnlocked,
-    listMonthsInDateRange
+    listMonthsInDateRange,
+    parseIsoMonthYear
 };

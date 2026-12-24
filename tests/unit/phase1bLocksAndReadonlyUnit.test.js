@@ -36,6 +36,7 @@ const departmentServicePath = path.join(backendRoot, 'src/services/departmentSer
 const notificationServicePath = path.join(backendRoot, 'src/services/notificationService.js');
 const mediaLifecycleServicePath = path.join(backendRoot, 'src/services/mediaLifecycleService.js');
 const cloudinaryMonitorPath = path.join(backendRoot, 'src/services/cloudinaryUsageMonitor.js');
+const payrollControllerPath = path.join(backendRoot, 'src/controllers/payrollController.js');
 const initDbPath = path.join(backendRoot, 'src/database/initDb.js');
 const authRoutesPath = path.join(backendRoot, 'src/routes/authRoutes.js');
 const payrollRoutesPath = path.join(backendRoot, 'src/routes/payrollRoutes.js');
@@ -57,6 +58,7 @@ const MANAGED_PATHS = [
     notificationServicePath,
     mediaLifecycleServicePath,
     cloudinaryMonitorPath,
+    payrollControllerPath,
     initDbPath
 ];
 
@@ -167,7 +169,12 @@ async function runTests() {
 
     // 1. periodLockGuard helper
     await test('P1B2-LOCK-01: assertPeriodUnlocked uses period_locks (month, year) FOR UPDATE and throws 400 PERIOD_LOCKED', async () => {
-        const { assertPeriodUnlocked, listMonthsInDateRange } = require(periodLockGuardPath);
+        const { assertPeriodUnlocked, listMonthsInDateRange, parseIsoMonthYear } = require(periodLockGuardPath);
+        assert.deepStrictEqual(
+            parseIsoMonthYear(new Date('2026-04-01T00:00:00+07:00')),
+            { year: 2026, month: 4 },
+            'Date at VN midnight on 1st of month must resolve to April, not March (UTC)'
+        );
         assert.deepStrictEqual(
             listMonthsInDateRange('2026-11-28', '2027-01-03'),
             [
@@ -501,6 +508,26 @@ async function runTests() {
             }
         );
 
+        const queriesOtHistory = [];
+        await withMockedDb(
+            async (sql, params, meta) => {
+                queriesOtHistory.push({ sql, params, inTx: meta.inTx });
+                if (/FROM employees WHERE ma_nv = \?/i.test(sql)) {
+                    return [{ ma_nv: 'NV_OT', role: 'worker', avatar_url: null, deleted_at: null }];
+                }
+                if (/FROM ot_registrations WHERE employee_id = \?/i.test(sql)) return [{ 1: 1 }];
+                return { affectedRows: 1 };
+            },
+            async () => {
+                const employeeService = require(employeeServicePath);
+                const res = await employeeService.deleteEmployee('NV_OT', { username: 'admin', role: 'admin' });
+                assert.strictEqual(res.soft_deleted, true, 'ot_registrations history must trigger soft-delete');
+                await employeeService.getPendingDeviceChanges();
+                const devQ = queriesOtHistory.find((q) => /pending_device_id/i.test(q.sql));
+                assert(/deleted_at\s+IS\s+NULL/i.test(devQ.sql), 'getPendingDeviceChanges must filter deleted_at IS NULL');
+            }
+        );
+
         const queriesNoHistory = [];
         await withMockedDb(
             async (sql, params, meta) => {
@@ -746,6 +773,29 @@ async function runTests() {
         assert(authSrc.includes('createRateLimiter') && /\/change-password[\s\S]*createRateLimiter|createRateLimiter[\s\S]*\/change-password/.test(authSrc));
         assert(paySrc.includes('createRateLimiter') && paySrc.includes("'/calculate'") && paySrc.includes("'/adjustments'"));
         assert(empSrc.includes('createRateLimiter'));
+    });
+
+    // 13. payrollController.calculatePayroll rejects locked periods before any settlement/dispute write
+    await test('P1B2-PAY-02: payrollController.calculatePayroll returns 400 PERIOD_LOCKED with 0 writes on locked month', async () => {
+        const queries = [];
+        await withMockedDb(
+            async (sql, params, meta) => {
+                queries.push({ sql, params, inTx: meta.inTx });
+                if (/FROM period_locks/i.test(sql)) return [{ is_locked: 1 }];
+                return [];
+            },
+            async () => {
+                const payrollController = require(payrollControllerPath);
+                const req = { body: { month: 11, year: 2026 }, query: {}, user: { username: 'admin', role: 'admin' } };
+                const res = createMockRes();
+                let capturedErr = null;
+                await payrollController.calculatePayroll(req, res, (err) => { capturedErr = err; });
+                assert(capturedErr, 'expected next(err) to be called for locked period');
+                assert.strictEqual(capturedErr.statusCode, 400);
+                assert.strictEqual(capturedErr.code, 'PERIOD_LOCKED');
+                assertZeroWrites(queries, 'POST /api/payroll/calculate on locked period');
+            }
+        );
     });
 
     console.log(`\nALL ${passed} Phase 1B-2 unit tests passed!`);
