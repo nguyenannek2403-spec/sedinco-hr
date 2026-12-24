@@ -5,11 +5,29 @@ const apiRoutes = require('./routes/index');
 const { errorHandler, notFoundHandler } = require('./middlewares/errorHandler');
 
 const app = express();
+app.disable('x-powered-by');
 
 // Bảo vệ môi trường: Từ chối khởi động nếu NODE_ENV=production và ENABLE_DIAGNOSTICS=true (D.2)
 if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DIAGNOSTICS === 'true') {
     throw new Error('FATAL: Khởi động bị từ chối: Tuyệt đối không được kích hoạt ENABLE_DIAGNOSTICS trong môi trường production!');
 }
+
+const activeNodeEnv = process.env.NODE_ENV || env.NODE_ENV;
+if (activeNodeEnv === 'production' || activeNodeEnv === 'staging') {
+    env.validateProductionEnv({ ...env, NODE_ENV: activeNodeEnv });
+}
+
+// Security headers (zero-dependency)
+app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
+    if ((process.env.NODE_ENV || env.NODE_ENV) === 'production') {
+        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+});
 
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -267,11 +285,54 @@ const frontendDistPath = path.join(__dirname, '../../zalo-miniapp-frontend/www')
 app.use(express.static(frontendDistPath));
 
 const { getRejectionMetrics } = require('./utils/structuredLogger');
+const { authenticateToken, requireRole } = require('./middlewares/authMiddleware');
 
 // Healthcheck endpoints (cho Render Web Service & Uptime Monitors)
+app.get('/api/healthz', (req, res) => {
+    res.json({
+        status: 'ok',
+        uptime: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString()
+    });
+});
+
+app.get('/api/readyz', async (req, res) => {
+    let timer = null;
+    try {
+        const { query } = require('./config/db');
+        await Promise.race([
+            query('SELECT 1'),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('DB_READINESS_TIMEOUT')), 2000);
+                if (typeof timer.unref === 'function') timer.unref();
+            })
+        ]);
+        clearTimeout(timer);
+        return res.json({
+            status: 'ready',
+            timestamp: new Date().toISOString()
+        });
+    } catch {
+        if (timer) clearTimeout(timer);
+        return res.status(503).json({
+            status: 'not_ready',
+            code: 'DB_UNAVAILABLE',
+            timestamp: new Date().toISOString()
+        });
+    }
+});
+
 app.get('/api/health', (req, res) => {
     res.json({
         status: 'healthy',
+        uptime: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString()
+    });
+});
+
+app.get('/api/health/metrics', authenticateToken, requireRole(['admin']), (req, res) => {
+    res.json({
+        status: 'ok',
         uptime: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
         rejection_metrics: getRejectionMetrics()

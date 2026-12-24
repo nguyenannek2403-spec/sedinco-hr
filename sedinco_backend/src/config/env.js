@@ -60,4 +60,28 @@ const env = {
     ...uploadSecurityCfg
 };
 
+function validateProductionEnv(envObj = env) {
+    const nodeEnv = envObj && envObj.NODE_ENV;
+    if (nodeEnv !== 'production' && nodeEnv !== 'staging') {
+        return true;
+    }
+
+    const corsOrigin = String(envObj.CORS_ORIGIN || '').trim();
+    if (!corsOrigin || corsOrigin.split(',').map((s) => s.trim()).includes('*')) {
+        throw new Error(`FATAL: CORS_ORIGIN không được để trống hoặc "*" trong môi trường ${nodeEnv}!`);
+    }
+    if (envObj.DB_PASSWORD === '123456') {
+        throw new Error(`FATAL: DB_PASSWORD đang sử dụng mật khẩu mặc định yếu ("123456") trong môi trường ${nodeEnv}!`);
+    }
+    if (!String(envObj.DB_HOST || '').trim()) {
+        throw new Error(`FATAL: Thiếu cấu hình DB_HOST trong môi trường ${nodeEnv}!`);
+    }
+    if (!String(envObj.DB_NAME || '').trim()) {
+        throw new Error(`FATAL: Thiếu cấu hình DB_NAME trong môi trường ${nodeEnv}!`);
+    }
+    return true;
+}
+
+env.validateProductionEnv = validateProductionEnv;
+
 module.exports = env;

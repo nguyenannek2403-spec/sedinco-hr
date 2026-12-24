@@ -86,6 +86,10 @@ async function bootstrapServer() {
         } catch {}
     });
 
+    server.keepAliveTimeout = 65000;
+    server.headersTimeout = 66000;
+    server.requestTimeout = 30000;
+
     let shuttingDown = false;
     const shutdown = async (signal = 'SIGTERM', { exitProcess = true } = {}) => {
         if (shuttingDown) return;

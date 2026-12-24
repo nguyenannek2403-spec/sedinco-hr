@@ -49,7 +49,7 @@ class DiagnosticsController {
         next();
     }
 
-    async getSystemStatus(req, res) {
+    async getSystemStatus(req, res, next) {
         try {
             const dbCheck = await query('SELECT 1 as is_connected');
             const isDbOk = dbCheck && dbCheck.length > 0;
@@ -82,14 +82,11 @@ class DiagnosticsController {
                 timestamp: new Date().toISOString()
             });
         } catch (err) {
-            return res.status(500).json({
-                success: false,
-                error: err.message
-            });
+            return next(err);
         }
     }
 
-    async getRecentLogs(req, res) {
+    async getRecentLogs(req, res, next) {
         try {
             const hours = Math.min(24, Math.max(1, Number(req.query.hours) || 1));
             const { getRecentEvents } = require('../utils/stagingLogStore');
@@ -101,10 +98,7 @@ class DiagnosticsController {
                 ...summary
             });
         } catch (err) {
-            return res.status(500).json({
-                success: false,
-                error: err.message
-            });
+            return next(err);
         }
     }
 

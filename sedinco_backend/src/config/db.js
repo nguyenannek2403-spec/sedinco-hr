@@ -20,11 +20,12 @@ const dbConfig = {
 };
 
 if (env.DB_SSL) {
+    const hasCaFile = Boolean(env.DB_SSL_CA && fs.existsSync(env.DB_SSL_CA));
     dbConfig.ssl = {
         minVersion: 'TLSv1.2',
-        rejectUnauthorized: false
+        rejectUnauthorized: hasCaFile ? true : (process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false')
     };
-    if (env.DB_SSL_CA && fs.existsSync(env.DB_SSL_CA)) {
+    if (hasCaFile) {
         dbConfig.ssl.ca = fs.readFileSync(env.DB_SSL_CA);
     }
 }
