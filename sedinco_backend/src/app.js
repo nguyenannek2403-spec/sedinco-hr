@@ -288,7 +288,7 @@ app.use((req, res, next) => {
 
 const path = require('path');
 const frontendDistPath = path.join(__dirname, '../../zalo-miniapp-frontend/www');
-app.use(express.static(frontendDistPath));
+app.use(express.static(frontendDistPath, { dotfiles: 'ignore' }));
 
 const { getRejectionMetrics } = require('./utils/structuredLogger');
 const { authenticateToken, requireRole } = require('./middlewares/authMiddleware');
@@ -358,7 +358,7 @@ app.use('/api', apiRoutes);
 
 // SPA Fallback cho Frontend Router (Tương thích Express v5)
 app.use((req, res, next) => {
-    if (req.method !== 'GET' || req.path.startsWith('/api')) {
+    if (req.method !== 'GET' || req.path.startsWith('/api') || /(^|\/)\./.test(req.path)) {
         return next();
     }
     res.sendFile(path.join(frontendDistPath, 'index.html'), (err) => {

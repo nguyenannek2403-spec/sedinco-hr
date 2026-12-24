@@ -99,6 +99,20 @@ async function persistTokenHashReplay(hash, actorId = 'zalo_guard', endpoint = '
     } catch {}
 }
 
+function resolveLocationProofSecret() {
+    const secret = process.env.JWT_SECRET || env.JWT_SECRET;
+    if (typeof secret === 'string' && secret.length >= 32) {
+        return secret;
+    }
+    if (process.env.NODE_ENV === 'test') {
+        return 'sedinco-secret-key-test-environment-min-32-chars!';
+    }
+    const err = new Error('JWT_SECRET bắt buộc phải khai báo với độ dài tối thiểu 32 ký tự để ký/xác thực chứng chỉ vị trí!');
+    err.statusCode = 500;
+    err.code = 'SERVER_CONFIG_ERROR';
+    throw err;
+}
+
 /**
  * Cấp chứng chỉ vị trí ngắn hạn (60 giây, dùng 1 lần) sau khi /precheck đã xác thực tọa độ.
  */
@@ -111,7 +125,7 @@ function issueLocationProofToken({
     source = 'token'
 } = {}) {
     const jti = crypto.randomUUID();
-    const secret = env.JWT_SECRET || process.env.JWT_SECRET || 'sedinco-secret-key-test-environment-min-32-chars!';
+    const secret = resolveLocationProofSecret();
     const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
     const exp = Math.floor(Date.now() / 1000) + 60;
     const payload = {
@@ -141,7 +155,7 @@ async function verifyAndConsumeLocationProofToken(proofToken, expectedUserId) {
         throw err;
     }
 
-    const secret = env.JWT_SECRET || process.env.JWT_SECRET || 'sedinco-secret-key-test-environment-min-32-chars!';
+    const secret = resolveLocationProofSecret();
     const parts = proofToken.trim().split('.');
     if (parts.length !== 3) {
         const err = new Error('Chứng chỉ xác thực vị trí không hợp lệ hoặc đã bị chỉnh sửa!');
