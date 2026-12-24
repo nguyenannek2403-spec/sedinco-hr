@@ -1,5 +1,5 @@
 {
-  "name": "zmp-blank-templates",
+  "name": "sedinco-hr-miniapp",
   "private": true,
   "version": "1.0.0",
   "description": "zmp-blank-templates",
@@ -22,17 +22,17 @@
     "deploy": "zmp deploy"
   },
   "dependencies": {
-    "axios": "^1.20.0",
+    "axios": "^1.23.0",
     "jotai": "^2.12.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.57.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^7.18.4",
+    "react-router-dom": "^7.18.8",
     "xlsx": "^0.18.5",
-    "zmp-sdk": "latest",
-    "zmp-ui": "latest"
+    "zmp-sdk": "^2.53.2",
+    "zmp-ui": "^1.11.15-2"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.1",
@@ -40,10 +40,10 @@
     "cross-env": "^7.0.3",
     "postcss": "^8.4.38",
     "postcss-cli": "^8.3.1",
-    "postcss-preset-env": "^6.7.0",
+    "postcss-preset-env": "^10.6.1",
     "sass": "^1.76.0",
     "tailwindcss": "^3.4.3",
     "vite": "^5.2.13",
-    "zmp-vite-plugin": "latest"
+    "zmp-vite-plugin": "^1.1.6"
   }
 }
