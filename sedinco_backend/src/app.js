@@ -14,7 +14,13 @@ if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DIAGNOSTICS === 
 
 const activeNodeEnv = process.env.NODE_ENV || env.NODE_ENV;
 if (activeNodeEnv === 'production' || activeNodeEnv === 'staging') {
-    env.validateProductionEnv({ ...env, NODE_ENV: activeNodeEnv });
+    env.validateProductionEnv({
+        NODE_ENV: activeNodeEnv,
+        CORS_ORIGIN: process.env.CORS_ORIGIN,
+        DB_PASSWORD: process.env.DB_PASSWORD,
+        DB_HOST: process.env.DB_HOST,
+        DB_NAME: process.env.DB_NAME
+    });
 }
 
 // Security headers (zero-dependency)

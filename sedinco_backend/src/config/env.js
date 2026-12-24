@@ -70,8 +70,8 @@ function validateProductionEnv(envObj = env) {
     if (!corsOrigin || corsOrigin.split(',').map((s) => s.trim()).includes('*')) {
         throw new Error(`FATAL: CORS_ORIGIN không được để trống hoặc "*" trong môi trường ${nodeEnv}!`);
     }
-    if (envObj.DB_PASSWORD === '123456') {
-        throw new Error(`FATAL: DB_PASSWORD đang sử dụng mật khẩu mặc định yếu ("123456") trong môi trường ${nodeEnv}!`);
+    if (!String(envObj.DB_PASSWORD || '').trim() || envObj.DB_PASSWORD === '123456') {
+        throw new Error(`FATAL: DB_PASSWORD không được để trống hoặc sử dụng mật khẩu mặc định yếu ("123456") trong môi trường ${nodeEnv}!`);
     }
     if (!String(envObj.DB_HOST || '').trim()) {
         throw new Error(`FATAL: Thiếu cấu hình DB_HOST trong môi trường ${nodeEnv}!`);

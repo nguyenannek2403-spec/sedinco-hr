@@ -96,6 +96,14 @@ function httpGet(server, urlPath, headers = {}) {
                 /CORS_ORIGIN/
             );
             assert.throws(
+                () => env.validateProductionEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://h5.zdn.vn', DB_PASSWORD: '', DB_HOST: 'db.local', DB_NAME: 'sedinco' }),
+                /DB_PASSWORD/
+            );
+            assert.throws(
+                () => env.validateProductionEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://h5.zdn.vn', DB_PASSWORD: '   ', DB_HOST: 'db.local', DB_NAME: 'sedinco' }),
+                /DB_PASSWORD/
+            );
+            assert.throws(
                 () => env.validateProductionEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://h5.zdn.vn', DB_PASSWORD: 'strong', DB_HOST: '', DB_NAME: 'sedinco' }),
                 /DB_HOST/
             );
@@ -120,6 +128,44 @@ function httpGet(server, urlPath, headers = {}) {
                 CORS_ORIGIN: '*',
                 DB_PASSWORD: '123456'
             }));
+        });
+
+        await runCase('HARDEN-ENV-04', 'app.js fails fast on startup in production when raw DB_HOST, DB_NAME, or DB_PASSWORD is unset/empty', () => {
+            const appModulePath = path.join(backendRoot, 'src/app.js');
+            const loadApp = (extraEnv) => {
+                const script = `require(${JSON.stringify(appModulePath)}); console.log('APP_LOADED_OK');`;
+                return execFileSync(process.execPath, ['-e', script], {
+                    cwd: os.tmpdir(),
+                    env: {
+                        PATH: process.env.PATH,
+                        NODE_ENV: 'production',
+                        JWT_SECRET: 'test-jwt-secret-at-least-32-characters-long',
+                        CORS_ORIGIN: 'https://h5.zdn.vn',
+                        ...extraEnv
+                    },
+                    encoding: 'utf8',
+                    stdio: ['ignore', 'pipe', 'pipe']
+                });
+            };
+
+            assert.throws(
+                () => loadApp({ DB_PASSWORD: 'strong-password', DB_NAME: 'sedinco_hr' }),
+                /DB_HOST/
+            );
+            assert.throws(
+                () => loadApp({ DB_PASSWORD: 'strong-password', DB_HOST: 'db.example.com' }),
+                /DB_NAME/
+            );
+            assert.throws(
+                () => loadApp({ DB_PASSWORD: '', DB_HOST: 'db.example.com', DB_NAME: 'sedinco_hr' }),
+                /DB_PASSWORD/
+            );
+            const okOut = loadApp({
+                DB_PASSWORD: 'strong-password',
+                DB_HOST: 'db.example.com',
+                DB_NAME: 'sedinco_hr'
+            });
+            assert.ok(okOut.includes('APP_LOADED_OK'), `Expected APP_LOADED_OK, got: ${okOut}`);
         });
 
         // 2. Security headers & /api/healthz
