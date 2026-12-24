@@ -262,13 +262,47 @@ paths:
   /api/attendance/me:
     get:
       tags: [Attendance]
-      summary: Get own monthly attendance (aliases /my-logs, /my-monthly)
+      summary: Get own monthly attendance
       parameters:
         - $ref: "#/components/parameters/MonthQuery"
         - $ref: "#/components/parameters/YearQuery"
       responses:
         "200":
           description: Personal attendance logs
+  /api/attendance/my-logs:
+    get:
+      tags: [Attendance]
+      summary: Alias of /api/attendance/me
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Personal attendance logs
+  /api/attendance/my-monthly:
+    get:
+      tags: [Attendance]
+      summary: Alias of /api/attendance/me
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Personal attendance logs
+  /api/attendance/dynamic-qr:
+    get:
+      tags: [Attendance]
+      summary: Legacy Kiosk QR endpoint removed in V6 (returns 410 Gone)
+      responses:
+        "410":
+          description: Endpoint removed
+  /api/attendance/qr:
+    get:
+      tags: [Attendance]
+      summary: Legacy Kiosk QR endpoint removed in V6 (returns 410 Gone)
+      responses:
+        "410":
+          description: Endpoint removed
   /api/attendance/update:
     post:
       tags: [Attendance]
@@ -289,7 +323,17 @@ paths:
   /api/attendance/period-status:
     get:
       tags: [Attendance]
-      summary: Get period lock status (alias /period-lock-status)
+      summary: Get period lock status
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Lock status
+  /api/attendance/period-lock-status:
+    get:
+      tags: [Attendance]
+      summary: Alias of /api/attendance/period-status
       parameters:
         - $ref: "#/components/parameters/MonthQuery"
         - $ref: "#/components/parameters/YearQuery"
@@ -396,7 +440,7 @@ paths:
   /api/payroll/me:
     get:
       tags: [Payroll]
-      summary: Get personal payslip (aliases /my-payslip, /slip)
+      summary: Get personal payslip
       parameters:
         - $ref: "#/components/parameters/MonthQuery"
         - $ref: "#/components/parameters/YearQuery"
@@ -405,6 +449,37 @@ paths:
           description: Personal payslip
         "400":
           $ref: "#/components/responses/ValidationError"
+  /api/payroll/my-payslip:
+    get:
+      tags: [Payroll]
+      summary: Alias of /api/payroll/me
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Personal payslip
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/payroll/slip:
+    get:
+      tags: [Payroll]
+      summary: Get own payslip or another employee's payslip (with payroll_view_all)
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+        - name: ma_nv
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        "200":
+          description: Payslip detail
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/payroll/employee/{ma_nv}:
     get:
       tags: [Payroll]
@@ -517,7 +592,24 @@ paths:
   /api/payroll/employee-payment-status:
     post:
       tags: [Payroll]
-      summary: Update employee payment status (aliases PUT, POST /employee-paid)
+      summary: Update employee payment status (permission payroll_payment_status_manage)
+      responses:
+        "200":
+          description: Payment status updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      tags: [Payroll]
+      summary: Update employee payment status (PUT alias)
+      responses:
+        "200":
+          description: Payment status updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/payroll/employee-paid:
+    post:
+      tags: [Payroll]
+      summary: Alias of POST /api/payroll/employee-payment-status
       responses:
         "200":
           description: Payment status updated
@@ -640,10 +732,112 @@ paths:
   /api/employees/pending-device-changes:
     get:
       tags: [Employees]
-      summary: List pending device change requests (Admin; alias /pending-device-requests)
+      summary: List pending device change requests (Admin)
       responses:
         "200":
           description: Pending requests
+  /api/employees/pending-device-requests:
+    get:
+      tags: [Employees]
+      summary: Alias of /api/employees/pending-device-changes (Admin)
+      responses:
+        "200":
+          description: Pending requests
+  /api/employees/approve-device-change:
+    post:
+      tags: [Employees]
+      summary: Approve device change request (ma_nv/employee_id in body; Admin)
+      responses:
+        "200":
+          description: Approved
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/reject-device-change:
+    post:
+      tags: [Employees]
+      summary: Reject device change request (ma_nv/employee_id in body; Admin)
+      responses:
+        "200":
+          description: Rejected
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/{id}/permissions:
+    get:
+      tags: [Employees]
+      summary: Get dynamic accountant permissions (Admin/Accountant)
+      parameters:
+        - $ref: "#/components/parameters/EmployeeIdPath"
+      responses:
+        "200":
+          description: Accountant permissions
+        "400":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      tags: [Employees]
+      summary: Update dynamic accountant permissions (Admin)
+      parameters:
+        - $ref: "#/components/parameters/EmployeeIdPath"
+      responses:
+        "200":
+          description: Permissions updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/{ma_nv}/approve-device-change:
+    put:
+      tags: [Employees]
+      summary: Approve device change for employee (Admin)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Approved
+    post:
+      tags: [Employees]
+      summary: Approve device change for employee (POST alias; Admin)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Approved
+  /api/employees/{ma_nv}/reject-device-change:
+    put:
+      tags: [Employees]
+      summary: Reject device change for employee (Admin)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Rejected
+    post:
+      tags: [Employees]
+      summary: Reject device change for employee (POST alias; Admin)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Rejected
+  /api/employees/{ma_nv}/resolve-devices:
+    post:
+      tags: [Employees]
+      summary: Resolve employee bound device conflicts (Admin)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Resolved
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/{id}/toggle-lock:
+    post:
+      tags: [Employees]
+      summary: Toggle lock/unlock status for employee (permission employee_status_manage)
+      parameters:
+        - $ref: "#/components/parameters/EmployeeIdPath"
+      responses:
+        "200":
+          description: Status updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
   /api/employees/{ma_nv}/device-binding-mode:
     put:
       tags: [Employees]
@@ -658,7 +852,16 @@ paths:
   /api/employees/{id}/device-history:
     get:
       tags: [Employees]
-      summary: Get device session history (Admin; also aliased under /api/users/{id}/device-history)
+      summary: Get device session history (Admin)
+      parameters:
+        - $ref: "#/components/parameters/EmployeeIdPath"
+      responses:
+        "200":
+          description: Device history
+  /api/users/{id}/device-history:
+    get:
+      tags: [Employees]
+      summary: Alias of /api/employees/{id}/device-history (Admin)
       parameters:
         - $ref: "#/components/parameters/EmployeeIdPath"
       responses:
@@ -667,7 +870,16 @@ paths:
   /api/employees/staged-force-password:
     post:
       tags: [Employees]
-      summary: Trigger batch password rotation (Admin; alias /batch-require-password-change)
+      summary: Trigger batch password rotation (Admin)
+      responses:
+        "200":
+          description: Batch completed
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/batch-require-password-change:
+    post:
+      tags: [Employees]
+      summary: Alias of /api/employees/staged-force-password (Admin)
       responses:
         "200":
           description: Batch completed
@@ -713,10 +925,39 @@ paths:
           description: Request created
         "400":
           $ref: "#/components/responses/ValidationError"
+  /api/requests/all:
+    get:
+      tags: [Requests]
+      summary: Alias of GET /api/requests (permission leave_view_all)
+      parameters:
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Request list
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/requests/by-employees:
+    get:
+      tags: [Requests]
+      summary: List requests grouped by employee (permission leave_view_all)
+      responses:
+        "200":
+          description: Grouped requests
   /api/requests/me:
     get:
       tags: [Requests]
-      summary: List own requests (alias /my)
+      summary: List own requests
+      parameters:
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Personal requests
+  /api/requests/my:
+    get:
+      tags: [Requests]
+      summary: Alias of GET /api/requests/me
       parameters:
         - $ref: "#/components/parameters/PageQuery"
         - $ref: "#/components/parameters/LimitQuery"
@@ -795,7 +1036,21 @@ paths:
           $ref: "#/components/responses/ValidationError"
     delete:
       tags: [Requests]
-      summary: Cancel pending request (alias PUT /{id}/cancel)
+      summary: Cancel pending request
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Request cancelled
+  /api/requests/{id}/cancel:
+    put:
+      tags: [Requests]
+      summary: Cancel pending request (PUT alias)
       parameters:
         - name: id
           in: path
@@ -877,7 +1132,17 @@ paths:
           description: Company settings
     put:
       tags: [Company]
-      summary: Update company settings (JSON or multipart/form-data; aliases PATCH, /settings)
+      summary: Update company settings (JSON or multipart/form-data; alias /settings)
+      responses:
+        "200":
+          description: Company settings saved
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    patch:
+      tags: [Company]
+      summary: Partially update company settings (JSON or multipart/form-data)
       responses:
         "200":
           description: Company settings saved
@@ -908,7 +1173,15 @@ paths:
           description: Penalty rules
     post:
       tags: [Company]
-      summary: Update penalty and shift rules (Admin; alias PUT)
+      summary: Update penalty and shift rules (Admin)
+      responses:
+        "200":
+          description: Rules updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      tags: [Company]
+      summary: Update penalty and shift rules (PUT alias; Admin)
       responses:
         "200":
           description: Rules updated
@@ -1109,7 +1382,19 @@ paths:
   /api/audit-logs/{id}/pin:
     put:
       tags: [Audit & Permissions]
-      summary: Pin or unpin audit log entry (Admin; alias POST)
+      summary: Pin or unpin audit log entry (Admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Pin updated
+    post:
+      tags: [Audit & Permissions]
+      summary: Pin or unpin audit log entry (POST alias; Admin)
       parameters:
         - name: id
           in: path
@@ -1122,7 +1407,15 @@ paths:
   /api/audit-logs/keep-employee/{ma_nv}:
     put:
       tags: [Audit & Permissions]
-      summary: Toggle keep_logs retention flag for employee (Admin; alias POST)
+      summary: Toggle keep_logs retention flag for employee (Admin)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Retention updated
+    post:
+      tags: [Audit & Permissions]
+      summary: Toggle keep_logs retention flag for employee (POST alias; Admin)
       parameters:
         - $ref: "#/components/parameters/MaNvPath"
       responses:
@@ -1135,6 +1428,31 @@ paths:
       responses:
         "200":
           description: Cleanup summary
+  /api/client-errors:
+    post:
+      tags: [Health]
+      summary: Report client UI error (staging flag ENABLE_CLIENT_ERROR_REPORTING=true)
+      security: []
+      responses:
+        "200":
+          description: Error recorded
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/diagnostics/status:
+    get:
+      tags: [Health]
+      summary: Staging system diagnostics (ENABLE_DIAGNOSTICS=true and Admin)
+      responses:
+        "200":
+          description: Diagnostic status
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 components:
   securitySchemes:
     bearerAuth:

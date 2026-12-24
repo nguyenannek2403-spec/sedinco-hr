@@ -147,6 +147,37 @@ function assertValidationError(outcome, expectedField = null) {
             }
             assertValidationError(await runMiddleware(cpMw, { body: { old_password: 'Old@123', new_password: 12345678 } }), 'new_password');
             assertValidationError(await runMiddleware(cpMw, { body: { old_password: 'Old@123', new_password: 'N'.repeat(257) } }), 'new_password');
+            assertValidationError(await runMiddleware(cpMw, { body: { old_password: 'abc', new_password: null } }), 'new_password');
+            assert.strictEqual((await runMiddleware(cpMw, { body: { old_password: 'abc', new_password: null, newPassword: 'ValidPassword1!' } })).nextCalled, true);
+        });
+
+        await runCase('VAL-PERM-01', 'updateAccountantPermissionsSchema accepts map and array formats and rejects malformed items and array bodies', async () => {
+            const mw = validateRequest(schemas.updateAccountantPermissionsSchema);
+            assert.strictEqual((await runMiddleware(mw, {
+                params: { id: 'NV002' },
+                body: { permissions: { payroll_view_all: true, employee_edit: false } }
+            })).nextCalled, true);
+            assert.strictEqual((await runMiddleware(mw, {
+                params: { id: 'NV002' },
+                body: { permissions: [{ permission_key: 'payroll_view_all', is_enabled: true }] }
+            })).nextCalled, true);
+            assertValidationError(await runMiddleware(mw, {
+                params: { id: 'NV002' },
+                body: { permissions: ['bad'] }
+            }), 'permissions');
+            assertValidationError(await runMiddleware(mw, {
+                params: { id: 'NV002' },
+                body: { permissions: [{ permission_key: '', is_enabled: true }] }
+            }), 'permissions');
+            assertValidationError(await runMiddleware(mw, {
+                params: { id: 'NV002' },
+                body: { permissions: [{ permission_key: 'payroll_view_all', is_enabled: 'yes' }] }
+            }), 'permissions');
+
+            const loginMw = validateRequest(schemas.loginSchema);
+            const arrBodyOut = await runMiddleware(loginMw, { body: ['not-an-object'] });
+            assertValidationError(arrBodyOut, 'body');
+            assert.strictEqual(arrBodyOut.res.body.details.some((d) => d.field === 'identifier'), false, 'custom() must not run when body is not a plain object');
         });
 
         // 2. Payroll: month/year & adjustSalary
@@ -208,6 +239,12 @@ function assertValidationError(outcome, expectedField = null) {
             assertValidationError(await runMiddleware(mw, {
                 body: { request_type: 'leave', start_date: '2026-06-10', end_date: '2026-06-01' }
             }), 'end_date');
+            assertValidationError(await runMiddleware(mw, {
+                body: { request_type: 'leave', start_datetime: '2026-06-10 14:00:00', end_datetime: '2026-06-10 12:00:00' }
+            }), 'end_datetime');
+            assert.strictEqual((await runMiddleware(mw, {
+                body: { request_type: 'leave', start_datetime: '2026-06-10 08:00:00', end_datetime: '2026-06-10 12:00:00' }
+            })).nextCalled, true);
             assertValidationError(await runMiddleware(mw, {
                 body: { request_type: 'leave', request_date: '2026-06-01', reason: 'R'.repeat(2001) }
             }), 'reason');
@@ -347,8 +384,25 @@ function assertValidationError(outcome, expectedField = null) {
                 '/api/payroll/calculate:',
                 '/api/payroll/adjustments:',
                 '/api/payroll/confirm:',
+                '/api/payroll/slip:',
+                '/api/payroll/my-payslip:',
+                '/api/payroll/employee-paid:',
                 '/api/employees:',
+                '/api/employees/{id}/permissions:',
+                '/api/employees/approve-device-change:',
+                '/api/employees/reject-device-change:',
+                '/api/employees/{ma_nv}/approve-device-change:',
+                '/api/employees/{ma_nv}/reject-device-change:',
+                '/api/employees/{ma_nv}/resolve-devices:',
+                '/api/employees/{id}/toggle-lock:',
+                '/api/employees/pending-device-requests:',
+                '/api/employees/batch-require-password-change:',
+                '/api/users/{id}/device-history:',
                 '/api/requests:',
+                '/api/requests/all:',
+                '/api/requests/my:',
+                '/api/requests/by-employees:',
+                '/api/requests/{id}/cancel:',
                 '/api/requests/ot-pre-register:',
                 '/api/holidays:',
                 '/api/company:',
@@ -357,7 +411,14 @@ function assertValidationError(outcome, expectedField = null) {
                 '/api/media/upload:',
                 '/api/webhooks/zalo:',
                 '/api/settings/accountant-permissions:',
-                '/api/audit-logs:'
+                '/api/audit-logs:',
+                '/api/client-errors:',
+                '/api/diagnostics/status:',
+                '/api/attendance/dynamic-qr:',
+                '/api/attendance/qr:',
+                '/api/attendance/my-logs:',
+                '/api/attendance/my-monthly:',
+                '/api/attendance/period-lock-status:'
             ];
             for (const p of requiredPaths) {
                 assert(raw.includes(`  ${p}`), `docs/openapi.yaml missing required path: ${p}`);

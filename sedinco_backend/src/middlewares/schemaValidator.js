@@ -45,6 +45,25 @@ function isValidDateOrDateTime(val, { minYear = 2000, maxYear = 2100 } = {}) {
     return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59;
 }
 
+function parseComparableDateTime(val, { minYear = 1900, maxYear = 2200 } = {}) {
+    if (typeof val !== 'string') return NaN;
+    const trimmed = val.trim();
+    if (isValidIsoDate(trimmed, { minYear, maxYear })) {
+        const ms = Date.parse(`${trimmed}T00:00:00+07:00`);
+        return Number.isFinite(ms) ? ms : NaN;
+    }
+    if (!isValidDateOrDateTime(trimmed, { minYear, maxYear })) return NaN;
+    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/.test(trimmed);
+    let iso = trimmed.replace(' ', 'T');
+    if (!hasTz) {
+        iso = iso.match(/T\d{2}:\d{2}$/) ? `${iso}:00+07:00` : `${iso}+07:00`;
+    } else {
+        iso = iso.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+    }
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : NaN;
+}
+
 function isValidTime(val) {
     if (typeof val !== 'string') return false;
     const trimmed = val.trim();
@@ -311,11 +330,11 @@ function customField(validator) {
     return (val, field) => validator(val, field);
 }
 
-function validateSection(sectionObj, rulesMap, details) {
-    if (!rulesMap || typeof rulesMap !== 'object') return;
+function validateSection(sectionObj, rulesMap, details, sectionName = 'body') {
+    if (!rulesMap || typeof rulesMap !== 'object') return true;
     if (!isPlainObject(sectionObj)) {
-        details.push({ field: 'body', message: 'Dữ liệu yêu cầu phải là đối tượng JSON hợp lệ.' });
-        return;
+        details.push({ field: sectionName, message: 'Dữ liệu yêu cầu phải là đối tượng JSON hợp lệ.' });
+        return false;
     }
     for (const [field, rule] of Object.entries(rulesMap)) {
         if (typeof rule !== 'function') continue;
@@ -324,6 +343,7 @@ function validateSection(sectionObj, rulesMap, details) {
             details.push({ field, message: errMsg });
         }
     }
+    return true;
 }
 
 function sendValidationError(req, res, details) {
@@ -363,16 +383,17 @@ function validateRequest(schema = {}) {
         const isMultipart = ct.startsWith('multipart/form-data');
 
         if (schema.params) {
-            validateSection(req.params || {}, schema.params, details);
+            validateSection(req.params || {}, schema.params, details, 'params');
         }
         if (schema.query) {
-            validateSection(req.query || {}, schema.query, details);
+            validateSection(req.query || {}, schema.query, details, 'query');
         }
+        let bodyIsValidObject = true;
         if (schema.body && !isMultipart) {
             const rawBody = req.body === undefined ? {} : req.body;
-            validateSection(rawBody, schema.body, details);
+            bodyIsValidObject = validateSection(rawBody, schema.body, details, 'body');
         }
-        if (typeof schema.custom === 'function') {
+        if (typeof schema.custom === 'function' && (isMultipart || bodyIsValidObject)) {
             const addError = (field, message) => {
                 details.push({ field, message });
             };
@@ -398,6 +419,7 @@ module.exports = {
     isPlainObject,
     isValidIsoDate,
     isValidDateOrDateTime,
+    parseComparableDateTime,
     isValidTime,
     parseFiniteInteger,
     parseFiniteNumber,

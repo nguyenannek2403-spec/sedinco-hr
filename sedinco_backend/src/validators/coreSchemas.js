@@ -7,6 +7,7 @@
 const {
     isPlainObject,
     isValidIsoDate,
+    parseComparableDateTime,
     parseFiniteNumber,
     extractIsoDatePrefix,
     string,
@@ -169,8 +170,8 @@ const changePasswordSchema = {
         if (isMultipart) return;
         const hasNewPass = hasNonEmptyString(body.new_password) || hasNonEmptyString(body.newPassword);
         const alreadyErrored =
-            (body.new_password !== undefined && typeof body.new_password !== 'string') ||
-            (body.newPassword !== undefined && typeof body.newPassword !== 'string');
+            (body.new_password !== undefined && body.new_password !== null && typeof body.new_password !== 'string') ||
+            (body.newPassword !== undefined && body.newPassword !== null && typeof body.newPassword !== 'string');
         if (!hasNewPass && !alreadyErrored) {
             addError('new_password', 'Vui lòng nhập mật khẩu mới.');
         }
@@ -364,15 +365,54 @@ const stagedForcePasswordSchema = {
     }
 };
 
+const accountantPermissionsField = customField((val, field) => {
+    const isPermBool = (v) => typeof v === 'boolean' || v === 0 || v === 1;
+    if (Array.isArray(val)) {
+        if (val.length > 200) {
+            return `Trường ${field} không được vượt quá 200 quyền.`;
+        }
+        for (let i = 0; i < val.length; i++) {
+            const item = val[i];
+            if (!isPlainObject(item)) {
+                return `Trường ${field}[${i}] phải là đối tượng { permission_key, is_enabled }.`;
+            }
+            if (typeof item.permission_key !== 'string' || item.permission_key.trim().length === 0 || item.permission_key.trim().length > 100) {
+                return `Trường ${field}[${i}].permission_key phải là chuỗi ký tự hợp lệ (1-100 ký tự).`;
+            }
+            if (!isPermBool(item.is_enabled)) {
+                return `Trường ${field}[${i}].is_enabled phải là boolean hoặc 0/1.`;
+            }
+        }
+        return null;
+    }
+    if (isPlainObject(val)) {
+        const keys = Object.keys(val);
+        if (keys.length > 200) {
+            return `Trường ${field} không được vượt quá 200 quyền.`;
+        }
+        for (const k of keys) {
+            if (!k.trim() || k.length > 100) {
+                return `Khóa phân quyền "${k}" không hợp lệ.`;
+            }
+            if (!isPermBool(val[k])) {
+                return `Giá trị phân quyền "${k}" phải là boolean hoặc 0/1.`;
+            }
+        }
+        return null;
+    }
+    return `Trường ${field} phải là đối tượng JSON phân quyền hoặc mảng { permission_key, is_enabled }.`;
+});
+
+const updateAccountantPermissionsBodySchema = {
+    body: {
+        permissions: accountantPermissionsField
+    }
+};
+
 const updateAccountantPermissionsSchema = {
     params: { id: string({ required: true, min: 1, max: 64 }) },
     body: {
-        permissions: customField((val, field) => {
-            if (!isPlainObject(val)) {
-                return `Trường ${field} phải là đối tượng JSON phân quyền.`;
-            }
-            return null;
-        })
+        permissions: accountantPermissionsField
     }
 };
 
@@ -502,6 +542,11 @@ const createRequestSchema = {
         const eDate = extractIsoDatePrefix(body.end_date || body.to_date || body.den_ngay);
         if (sDate && eDate && eDate < sDate) {
             addError('end_date', 'Ngày kết thúc không được nhỏ hơn ngày bắt đầu.');
+        }
+        const sDt = parseComparableDateTime(body.start_datetime);
+        const eDt = parseComparableDateTime(body.end_datetime);
+        if (Number.isFinite(sDt) && Number.isFinite(eDt) && eDt < sDt) {
+            addError('end_datetime', 'Thời gian kết thúc không được nhỏ hơn thời gian bắt đầu.');
         }
     }
 };
@@ -675,6 +720,7 @@ module.exports = {
     deviceBindingModeSchema,
     resolveDevicesSchema,
     stagedForcePasswordSchema,
+    updateAccountantPermissionsBodySchema,
     updateAccountantPermissionsSchema,
     payrollQuerySchema,
     payrollCalculateSchema,
