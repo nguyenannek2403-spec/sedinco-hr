@@ -1,0 +1,1480 @@
+openapi: 3.1.0
+info:
+  title: Sedinco HR Core REST API
+  version: 1.0.0
+  description: >-
+    Production REST API contract for Sedinco HR (attendance, payroll, employees,
+    requests, holidays, company settings, departments, notifications, media,
+    webhooks, permissions, and audit logs).
+servers:
+  - url: /
+    description: Current deployment origin
+security:
+  - bearerAuth: []
+tags:
+  - name: Health
+  - name: Auth
+  - name: Attendance
+  - name: Payroll
+  - name: Employees
+  - name: Requests
+  - name: Holidays
+  - name: Company
+  - name: Departments
+  - name: Notifications
+  - name: Media
+  - name: Webhooks
+  - name: Audit & Permissions
+paths:
+  /api/healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+  /api/readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe (database connectivity)
+      security: []
+      responses:
+        "200":
+          description: Service ready
+        "503":
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Legacy health summary
+      security: []
+      responses:
+        "200":
+          description: Healthy
+  /api/health/metrics:
+    get:
+      tags: [Health]
+      summary: Rejection counter metrics (Admin)
+      responses:
+        "200":
+          description: Metrics payload
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/login:
+    post:
+      tags: [Auth]
+      summary: Employee/accountant login (also aliased at /api/auth/login)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Authenticated session token and user profile
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/admin/login:
+    post:
+      tags: [Auth]
+      summary: Admin login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminLoginRequest"
+      responses:
+        "200":
+          description: Authenticated admin session token
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/admin/register:
+    post:
+      tags: [Auth]
+      summary: Register additional admin account (Admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                  maxLength: 100
+                password:
+                  type: string
+                  maxLength: 256
+                ho_ten:
+                  type: ["string", "null"]
+                  maxLength: 150
+      responses:
+        "200":
+          description: Admin created
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke current JWT token (also aliased at /api/auth/logout)
+      responses:
+        "200":
+          description: Logged out
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated profile (also /api/auth/me, /api/profile)
+      responses:
+        "200":
+          description: Sanitized user profile
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/change-password:
+    post:
+      tags: [Auth]
+      summary: Change password (also aliased at /api/auth/change-password)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "200":
+          description: Password updated and fresh token issued
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/credentials:
+    put:
+      tags: [Auth]
+      summary: Update login credentials (username/phone/password)
+      responses:
+        "200":
+          description: Credentials updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/account/theme:
+    put:
+      tags: [Auth]
+      summary: Update UI theme preference (light/dark)
+      responses:
+        "200":
+          description: Theme updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/account/preferences:
+    put:
+      tags: [Auth]
+      summary: Update UI theme and font scale preferences
+      responses:
+        "200":
+          description: Preferences updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/account/bank-card:
+    put:
+      tags: [Auth]
+      summary: Update personal bank card details
+      responses:
+        "200":
+          description: Bank card updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/account/lookup-bank:
+    post:
+      tags: [Auth]
+      summary: Lookup bank account holder name
+      responses:
+        "200":
+          description: Lookup result
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/account/avatar:
+    put:
+      tags: [Auth]
+      summary: Update self avatar (JSON or multipart/form-data; also POST /api/update-avatar)
+      responses:
+        "200":
+          description: Avatar updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/attendance:
+    get:
+      tags: [Attendance]
+      summary: Get monthly attendance matrix (permission attendance_view_all)
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Monthly attendance matrix
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Attendance]
+      summary: Update daily attendance record
+      responses:
+        "200":
+          description: Attendance updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/attendance/today:
+    get:
+      tags: [Attendance]
+      summary: Get today's effective attendance status
+      responses:
+        "200":
+          description: Today status
+  /api/attendance/me:
+    get:
+      tags: [Attendance]
+      summary: Get own monthly attendance (aliases /my-logs, /my-monthly)
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Personal attendance logs
+  /api/attendance/update:
+    post:
+      tags: [Attendance]
+      summary: Manual daily attendance update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttendanceUpdateRequest"
+      responses:
+        "200":
+          description: Attendance updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/attendance/period-status:
+    get:
+      tags: [Attendance]
+      summary: Get period lock status (alias /period-lock-status)
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Lock status
+  /api/attendance/lock-period:
+    post:
+      tags: [Attendance]
+      summary: Lock monthly attendance period (permission attendance_lock; alias /lock)
+      responses:
+        "200":
+          description: Period locked
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/attendance/unlock-period:
+    post:
+      tags: [Attendance]
+      summary: Unlock monthly attendance period (Admin)
+      responses:
+        "200":
+          description: Period unlocked
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/attendance/precheck:
+    post:
+      tags: [Attendance]
+      summary: Precheck GPS/branch eligibility before check-in
+      responses:
+        "200":
+          description: Precheck result
+  /api/attendance/qr-session:
+    post:
+      tags: [Attendance]
+      summary: Generate dynamic branch QR session (permission attendance_edit)
+      responses:
+        "200":
+          description: QR session created
+  /api/attendance/check-in:
+    post:
+      tags: [Attendance]
+      summary: Multi-factor check-in (supports Idempotency-Key)
+      responses:
+        "200":
+          description: Checked in
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/attendance/check-out:
+    post:
+      tags: [Attendance]
+      summary: Multi-factor check-out (supports Idempotency-Key)
+      responses:
+        "200":
+          description: Checked out
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/attendance/suspicious-logs:
+    get:
+      tags: [Attendance]
+      summary: List suspicious check-in logs (permission attendance_view_all)
+      responses:
+        "200":
+          description: Suspicious logs
+  /api/attendance/logs/{id}/image:
+    get:
+      tags: [Attendance]
+      summary: Retrieve attendance snapshot image (permission attendance_view_all)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Image data
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/attendance/stats:
+    get:
+      tags: [Attendance]
+      summary: Daily attendance statistics (permission attendance_view_all)
+      responses:
+        "200":
+          description: Daily stats
+  /api/payroll:
+    get:
+      tags: [Payroll]
+      summary: Get company monthly payroll (permission payroll_view_all)
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Monthly payroll records
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/payroll/me:
+    get:
+      tags: [Payroll]
+      summary: Get personal payslip (aliases /my-payslip, /slip)
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Personal payslip
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/payroll/employee/{ma_nv}:
+    get:
+      tags: [Payroll]
+      summary: Get employee payroll detail (permission payroll_view_all)
+      parameters:
+        - name: ma_nv
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Employee payslip detail
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/payroll/calculate:
+    post:
+      tags: [Payroll]
+      summary: Calculate monthly payroll (permission payroll_calculate)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                month:
+                  type: integer
+                  minimum: 1
+                  maximum: 12
+                year:
+                  type: integer
+                  minimum: 2000
+                  maximum: 2100
+      responses:
+        "200":
+          description: Payroll calculated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    get:
+      tags: [Payroll]
+      summary: Disabled read-only guard (returns 405 Method Not Allowed)
+      responses:
+        "405":
+          description: Method not allowed
+  /api/payroll/adjustments:
+    post:
+      tags: [Payroll]
+      summary: Adjust employee bonus/penalty/advance (permission payroll_calculate, Idempotency-Key supported)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PayrollAdjustmentRequest"
+      responses:
+        "200":
+          description: Adjustment saved
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/payroll/confirm:
+    post:
+      tags: [Payroll]
+      summary: Confirm, dispute, or mark received salary (JSON or multipart/form-data)
+      responses:
+        "200":
+          description: Confirmation status updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/payroll/resolve-dispute:
+    post:
+      tags: [Payroll]
+      summary: Resolve salary dispute (permission payroll_approve)
+      responses:
+        "200":
+          description: Dispute resolved
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/payroll/send-report:
+    post:
+      tags: [Payroll]
+      summary: Send salary confirmation report (Admin)
+      responses:
+        "200":
+          description: Report sent
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/payroll/mark-paid:
+    post:
+      tags: [Payroll]
+      summary: Mark employee payroll paid (Admin)
+      responses:
+        "200":
+          description: Marked as paid
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/payroll/employee-payment-status:
+    post:
+      tags: [Payroll]
+      summary: Update employee payment status (aliases PUT, POST /employee-paid)
+      responses:
+        "200":
+          description: Payment status updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees:
+    get:
+      tags: [Employees]
+      summary: List employees (permission employee_view)
+      parameters:
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Employee list
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Employees]
+      summary: Create employee profile (permission employee_create)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmployeePayload"
+      responses:
+        "201":
+          description: Employee created
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/employees/{id}:
+    get:
+      tags: [Employees]
+      summary: Get employee detail (permission employee_view)
+      parameters:
+        - $ref: "#/components/parameters/EmployeeIdPath"
+      responses:
+        "200":
+          description: Employee detail
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags: [Employees]
+      summary: Update employee profile (JSON or multipart/form-data; permission employee_edit)
+      parameters:
+        - $ref: "#/components/parameters/EmployeeIdPath"
+      responses:
+        "200":
+          description: Employee updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      tags: [Employees]
+      summary: Delete or soft-delete employee (permission employee_delete)
+      parameters:
+        - $ref: "#/components/parameters/EmployeeIdPath"
+      responses:
+        "200":
+          description: Employee deleted
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/employees/{ma_nv}/role:
+    put:
+      tags: [Employees]
+      summary: Update employee role (Admin)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Role updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/{ma_nv}/shift:
+    put:
+      tags: [Employees]
+      summary: Update employee shift and leave quota (permission shift_manage)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Shift updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/{ma_nv}/status:
+    put:
+      tags: [Employees]
+      summary: Lock or activate employee (alias POST /{id}/toggle-lock)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Status updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/{ma_nv}/documents:
+    post:
+      tags: [Employees]
+      summary: Upload employee documents (multipart/form-data)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "201":
+          description: Documents uploaded
+  /api/employees/request-device-change:
+    post:
+      tags: [Employees]
+      summary: Submit employee device change request
+      responses:
+        "200":
+          description: Request recorded
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/pending-device-changes:
+    get:
+      tags: [Employees]
+      summary: List pending device change requests (Admin; alias /pending-device-requests)
+      responses:
+        "200":
+          description: Pending requests
+  /api/employees/{ma_nv}/device-binding-mode:
+    put:
+      tags: [Employees]
+      summary: Set device binding mode (recording or enforced; Admin)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Binding mode updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/employees/{id}/device-history:
+    get:
+      tags: [Employees]
+      summary: Get device session history (Admin; also aliased under /api/users/{id}/device-history)
+      parameters:
+        - $ref: "#/components/parameters/EmployeeIdPath"
+      responses:
+        "200":
+          description: Device history
+  /api/employees/staged-force-password:
+    post:
+      tags: [Employees]
+      summary: Trigger batch password rotation (Admin; alias /batch-require-password-change)
+      responses:
+        "200":
+          description: Batch completed
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/admin/devices/reset/{userId}:
+    post:
+      tags: [Employees]
+      summary: Reset bound devices for user (Admin)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        "200":
+          description: Devices reset
+  /api/requests:
+    get:
+      tags: [Requests]
+      summary: List all company requests (permission leave_view_all; alias /all)
+      parameters:
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Request list
+        "400":
+          $ref: "#/components/responses/ValidationError"
+    post:
+      tags: [Requests]
+      summary: Create leave/advance/correction request (JSON or multipart/form-data)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRequestPayload"
+      responses:
+        "201":
+          description: Request created
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/requests/me:
+    get:
+      tags: [Requests]
+      summary: List own requests (alias /my)
+      parameters:
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+      responses:
+        "200":
+          description: Personal requests
+  /api/requests/leave-balance:
+    get:
+      tags: [Requests]
+      summary: Get annual leave balance
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: Leave balance
+  /api/requests/ot-pre-register:
+    post:
+      tags: [Requests]
+      summary: Submit pre-approval overtime registration
+      responses:
+        "201":
+          description: OT registration created
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/requests/ot-registrations:
+    get:
+      tags: [Requests]
+      summary: List overtime registrations (permission leave_view_all)
+      parameters:
+        - $ref: "#/components/parameters/MonthQuery"
+        - $ref: "#/components/parameters/YearQuery"
+      responses:
+        "200":
+          description: OT registrations
+  /api/requests/ot-registrations/{id}:
+    put:
+      tags: [Requests]
+      summary: Approve or reject OT registration (permission leave_approve)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: OT status updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/requests/batch-approve:
+    post:
+      tags: [Requests]
+      summary: Batch approve pending requests (permission leave_approve)
+      responses:
+        "200":
+          description: Batch approved
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/requests/{id}:
+    put:
+      tags: [Requests]
+      summary: Approve or reject request (permission leave_approve)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Request status updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      tags: [Requests]
+      summary: Cancel pending request (alias PUT /{id}/cancel)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Request cancelled
+  /api/holidays:
+    get:
+      tags: [Holidays]
+      summary: List public holidays
+      responses:
+        "200":
+          description: Holidays list
+    post:
+      tags: [Holidays]
+      summary: Create public holiday (Admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HolidayPayload"
+      responses:
+        "201":
+          description: Holiday created
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/holidays/{id}:
+    put:
+      tags: [Holidays]
+      summary: Update public holiday (Admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HolidayPayload"
+      responses:
+        "200":
+          description: Holiday updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      tags: [Holidays]
+      summary: Delete public holiday (Admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Holiday deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/company:
+    get:
+      tags: [Company]
+      summary: Get company settings (alias /api/company/settings)
+      responses:
+        "200":
+          description: Company settings
+    put:
+      tags: [Company]
+      summary: Update company settings (JSON or multipart/form-data; aliases PATCH, /settings)
+      responses:
+        "200":
+          description: Company settings saved
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/company/save-wifi-ip:
+    post:
+      tags: [Company]
+      summary: Save office Wi-Fi IP to whitelist (Admin)
+      responses:
+        "200":
+          description: IP saved
+  /api/company/reset-defaults:
+    post:
+      tags: [Company]
+      summary: Reset company settings to defaults (Admin)
+      responses:
+        "200":
+          description: Defaults restored
+  /api/company/penalties:
+    get:
+      tags: [Company]
+      summary: Get penalty and shift rules (alias /api/settings/penalties)
+      responses:
+        "200":
+          description: Penalty rules
+    post:
+      tags: [Company]
+      summary: Update penalty and shift rules (Admin; alias PUT)
+      responses:
+        "200":
+          description: Rules updated
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /api/departments:
+    get:
+      tags: [Departments]
+      summary: List departments (alias /api/settings/departments)
+      responses:
+        "200":
+          description: Department list
+    post:
+      tags: [Departments]
+      summary: Create department (Admin)
+      responses:
+        "201":
+          description: Department created
+  /api/departments/{id}:
+    put:
+      tags: [Departments]
+      summary: Rename department (Admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Department updated
+    delete:
+      tags: [Departments]
+      summary: Delete department (Admin)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Department deleted
+  /api/notifications/my:
+    get:
+      tags: [Notifications]
+      summary: Get current user notifications
+      responses:
+        "200":
+          description: Notifications list
+  /api/notifications/read-all:
+    put:
+      tags: [Notifications]
+      summary: Mark all notifications read
+      responses:
+        "200":
+          description: Marked all read
+  /api/notifications/{id}/read:
+    put:
+      tags: [Notifications]
+      summary: Mark single notification read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Marked read
+  /api/notifications/summary:
+    get:
+      tags: [Notifications]
+      summary: Alerts summary (Admin/Accountant; alias /api/settings/alerts-summary)
+      responses:
+        "200":
+          description: Alerts summary
+  /api/media/config:
+    get:
+      tags: [Media]
+      summary: Public media upload config
+      responses:
+        "200":
+          description: Upload constraints
+  /api/media/upload:
+    post:
+      tags: [Media]
+      summary: Upload validated media asset (multipart/form-data; legacy compat)
+      responses:
+        "201":
+          description: Asset uploaded
+  /api/media/employee/{ma_nv}/documents:
+    get:
+      tags: [Media]
+      summary: List employee documents (RBAC-protected)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Document list
+  /api/media/admin/dashboard:
+    get:
+      tags: [Media]
+      summary: Storage dashboard (Admin)
+      responses:
+        "200":
+          description: Dashboard metrics
+  /api/media/admin/assets:
+    get:
+      tags: [Media]
+      summary: List stored assets (Admin)
+      responses:
+        "200":
+          description: Asset list
+  /api/media/admin/sync-usage:
+    post:
+      tags: [Media]
+      summary: Sync Cloudinary usage stats (Admin)
+      responses:
+        "200":
+          description: Synced
+  /api/media/admin/cleanup-orphans:
+    post:
+      tags: [Media]
+      summary: Remove orphan assets (Admin)
+      responses:
+        "200":
+          description: Cleanup summary
+  /api/media/{assetUuid}/access:
+    get:
+      tags: [Media]
+      summary: Authorized access to private media asset
+      parameters:
+        - name: assetUuid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Signed URL JSON or binary stream
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/media/{assetUuid}:
+    delete:
+      tags: [Media]
+      summary: Delete unreferenced media asset
+      parameters:
+        - name: assetUuid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deleted
+  /api/webhooks/zalo:
+    get:
+      tags: [Webhooks]
+      summary: Zalo webhook connectivity ping (alias /api/webhook/zalo)
+      security: []
+      responses:
+        "200":
+          description: Webhook ready
+    post:
+      tags: [Webhooks]
+      summary: Receive signed Zalo Open API event (X-ZEvent-Signature)
+      security: []
+      responses:
+        "200":
+          description: Event processed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/settings/accountant-permissions:
+    get:
+      tags: [Audit & Permissions]
+      summary: Get dynamic accountant permissions (Admin/Accountant; alias /api/permissions/accountant-permissions)
+      responses:
+        "200":
+          description: Permission map
+    put:
+      tags: [Audit & Permissions]
+      summary: Update dynamic accountant permissions (Admin)
+      responses:
+        "200":
+          description: Permissions updated
+  /api/audit-logs:
+    get:
+      tags: [Audit & Permissions]
+      summary: List audit logs (Admin; alias /api/settings/audit-logs)
+      responses:
+        "200":
+          description: Audit log entries
+  /api/audit-logs/{id}/pin:
+    put:
+      tags: [Audit & Permissions]
+      summary: Pin or unpin audit log entry (Admin; alias POST)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Pin updated
+  /api/audit-logs/keep-employee/{ma_nv}:
+    put:
+      tags: [Audit & Permissions]
+      summary: Toggle keep_logs retention flag for employee (Admin; alias POST)
+      parameters:
+        - $ref: "#/components/parameters/MaNvPath"
+      responses:
+        "200":
+          description: Retention updated
+  /api/audit-logs/cleanup:
+    post:
+      tags: [Audit & Permissions]
+      summary: Purge expired audit logs (Admin)
+      responses:
+        "200":
+          description: Cleanup summary
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    MonthQuery:
+      name: month
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 12
+    YearQuery:
+      name: year
+      in: query
+      schema:
+        type: integer
+        minimum: 2000
+        maximum: 2100
+    PageQuery:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100000
+    LimitQuery:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+    EmployeeIdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 64
+    MaNvPath:
+      name: ma_nv
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 64
+  responses:
+    ValidationError:
+      description: Request validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ValidationError"
+    Unauthorized:
+      description: Authentication required or token invalid/revoked
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient role or permission
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Resource conflict or overlapping record
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    RateLimited:
+      description: Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [success, code, message]
+      properties:
+        success:
+          type: boolean
+          const: false
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
+    ValidationError:
+      type: object
+      required: [success, code, message, details]
+      properties:
+        success:
+          type: boolean
+          const: false
+        code:
+          type: string
+          const: VALIDATION_ERROR
+        message:
+          type: string
+        details:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+        request_id:
+          type: string
+    LoginRequest:
+      type: object
+      required: [password]
+      properties:
+        identifier:
+          type: string
+          maxLength: 120
+        username:
+          type: string
+          maxLength: 120
+        login_username:
+          type: string
+          maxLength: 120
+        ma_nv:
+          type: string
+          maxLength: 120
+        phone:
+          type: string
+          maxLength: 120
+        password:
+          type: string
+          maxLength: 256
+        device_id:
+          type: ["string", "null"]
+          maxLength: 256
+        device_name:
+          type: ["string", "null"]
+          maxLength: 256
+    AdminLoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          maxLength: 120
+        password:
+          type: string
+          maxLength: 256
+        device_id:
+          type: ["string", "null"]
+          maxLength: 256
+        device_name:
+          type: ["string", "null"]
+          maxLength: 256
+    ChangePasswordRequest:
+      type: object
+      properties:
+        ma_nv:
+          type: ["string", "null"]
+          maxLength: 64
+        old_password:
+          type: ["string", "null"]
+          maxLength: 256
+        oldPassword:
+          type: ["string", "null"]
+          maxLength: 256
+        current_password:
+          type: ["string", "null"]
+          maxLength: 256
+        new_password:
+          type: string
+          maxLength: 256
+        newPassword:
+          type: string
+          maxLength: 256
+        new_username:
+          type: ["string", "null"]
+          maxLength: 100
+        phone:
+          type: ["string", "null"]
+          maxLength: 30
+    EmployeePayload:
+      type: object
+      properties:
+        ma_nv:
+          type: ["string", "null"]
+          maxLength: 64
+        ho_ten:
+          type: ["string", "null"]
+          maxLength: 150
+        phone:
+          type: ["string", "null"]
+          maxLength: 30
+        login_username:
+          type: ["string", "null"]
+          maxLength: 100
+        role:
+          type: string
+          enum: [worker, accountant, admin, employee]
+        luong_cb:
+          oneOf:
+            - type: number
+              minimum: 0
+            - type: string
+        custom_start_time:
+          type: ["string", "null"]
+        custom_end_time:
+          type: ["string", "null"]
+    PayrollAdjustmentRequest:
+      type: object
+      required: [ma_nv]
+      properties:
+        ma_nv:
+          type: string
+          maxLength: 64
+        month:
+          type: integer
+          minimum: 1
+          maximum: 12
+        year:
+          type: integer
+          minimum: 2000
+          maximum: 2100
+        bonus_amount:
+          oneOf:
+            - type: number
+              minimum: 0
+            - type: string
+        penalty_amount:
+          oneOf:
+            - type: number
+              minimum: 0
+            - type: string
+        advance_deduction:
+          oneOf:
+            - type: number
+              minimum: 0
+            - type: string
+        adjustment_note:
+          type: ["string", "null"]
+          maxLength: 255
+    CreateRequestPayload:
+      type: object
+      properties:
+        employee_id:
+          type: ["string", "null"]
+          maxLength: 64
+        request_type:
+          type: string
+          maxLength: 80
+        type:
+          type: string
+          maxLength: 80
+        request_date:
+          type: ["string", "null"]
+        start_date:
+          type: ["string", "null"]
+        end_date:
+          type: ["string", "null"]
+        tu_ngay:
+          type: ["string", "null"]
+        den_ngay:
+          type: ["string", "null"]
+        start_datetime:
+          type: ["string", "null"]
+        end_datetime:
+          type: ["string", "null"]
+        shift_scope:
+          type: ["string", "null"]
+          maxLength: 32
+        reason:
+          type: ["string", "null"]
+          maxLength: 2000
+        ot_hours:
+          type: ["number", "null"]
+          minimum: 0
+          maximum: 24
+    HolidayPayload:
+      type: object
+      required: [start_date]
+      properties:
+        holiday_name:
+          type: string
+          maxLength: 150
+        name:
+          type: string
+          maxLength: 150
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: ["string", "null"]
+          format: date
+        salary_multiplier:
+          type: ["number", "string", "null"]
+        multiplier:
+          type: ["number", "string", "null"]
+    AttendanceUpdateRequest:
+      type: object
+      required: [ma_nv]
+      properties:
+        ma_nv:
+          type: string
+          maxLength: 64
+        date:
+          type: ["string", "null"]
+          format: date
+        day:
+          type: ["integer", "null"]
+          minimum: 1
+          maximum: 31
+        month:
+          type: ["integer", "null"]
+          minimum: 1
+          maximum: 12
+        year:
+          type: ["integer", "null"]
+          minimum: 2000
+          maximum: 2100
+        status:
+          type: ["string", "null"]
+          maxLength: 32
+        ot_hours:
+          type: ["number", "null"]
+          minimum: 0
+          maximum: 24
+        reason:
+          type: ["string", "null"]
+          maxLength: 500
