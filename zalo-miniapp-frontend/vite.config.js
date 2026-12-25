@@ -16,11 +16,12 @@ export default ({ mode }) => {
 
   return defineConfig({
     root: ".",
-    base: "",
+    base: "./",
     plugins: [zaloMiniApp(), react()],
     build: {
       assetsInlineLimit: 0,
-      chunkSizeWarningLimit: 650,
+      modulePreload: false,
+      chunkSizeWarningLimit: 900,
       rollupOptions: {
         output: {
           manualChunks(id) {

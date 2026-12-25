@@ -1083,6 +1083,51 @@ async function runCase(id, name, fn) {
     );
   });
 
+  await runCase('FE-ZMP-BUNDLE-01', 'Zalo Mini App bundle avoids fragile dynamic lazy chunks and modulePreload (prevents iOS Importing a module script failed)', async () => {
+    const viteCfg = fs.readFileSync(path.join(frontendRoot, 'vite.config.js'), 'utf8');
+    assert(/base\s*:\s*['"]\.\/['"]/.test(viteCfg), 'vite.config.js must set relative base: "./" for Zalo Mini App CDN');
+    assert(/modulePreload\s*:\s*false/.test(viteCfg), 'vite.config.js must set build.modulePreload: false to avoid iOS WKWebView preload failures');
+
+    const srcDir = path.join(frontendRoot, 'src');
+    const jsFiles = [];
+    const walkSrc = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkSrc(full);
+        else if (/\.(js|jsx)$/.test(entry.name)) jsFiles.push(full);
+      }
+    };
+    walkSrc(srcDir);
+
+    const dynamicLazyMatches = [];
+    for (const filePath of jsFiles) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      const rel = path.relative(frontendRoot, filePath);
+      if (/\b(?:React\.)?lazy\s*\(\s*\(\s*\)\s*=>\s*import\s*\(/.test(content)) {
+        dynamicLazyMatches.push(rel);
+      }
+    }
+    assert.strictEqual(
+      dynamicLazyMatches.length,
+      0,
+      `Found React.lazy dynamic import chunks omitted from Zalo app-config.json: ${dynamicLazyMatches.join(', ')}`
+    );
+
+    const appConfigPath = path.join(frontendRoot, 'www/app-config.json');
+    const assetsDir = path.join(frontendRoot, 'www/assets');
+    if (fs.existsSync(appConfigPath) && fs.existsSync(assetsDir)) {
+      const appCfg = JSON.parse(fs.readFileSync(appConfigPath, 'utf8'));
+      const declared = new Set([...(appCfg.listSyncJS || []), ...(appCfg.listAsyncJS || [])]);
+      const builtJs = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js')).map((f) => `assets/${f}`);
+      const undeclared = builtJs.filter((f) => !declared.has(f));
+      assert.strictEqual(
+        undeclared.length,
+        0,
+        `Built JS chunks missing from www/app-config.json listSyncJS/listAsyncJS: ${undeclared.join(', ')}`
+      );
+    }
+  });
+
   console.table(results);
   const failed = results.filter((r) => r.status === 'FAIL');
   if (failed.length > 0) {

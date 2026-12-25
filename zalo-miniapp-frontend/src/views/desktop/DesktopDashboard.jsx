@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import DesktopSidebar, { DesktopMobileBottomNav } from "../../components/DesktopSidebar";
 import DesktopHeader from "../../components/DesktopHeader";
 import AdminLayout from "../../layouts/AdminLayout";
@@ -63,11 +63,10 @@ const SETTINGS_OPTIONS = [
   }
 ];
 
-// Lazy-load các phân hệ quản trị
-const AttendanceMatrixTable = lazy(() => import("../../components/AttendanceMatrixTable"));
-const PayrollGridTable = lazy(() => import("../../components/PayrollGridTable"));
-const AccountantPermissionView = lazy(() => import("../../components/AccountantPermissionView"));
-const MediaStorageManagementTab = lazy(() => import("./MediaStorageManagementTab"));
+import AttendanceMatrixTable from "../../components/AttendanceMatrixTable";
+import PayrollGridTable from "../../components/PayrollGridTable";
+import AccountantPermissionView from "../../components/AccountantPermissionView";
+import MediaStorageManagementTab from "./MediaStorageManagementTab";
 
 export default function DesktopDashboard({
   currentUser,
@@ -396,14 +395,6 @@ export default function DesktopDashboard({
         }
       >
         <div key={effectiveTab} className="animate-tab-enter">
-          <Suspense
-            fallback={
-              <div className="h-full flex flex-col items-center justify-center text-slate-500 gap-3 py-12">
-                <RefreshCw className="w-8 h-8 animate-spin text-[#E11D48]" />
-                <span className="text-xs font-semibold">Đang tải phân hệ quản trị...</span>
-              </div>
-            }
-          >
             {/* 1. Nhân sự */}
             {effectiveTab === "employees" && (
               <EmployeeManagementTab
@@ -968,7 +959,6 @@ export default function DesktopDashboard({
                 </div>
               )
             )}
-          </Suspense>
         </div>
       </RoleLayout>
 

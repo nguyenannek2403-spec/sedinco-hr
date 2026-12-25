@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "../hooks/useAuth";
 import { useTheme } from "../context/ThemeContext";
@@ -10,8 +10,7 @@ import DesktopDashboard from "../views/desktop/DesktopDashboard";
 import { ROLES } from "../constants/roles";
 import { CheckCircle2, AlertCircle, Info, X, Loader2, WifiOff, RefreshCw } from "lucide-react";
 
-// Lazy-load modal đổi mật khẩu bắt buộc
-const ForcePasswordChangeModal = lazy(() => import("../components/ForcePasswordChangeModal"));
+import ForcePasswordChangeModal from "../components/ForcePasswordChangeModal";
 
 export default function HomePage() {
   const { isDark, syncThemeFromUser } = useTheme();
@@ -202,20 +201,18 @@ export default function HomePage() {
 
       {/* Modal Tài Khoản & Đổi Mật Khẩu (Khả dụng cho cả 3 Role, mở khi bấm Chuông hoặc mục Tài khoản) */}
       {shouldShowPasswordModal && (
-        <Suspense fallback={null}>
-          <ForcePasswordChangeModal
-            visible={true}
-            currentUser={currentUser}
-            maNv={currentUser.ma_nv || currentUser.username}
-            token={currentUser.token}
-            canClose={true}
-            onClose={() => {
-              setShowAccountModal(false);
-            }}
-            showToast={showToast}
-            onPasswordChanged={handlePasswordChanged}
-          />
-        </Suspense>
+        <ForcePasswordChangeModal
+          visible={true}
+          currentUser={currentUser}
+          maNv={currentUser.ma_nv || currentUser.username}
+          token={currentUser.token}
+          canClose={true}
+          onClose={() => {
+            setShowAccountModal(false);
+          }}
+          showToast={showToast}
+          onPasswordChanged={handlePasswordChanged}
+        />
       )}
 
       <ConfirmDialog
