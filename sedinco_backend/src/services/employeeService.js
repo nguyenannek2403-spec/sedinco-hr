@@ -467,6 +467,27 @@ class EmployeeService {
             throw err;
         }
 
+        // V78 MISA AMIS: Khởi tạo diễn biến lương (compensation_history) & quỹ phép năm (employee_leave_balances)
+        if (normalizedRole !== 'admin') {
+            const { getVietnamDateString, getVietnamDateParts } = require('../utils/timeHelper');
+            const effectiveFrom = (ngay_bat_dau_lam && /^\d{4}-\d{2}-\d{2}/.test(String(ngay_bat_dau_lam)))
+                ? String(ngay_bat_dau_lam).slice(0, 10)
+                : getVietnamDateString(new Date());
+            const actorId = current_user ? (current_user.ma_nv || current_user.username || 'admin') : 'admin';
+            await query(
+                `INSERT INTO compensation_history (ma_nv, effective_from, effective_to, luong_cb, allowances_json, has_insurance, note, created_by)
+                 VALUES (?, ?, NULL, ?, ?, ?, 'Mức lương khởi tạo', ?)`,
+                [finalMaNv, effectiveFrom, cleanLuongCb, JSON.stringify(cleanCustomAllowances), has_insurance ? 1 : 0, actorId]
+            ).catch((err) => logWarning('EMP_COMP_HISTORY_INIT', 'Failed to seed compensation_history', err, { ma_nv: finalMaNv }));
+
+            const curYear = getVietnamDateParts().year;
+            await query(
+                `INSERT IGNORE INTO employee_leave_balances (ma_nv, year, entitled_days, carry_over_days, used_days)
+                 VALUES (?, ?, 12.00, 0.00, 0.00)`,
+                [finalMaNv, curYear]
+            ).catch((err) => logWarning('EMP_LEAVE_BAL_INIT', 'Failed to seed employee_leave_balances', err, { ma_nv: finalMaNv }));
+        }
+
         if (current_user) {
             await logAuditEvent({
                 actor_id: current_user.ma_nv || current_user.username || 'admin',
@@ -500,7 +521,7 @@ class EmployeeService {
         const actorId = current_user ? String(current_user.ma_nv || current_user.username || '').trim() : '';
         const isActorAdmin = Boolean(current_user && current_user.role === 'admin');
         const targetRows = await query(
-            'SELECT ma_nv, role, avatar_url, login_username, phone, dien_thoai, shift_type, annual_leave_quota, custom_start_time, custom_end_time FROM employees WHERE ma_nv = ? LIMIT 1',
+            'SELECT ma_nv, role, avatar_url, login_username, phone, dien_thoai, shift_type, annual_leave_quota, custom_start_time, custom_end_time, luong_cb, has_insurance, custom_allowances FROM employees WHERE ma_nv = ? LIMIT 1',
             [id]
         );
         if (!targetRows || targetRows.length === 0) {
@@ -823,6 +844,36 @@ class EmployeeService {
         }
         invalidateUserCache(id);
 
+        // V78 MISA AMIS: Tự động ghi nhận diễn biến lương (compensation_history) khi thay đổi lương cơ bản
+        if (existingTarget.role !== 'admin' && data && data.luong_cb !== undefined) {
+            const nextLuong = parseCleanIntegerAmount(data.luong_cb, 'luong_cb', { strict: false });
+            const prevLuong = Number(existingTarget.luong_cb) || 0;
+            if (nextLuong !== prevLuong) {
+                const { getVietnamDateString, addDaysIso } = require('../utils/timeHelper');
+                const effFrom = (data.salary_effective_from && /^\d{4}-\d{2}-\d{2}/.test(String(data.salary_effective_from)))
+                    ? String(data.salary_effective_from).slice(0, 10)
+                    : getVietnamDateString(new Date());
+                const prevTo = addDaysIso(effFrom, -1);
+                await query(
+                    'UPDATE compensation_history SET effective_to = ? WHERE ma_nv = ? AND effective_to IS NULL AND effective_from < ?',
+                    [prevTo, id, effFrom]
+                ).catch((err) => logWarning('EMP_COMP_HISTORY_CLOSE', 'Failed to close prior compensation_history row', err, { ma_nv: id }));
+                await query(
+                    `INSERT INTO compensation_history (ma_nv, effective_from, effective_to, luong_cb, allowances_json, has_insurance, note, created_by)
+                     VALUES (?, ?, NULL, ?, ?, ?, ?, ?)`,
+                    [
+                        id,
+                        effFrom,
+                        nextLuong,
+                        typeof data.custom_allowances === 'string' ? data.custom_allowances : (existingTarget.custom_allowances || null),
+                        data.has_insurance !== undefined ? (data.has_insurance ? 1 : 0) : (existingTarget.has_insurance ? 1 : 0),
+                        String(data.salary_change_note || 'Điều chỉnh mức lương cơ bản').slice(0, 255),
+                        actorId || 'admin'
+                    ]
+                ).catch((err) => logWarning('EMP_COMP_HISTORY_UPDATE', 'Failed to append compensation_history row', err, { ma_nv: id }));
+            }
+        }
+
         if (hasStagedAvatar || avatar_url !== undefined) {
             const mediaLifecycleService = require('./mediaLifecycleService');
             if (sanitizedNextAvatar) {
@@ -940,9 +991,11 @@ class EmployeeService {
         const isBlocked = status === 'inactive' || status === 'locked' || is_locked === 1 || is_locked === true;
         const newStatus = status ? status : (isBlocked ? 'inactive' : 'active');
         const newLocked = is_locked !== undefined ? (is_locked ? 1 : 0) : (isBlocked ? 1 : 0);
+        const { getVietnamDateString } = require('../utils/timeHelper');
+        const termDateVal = newStatus === 'inactive' ? getVietnamDateString(new Date()) : null;
         const updRes = await query(
-            'UPDATE employees SET status = ?, is_locked = ?, token_version = COALESCE(token_version, 1) + 1 WHERE ma_nv = ?',
-            [newStatus, newLocked, ma_nv]
+            'UPDATE employees SET status = ?, is_locked = ?, termination_date = CASE WHEN ? = \'inactive\' THEN COALESCE(termination_date, ?) ELSE NULL END, token_version = COALESCE(token_version, 1) + 1 WHERE ma_nv = ?',
+            [newStatus, newLocked, newStatus, termDateVal, ma_nv]
         );
         if (!updRes || updRes.affectedRows === 0) {
             const err = new Error('Không tìm thấy nhân viên!');

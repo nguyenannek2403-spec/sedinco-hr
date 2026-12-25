@@ -8,9 +8,10 @@ const {
 const {
     getVietnamDateString,
     getDaysInMonth,
-    isSundayIsoDate
+    isSundayIsoDate,
+    isWeeklyOffDate
 } = require('../../utils/timeHelper');
-const { findHolidayForDate } = require('../../utils/vnHolidaysCatalog');
+const { findHolidayForDate, expandHolidaysWithCompensatory } = require('../../utils/vnHolidaysCatalog');
 
 function resolveDb(deps) {
     return (deps && deps.db) ? deps.db : require('../../config/db');
@@ -75,30 +76,32 @@ async function settlePastUnpaidLeaveDays(service, {
         return res;
     };
 
-    if (isSundayIsoDate(targetIso)) {
+    const csPre = await fetchCompanyShiftSettings(db.query).catch(() => ({}));
+    if (isWeeklyOffDate(targetIso, csPre)) {
         await settleForgotCheckinsForDate();
         return {
             settled_count: 0,
             auto_accountant_count: 0,
             settled_records: [],
-            skipped_reason: 'SUNDAY_NON_WORKING_DAY',
+            skipped_reason: 'WEEKLY_OFF_NON_WORKING_DAY',
             today_vn: todayVN,
             target_date: targetIso
         };
     }
 
-    const holidays = await db.query(
-        "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date FROM public_holidays WHERE start_date <= ? AND end_date >= ? LIMIT 1",
-        [targetIso, targetIso]
+    const allHolidays = await db.query(
+        "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier, COALESCE(is_compensatory, 0) as is_compensatory FROM public_holidays"
     ).catch(() => []);
-    if (holidays && holidays.length > 0) {
+    const expandedHolidays = expandHolidaysWithCompensatory(allHolidays || [], csPre);
+    const matchedHol = findHolidayForDate(expandedHolidays, targetIso);
+    if (matchedHol) {
         await settleForgotCheckinsForDate();
         return {
             settled_count: 0,
             auto_accountant_count: 0,
             settled_records: [],
             skipped_reason: 'PUBLIC_HOLIDAY',
-            holiday_name: holidays[0].holiday_name,
+            holiday_name: matchedHol.holiday_name,
             today_vn: todayVN,
             target_date: targetIso
         };
@@ -124,7 +127,7 @@ async function settlePastUnpaidLeaveDays(service, {
     const accountantManualEnabled = Boolean(perms?.accountant_manual_checkin);
 
     const empParams = [];
-    let empSql = "SELECT ma_nv, ho_ten, role, status, is_locked, COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time FROM employees WHERE status != 'inactive' AND (is_locked = 0 OR is_locked IS NULL) AND (role IS NULL OR role != 'admin')";
+    let empSql = "SELECT ma_nv, ho_ten, role, status, is_locked, DATE_FORMAT(ngay_bat_dau_lam, '%Y-%m-%d') as ngay_bat_dau_lam, DATE_FORMAT(termination_date, '%Y-%m-%d') as termination_date, COALESCE(shift_type, 'FULL_DAY') as shift_type, custom_start_time, custom_end_time FROM employees WHERE status != 'inactive' AND deleted_at IS NULL AND (is_locked = 0 OR is_locked IS NULL) AND (role IS NULL OR role != 'admin')";
     if (ma_nv) {
         empSql += ' AND ma_nv = ?';
         empParams.push(ma_nv);
@@ -177,6 +180,10 @@ async function settlePastUnpaidLeaveDays(service, {
     const settledRecords = [];
     let autoAccountantCount = 0;
     for (const emp of activeEmps || []) {
+        // V78: Không chốt KL / quên checkout cho ngày nằm ngoài khoảng công tác (trước ngày nhận việc hoặc sau ngày nghỉ việc)
+        if (emp.ngay_bat_dau_lam && targetIso < emp.ngay_bat_dau_lam) continue;
+        if (emp.termination_date && targetIso > emp.termination_date) continue;
+
         const log = logByEmp.get(emp.ma_nv);
         const empEffectsMap = buildApprovedRequestEffectsByDate({
             requests: reqsByEmp.get(emp.ma_nv) || [],
@@ -218,12 +225,16 @@ async function settlePastUnpaidLeaveDays(service, {
                     customStartStr: emp.custom_start_time ? normalizeTimeHHMM(emp.custom_start_time, null) : null,
                     customEndStr: emp.custom_end_time ? normalizeTimeHHMM(emp.custom_end_time, null) : null,
                     graceMinutes,
+                    graceMode: cs.grace_mode || 'DEDUCT_GRACE',
+                    forgotCheckoutPolicy: cs.forgot_checkout_policy || 'INCOMPLETE_ZERO',
                     approvedWaiverWindows: eff.waiverWindows,
                     existingLateMinutes: log.late_minutes,
                     hasMorningPaidLeave: eff.hasMorningPaidHalfLeave,
                     hasAfternoonPaidLeave: eff.hasAfternoonPaidHalfLeave,
                     hasMorningUnpaidLeave: eff.hasApprovedUnpaidHalfMorning,
-                    hasAfternoonUnpaidLeave: eff.hasApprovedUnpaidHalfAfternoon
+                    hasAfternoonUnpaidLeave: eff.hasApprovedUnpaidHalfAfternoon,
+                    hasMorningBusinessTrip: eff.hasMorningBusinessTrip,
+                    hasAfternoonBusinessTrip: eff.hasAfternoonBusinessTrip
                 });
                 const linkedIdsStr = eff.linkedRequests.length > 0
                     ? eff.linkedRequests.map((x) => x.id).filter(Boolean).join(',').slice(0, 255)
@@ -278,7 +289,16 @@ async function settlePastUnpaidLeaveDays(service, {
             if (log.check_in_time || ['1', '0.5', '1/OT', 'OT', 'P', 'L'].includes(rawSt)) continue;
         }
 
-        if (eff.hasFullPaidLeave || eff.hasMorningPaidHalfLeave || eff.hasAfternoonPaidHalfLeave || eff.hasBusinessTrip) {
+        if (
+            eff.hasFullPaidLeave ||
+            eff.hasMorningPaidHalfLeave ||
+            eff.hasAfternoonPaidHalfLeave ||
+            eff.hasFullStatutoryLeave ||
+            eff.hasSickLeave ||
+            eff.hasBusinessTrip ||
+            eff.hasMorningBusinessTrip ||
+            eff.hasAfternoonBusinessTrip
+        ) {
             continue;
         }
 
@@ -392,17 +412,19 @@ async function syncAccountantAutoAttendance(service, {
     }
 
     const excludedSet = new Set((excludeDates || []).map((d) => String(d).slice(0, 10)));
-    const holidays = await db.query(
-        "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date FROM public_holidays WHERE start_date <= ? AND end_date >= ?",
-        [endIso, startIso]
+    const csAuto = await db.query('SELECT saturday_mode, standard_workdays_mode FROM company_settings LIMIT 1').catch(() => []);
+    const autoSettings = (csAuto && csAuto[0]) ? csAuto[0] : {};
+    const rawHolidays = await db.query(
+        "SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier, COALESCE(is_compensatory, 0) as is_compensatory FROM public_holidays"
     ).catch(() => []);
+    const holidays = expandHolidaysWithCompensatory(rawHolidays || [], autoSettings);
 
     const workingDates = [];
     let cursorMs = new Date(`${startIso}T00:00:00+07:00`).getTime();
     const endMs = new Date(`${endIso}T00:00:00+07:00`).getTime();
     while (cursorMs <= endMs) {
         const iso = getVietnamDateString(new Date(cursorMs));
-        if (!excludedSet.has(iso) && !isSundayIsoDate(iso)) {
+        if (!excludedSet.has(iso) && !isWeeklyOffDate(iso, autoSettings)) {
             const hol = findHolidayForDate(holidays || [], iso);
             if (!hol) {
                 workingDates.push(iso);
@@ -424,16 +446,39 @@ async function syncAccountantAutoAttendance(service, {
              WHERE employee_id IN (${placeholders}) AND record_date >= ? AND record_date <= ?`,
             [...empIds, startIso, endIso]
         ).catch(() => []),
+        // V78 FIX (TC-40): Kiểm tra cả khoảng start_datetime..end_datetime cho đơn nghỉ nhiều ngày!
         db.query(
-            `SELECT employee_id, DATE_FORMAT(request_date, '%Y-%m-%d') as request_date
+            `SELECT employee_id,
+                    DATE_FORMAT(request_date, '%Y-%m-%d') as request_date,
+                    DATE_FORMAT(start_datetime, '%Y-%m-%d') as start_iso,
+                    DATE_FORMAT(end_datetime, '%Y-%m-%d') as end_iso
              FROM requests
-             WHERE employee_id IN (${placeholders}) AND status = 'approved' AND request_date >= ? AND request_date <= ?`,
-            [...empIds, startIso, endIso]
+             WHERE employee_id IN (${placeholders})
+               AND status = 'approved'
+               AND (
+                   (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+                   OR (request_date >= ? AND request_date <= ?)
+               )`,
+            [...empIds, `${endIso} 23:59:59`, `${startIso} 00:00:00`, startIso, endIso]
         ).catch(() => [])
     ]);
 
     const existingKey = new Set((existingRows || []).map((r) => `${r.employee_id}::${r.record_date}`));
-    const reqKey = new Set((approvedReqRows || []).map((r) => `${r.employee_id}::${r.request_date}`));
+    const reqKey = new Set();
+    for (const r of approvedReqRows || []) {
+        const sIso = r.start_iso || r.request_date;
+        const eIso = r.end_iso || sIso;
+        if (!sIso) continue;
+        let dMs = new Date(`${sIso}T00:00:00+07:00`).getTime();
+        const dEndMs = new Date(`${eIso}T00:00:00+07:00`).getTime();
+        let guard = 0;
+        while (dMs <= dEndMs && guard < 62) {
+            const iso = getVietnamDateString(new Date(dMs));
+            reqKey.add(`${r.employee_id}::${iso}`);
+            dMs += 24 * 3600 * 1000;
+            guard += 1;
+        }
+    }
 
     let insertedCount = 0;
     for (const emp of accountants) {

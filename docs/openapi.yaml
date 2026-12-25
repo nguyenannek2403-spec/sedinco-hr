@@ -549,6 +549,17 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/payroll/post-lock-adjustments:
+    post:
+      tags: [Payroll]
+      summary: Record signed post-lock payroll adjustment/retro-pay targeting next open period (permission payroll_approve)
+      responses:
+        "201":
+          description: Post-lock adjustment recorded
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/payroll/confirm:
     post:
       tags: [Payroll]

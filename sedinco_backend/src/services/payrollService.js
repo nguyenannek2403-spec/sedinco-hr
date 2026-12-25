@@ -25,16 +25,58 @@ const PAYROLL_COMPANY_SETTINGS_FIELDS = `
     max_late_minutes_for_half_day, free_late_exempts_halfday,
     probation_salary_percent, probation_allowance_full,
     ot_rate_weekday, ot_rate_weekend, ot_rate_holiday, custom_ot_hourly_rate,
-    ot_calculation_mode, insurance_rate, monthly_paid_leave_limit, negative_salary_policy
+    ot_calculation_mode, insurance_rate, monthly_paid_leave_limit, negative_salary_policy,
+    standard_work_days, saturday_mode, standard_workdays_mode, workday_credit_mode,
+    grace_mode, early_grace_minutes, forgot_checkout_policy, holiday_work_pay_mode,
+    leave_quota_mode, bhxh_min_unpaid_exempt_days, night_shift_bonus_percent, allow_flexible_makeup
 `.replace(/\s+/g, ' ').trim();
 
 const PAYROLL_EMPLOYEE_FIELDS = `
     e.ma_nv, e.ho_ten, e.chuc_danh, e.department, e.role, e.avatar_url, e.status,
+    DATE_FORMAT(e.ngay_bat_dau_lam, '%Y-%m-%d') as ngay_bat_dau_lam,
+    DATE_FORMAT(e.termination_date, '%Y-%m-%d') as termination_date,
     e.ngay_chinh_thuc, e.luong_cb, e.phu_cap_an_trua, e.phu_cap_xang_xe, e.phu_cap_nha_o,
     e.thuong_htcv, e.phu_cap_trach_nhiem, e.phu_cap_tiep_khach, e.custom_allowances,
     e.has_insurance, e.shift_type, e.custom_start_time, e.custom_end_time,
     e.bank_code, e.bank_name, e.bank_account_number, e.bank_account_name
 `.replace(/\s+/g, ' ').trim();
+
+function overlayLivePayoutFields(frozenSlip, emp, periodRow, nameMap, notificationService) {
+    return {
+        ...frozenSlip,
+        is_snapshot_frozen: true,
+        salary_confirm_status: emp.salary_confirm_status || frozenSlip.salary_confirm_status || 'PENDING',
+        payout_status: resolveEffectivePayoutStatus(emp, periodRow),
+        dispute_status: resolveIsOpenDispute(emp) ? 'OPEN' : (emp.dispute_status || null),
+        dispute_resolved_at: emp.dispute_resolved_at || null,
+        dispute_resolved_note: emp.dispute_resolved_note || null,
+        report_sent_at: emp.report_sent_at || null,
+        report_sent_at_vn: formatVietnamDateTime(emp.report_sent_at),
+        dispute_reason: resolveIsOpenDispute(emp) ? (emp.dispute_reason || emp.dispute_note || null) : null,
+        dispute_note: resolveIsOpenDispute(emp) ? (emp.dispute_note || emp.dispute_reason || null) : null,
+        dispute_evidence_media: resolveIsOpenDispute(emp) ? (emp.dispute_evidence_media || null) : null,
+        admin_response: resolveIsOpenDispute(emp) ? (emp.admin_response || null) : null,
+        confirmed_at: emp.confirmed_at || null,
+        confirmed_at_vn: formatVietnamDateTime(emp.confirmed_at),
+        received_at: emp.received_at || null,
+        received_at_vn: formatVietnamDateTime(emp.received_at),
+        transfer_note: emp.transfer_note || null,
+        payroll_period_status: periodRow?.status || 'LOCKED',
+        payment_status: periodRow?.payment_status || 'UNPAID',
+        employee_payment_status:
+            emp.employee_payment_status === 'PAID' || periodRow?.payment_status === 'PAID'
+                ? 'PAID'
+                : 'UNPAID',
+        employee_paid_at: emp.employee_paid_at || null,
+        employee_paid_at_vn: formatVietnamDateTime(emp.employee_paid_at),
+        employee_paid_by: emp.employee_paid_by
+            ? notificationService.resolveDisplayActorName(emp.employee_paid_by, nameMap, 'Quản trị viên')
+            : null,
+        employee_paid_by_name: emp.employee_paid_by
+            ? notificationService.resolveDisplayActorName(emp.employee_paid_by, nameMap, 'Quản trị viên')
+            : null
+    };
+}
 
 class PayrollService {
     async calculateMonthlyPayroll(month, year, pagination = {}) {
@@ -44,10 +86,11 @@ class PayrollService {
         const limit = Math.min(maxCap, Math.max(1, parseInt(pagination.limit, 10) || maxCap));
         const page = Math.max(1, parseInt(pagination.page, 10) || 1);
         const offset = (page - 1) * limit;
+        const bypassSnapshot = Boolean(pagination.bypassSnapshot);
 
         const csRows = await query(`SELECT ${PAYROLL_COMPANY_SETTINGS_FIELDS} FROM company_settings LIMIT 1`).catch(() => []);
         const companySettings = (csRows && csRows[0]) ? csRows[0] : {};
-        const defaultStandardDays = getMonthlyStandardWorkdays(m, y);
+        const defaultStandardDays = getMonthlyStandardWorkdays(m, y, companySettings);
 
         const sql = `
             SELECT ${PAYROLL_EMPLOYEE_FIELDS}, ? as cong_chuan,
@@ -66,6 +109,7 @@ class PayrollService {
             FROM employees e 
             LEFT JOIN attendance a ON e.ma_nv = a.ma_nv AND a.thang = ? AND a.nam = ?
             WHERE (e.role IS NULL OR e.role != 'admin')
+              AND e.deleted_at IS NULL
             ORDER BY e.ma_nv ASC
             LIMIT ? OFFSET ?
         `;
@@ -76,20 +120,35 @@ class PayrollService {
         ]);
         if (!emps || emps.length === 0) return [];
 
-        const periodRows = await query(
-            'SELECT status, payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1',
-            [m, y]
-        ).catch(() => []);
+        const [periodRows, lockRows, snapshotRows] = await Promise.all([
+            query('SELECT status, payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => []),
+            query('SELECT is_locked FROM period_locks WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => []),
+            bypassSnapshot
+                ? Promise.resolve([])
+                : query('SELECT ma_nv, payload_json FROM payroll_items WHERE nam = ? AND thang = ? AND is_locked = 1', [y, m]).catch(() => [])
+        ]);
         const periodRow = (periodRows && periodRows[0]) ? periodRows[0] : null;
+        const isLockedPeriod = Boolean(lockRows && lockRows[0] && lockRows[0].is_locked);
+        const snapshotByEmp = new Map();
+        if (isLockedPeriod && !bypassSnapshot) {
+            for (const sr of snapshotRows || []) {
+                try {
+                    const parsed = JSON.parse(sr.payload_json);
+                    if (parsed && typeof parsed === 'object') snapshotByEmp.set(sr.ma_nv, parsed);
+                } catch (err) {
+                    logWarning('PAYROLL_SNAPSHOT_PARSE', 'Corrupt payroll_items payload_json skipped', err, { ma_nv: sr.ma_nv, month: m, year: y });
+                }
+            }
+        }
 
-        const holidays = await query("SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays ORDER BY start_date ASC");
+        const holidays = await query("SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier, COALESCE(is_compensatory, 0) as is_compensatory FROM public_holidays ORDER BY start_date ASC");
         const safeHolidays = holidays || [];
 
         const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
         const maNvs = emps.map((e) => e.ma_nv);
         const placeholders = maNvs.map(() => '?').join(',');
 
-        const [logs, otRegs, approvedReqs] = await Promise.all([
+        const [logs, otRegs, approvedReqs, compHistRows, leaveBalRows, adjRows] = await Promise.all([
             query(
                 `SELECT employee_id, DATE_FORMAT(record_date, "%Y-%m-%d") as record_date_iso, record_date,
                         status, ot_hours, check_in_time, check_out_time, late_minutes, early_leave_minutes, work_hours,
@@ -124,13 +183,59 @@ class PayrollService {
                    )
                  ORDER BY request_date ASC, id ASC`,
                 [...maNvs, `${monthEndInclusive} 23:59:59`, `${startDateStr} 00:00:00`, startDateStr, monthEndInclusive]
+            ).catch(() => []),
+            query(
+                `SELECT ma_nv, DATE_FORMAT(effective_from, '%Y-%m-%d') as effective_from,
+                        DATE_FORMAT(effective_to, '%Y-%m-%d') as effective_to,
+                        luong_cb, allowances_json, has_insurance
+                 FROM compensation_history
+                 WHERE ma_nv IN (${placeholders})
+                 ORDER BY effective_from ASC, id ASC`,
+                maNvs
+            ).catch(() => []),
+            query(
+                `SELECT ma_nv, entitled_days, carry_over_days, used_days
+                 FROM employee_leave_balances
+                 WHERE ma_nv IN (${placeholders}) AND year = ?`,
+                [...maNvs, y]
+            ).catch(() => []),
+            query(
+                `SELECT ma_nv, amount, adjustment_type, reason
+                 FROM payroll_adjustments
+                 WHERE ma_nv IN (${placeholders}) AND target_year = ? AND target_month = ? AND status = 'PENDING'`,
+                [...maNvs, y, m]
             ).catch(() => [])
         ]);
         const safeLogs = logs || [];
         const safeOtRegs = otRegs || [];
         const safeApprovedReqs = approvedReqs || [];
+        const compByEmp = new Map();
+        for (const ch of compHistRows || []) {
+            if (!compByEmp.has(ch.ma_nv)) compByEmp.set(ch.ma_nv, []);
+            compByEmp.get(ch.ma_nv).push(ch);
+        }
+        const leaveBalByEmp = new Map((leaveBalRows || []).map((b) => [b.ma_nv, b]));
+        const adjByEmp = new Map();
+        for (const a of adjRows || []) {
+            if (!adjByEmp.has(a.ma_nv)) adjByEmp.set(a.ma_nv, []);
+            adjByEmp.get(a.ma_nv).push(a);
+        }
 
-        return emps.map(emp => {
+        const activeOrWorkedEmps = emps.filter((emp) => {
+            if (snapshotByEmp.has(emp.ma_nv)) return true;
+            const hasLogs = safeLogs.some((l) => l.employee_id === emp.ma_nv);
+            if (hasLogs) return true;
+            if (String(emp.status || 'active').toLowerCase() === 'inactive') {
+                return Boolean(emp.termination_date && emp.termination_date >= startDateStr);
+            }
+            return true;
+        });
+
+        return activeOrWorkedEmps.map(emp => {
+            if (snapshotByEmp.has(emp.ma_nv)) {
+                return overlayLivePayoutFields(snapshotByEmp.get(emp.ma_nv), emp, periodRow, nameMap, notificationService);
+            }
+
             const empLogs = safeLogs.filter(l => l.employee_id === emp.ma_nv);
             const allowances = {
                 an_trua: emp.phu_cap_an_trua,
@@ -140,12 +245,18 @@ class PayrollService {
                 trach_nhiem: emp.phu_cap_trach_nhiem,
                 tiep_khach: emp.phu_cap_tiep_khach
             };
+            const bal = leaveBalByEmp.get(emp.ma_nv);
+            const annualRemaining = bal
+                ? Math.max(0, (Number(bal.entitled_days) || 12) + (Number(bal.carry_over_days) || 0))
+                : 12;
 
             const calc = calculateEmployeeSalary({
                 luong_cb: emp.luong_cb,
                 cong_chuan: defaultStandardDays,
                 month: m,
                 year: y,
+                ngay_bat_dau_lam: emp.ngay_bat_dau_lam,
+                termination_date: emp.termination_date,
                 ngay_chinh_thuc: emp.ngay_chinh_thuc,
                 status: emp.status,
                 chuc_danh: emp.chuc_danh,
@@ -159,6 +270,9 @@ class PayrollService {
                 has_insurance: emp.has_insurance,
                 otRegistrations: safeOtRegs.filter(r => r.employee_id === emp.ma_nv),
                 approvedRequests: safeApprovedReqs.filter(r => r.employee_id === emp.ma_nv),
+                annualLeaveRemaining: annualRemaining,
+                compensationHistory: compByEmp.get(emp.ma_nv) || [],
+                carryOverAdjustments: adjByEmp.get(emp.ma_nv) || [],
                 companySettings,
                 bonusAmount: Number(emp.bonus_amount) || 0,
                 penaltyAmount: Number(emp.penalty_amount) || 0,
@@ -218,6 +332,12 @@ class PayrollService {
                 holidayWorkAmount: calc.holidayWorkAmount || 0,
                 holidayWorkDays: calc.holidayWorkDays || 0,
                 holidayWorkBreakdown: calc.holidayWorkBreakdown || [],
+                nightBonusAmount: calc.nightBonusAmount || 0,
+                statutoryLeaveDays: calc.statutoryLeaveDays || 0,
+                sickLeaveDays: calc.sickLeaveDays || 0,
+                adjustmentLedgerAmount: calc.adjustmentLedgerAmount || 0,
+                bhxhExemptBy14DayRule: Boolean(calc.bhxhExemptBy14DayRule),
+                is_snapshot_frozen: false,
                 otAmount: calc.otAmount,
                 bonusAmount,
                 penaltyAmount,
@@ -278,7 +398,7 @@ class PayrollService {
 
         const csRows = await query(`SELECT ${PAYROLL_COMPANY_SETTINGS_FIELDS} FROM company_settings LIMIT 1`).catch(() => []);
         const companySettings = (csRows && csRows[0]) ? csRows[0] : {};
-        const defaultStandardDays = getMonthlyStandardWorkdays(m, y);
+        const defaultStandardDays = getMonthlyStandardWorkdays(m, y, companySettings);
 
         const sql = `
             SELECT ${PAYROLL_EMPLOYEE_FIELDS}, ? as cong_chuan,
@@ -304,13 +424,13 @@ class PayrollService {
 
         const emp = emps[0];
         if (emp.role === 'admin') return null;
-        const holidays = await query("SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier FROM public_holidays ORDER BY start_date ASC");
+        const holidays = await query("SELECT id, holiday_name, DATE_FORMAT(start_date, '%Y-%m-%d') as start_date, DATE_FORMAT(end_date, '%Y-%m-%d') as end_date, COALESCE(salary_multiplier, 3.00) as salary_multiplier, COALESCE(is_compensatory, 0) as is_compensatory FROM public_holidays ORDER BY start_date ASC");
         const safeHolidays = holidays || [];
 
         const { startDateStr, endDateStr, monthEndInclusive } = getMonthDateBounds(m, y);
 
         const notificationService = require('./notificationService');
-        const [logs, otRegs, approvedReqs, lockRows, periodRows, nameMap] = await Promise.all([
+        const [logs, otRegs, approvedReqs, lockRows, periodRows, nameMap, snapRows, compHistRows, leaveBalRows, adjRows] = await Promise.all([
             query(
                 `SELECT employee_id, DATE_FORMAT(record_date, "%Y-%m-%d") as record_date_iso, record_date,
                         status, ot_hours, check_in_time, check_out_time, late_minutes, early_leave_minutes, work_hours,
@@ -348,13 +468,42 @@ class PayrollService {
             ).catch(() => []),
             query('SELECT is_locked, locked_by, locked_at FROM period_locks WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => []),
             query('SELECT status, payment_status FROM payroll_periods WHERE month = ? AND year = ? LIMIT 1', [m, y]).catch(() => []),
-            notificationService.getPersonnelDisplayMap(query)
+            notificationService.getPersonnelDisplayMap(query),
+            query('SELECT payload_json FROM payroll_items WHERE ma_nv = ? AND nam = ? AND thang = ? AND is_locked = 1 LIMIT 1', [ma_nv, y, m]).catch(() => []),
+            query(
+                `SELECT ma_nv, DATE_FORMAT(effective_from, '%Y-%m-%d') as effective_from,
+                        DATE_FORMAT(effective_to, '%Y-%m-%d') as effective_to,
+                        luong_cb, allowances_json, has_insurance
+                 FROM compensation_history WHERE ma_nv = ? ORDER BY effective_from ASC, id ASC`,
+                [ma_nv]
+            ).catch(() => []),
+            query('SELECT entitled_days, carry_over_days, used_days FROM employee_leave_balances WHERE ma_nv = ? AND year = ? LIMIT 1', [ma_nv, y]).catch(() => []),
+            query(
+                `SELECT amount, adjustment_type, reason FROM payroll_adjustments
+                 WHERE ma_nv = ? AND target_year = ? AND target_month = ? AND status = 'PENDING'`,
+                [ma_nv, y, m]
+            ).catch(() => [])
         ]);
         const safeLogs = logs || [];
         const safeOtRegs = otRegs || [];
         const safeApprovedReqs = approvedReqs || [];
         const lockRow = (lockRows && lockRows[0]) ? lockRows[0] : null;
         const periodRow = (periodRows && periodRows[0]) ? periodRows[0] : null;
+
+        // V78 MISA AMIS: Nếu kỳ đã KHÓA SỔ và có snapshot bất biến trong payroll_items -> trả về bản chụp đóng băng
+        if (lockRow && lockRow.is_locked && snapRows && snapRows[0]?.payload_json) {
+            try {
+                const frozen = JSON.parse(snapRows[0].payload_json);
+                if (frozen && typeof frozen === 'object') {
+                    return {
+                        ...overlayLivePayoutFields(frozen, emp, periodRow, nameMap, notificationService),
+                        period_locked: true
+                    };
+                }
+            } catch (err) {
+                logWarning('PAYROLL_MY_SNAPSHOT_PARSE', 'Corrupt single payroll_items payload_json skipped', err, { ma_nv, month: m, year: y });
+            }
+        }
 
         const allowances = {
             an_trua: emp.phu_cap_an_trua,
@@ -364,12 +513,18 @@ class PayrollService {
             trach_nhiem: emp.phu_cap_trach_nhiem,
             tiep_khach: emp.phu_cap_tiep_khach
         };
+        const bal = leaveBalRows?.[0] || null;
+        const annualRemaining = bal
+            ? Math.max(0, (Number(bal.entitled_days) || 12) + (Number(bal.carry_over_days) || 0))
+            : 12;
 
         const calc = calculateEmployeeSalary({
             luong_cb: emp.luong_cb,
             cong_chuan: defaultStandardDays,
             month: m,
             year: y,
+            ngay_bat_dau_lam: emp.ngay_bat_dau_lam,
+            termination_date: emp.termination_date,
             ngay_chinh_thuc: emp.ngay_chinh_thuc,
             status: emp.status,
             chuc_danh: emp.chuc_danh,
@@ -383,6 +538,9 @@ class PayrollService {
             has_insurance: emp.has_insurance,
             otRegistrations: safeOtRegs,
             approvedRequests: safeApprovedReqs,
+            annualLeaveRemaining: annualRemaining,
+            compensationHistory: compHistRows || [],
+            carryOverAdjustments: adjRows || [],
             companySettings,
             bonusAmount: Number(emp.bonus_amount) || 0,
             penaltyAmount: Number(emp.penalty_amount) || 0,
@@ -437,6 +595,12 @@ class PayrollService {
             holidayWorkAmount: calc.holidayWorkAmount || 0,
             holidayWorkDays: calc.holidayWorkDays || 0,
             holidayWorkBreakdown: calc.holidayWorkBreakdown || [],
+            nightBonusAmount: calc.nightBonusAmount || 0,
+            statutoryLeaveDays: calc.statutoryLeaveDays || 0,
+            sickLeaveDays: calc.sickLeaveDays || 0,
+            adjustmentLedgerAmount: calc.adjustmentLedgerAmount || 0,
+            bhxhExemptBy14DayRule: Boolean(calc.bhxhExemptBy14DayRule),
+            is_snapshot_frozen: false,
             period_locked: Boolean(lockRow && lockRow.is_locked),
             payroll_period_status: periodRow?.status || 'DRAFT',
             payment_status: periodRow?.payment_status || 'UNPAID',
@@ -834,6 +998,164 @@ class PayrollService {
                     payout_status: t.payout_status === 'RECEIVED' ? 'RECEIVED' : (t.employee_payment_status === 'PAID' || t.payout_status === 'PAID' ? 'PAID' : 'REPORT_SENT')
                 }))
             }
+        };
+    }
+
+    /**
+     * V78 MISA AMIS: Đóng băng bảng lương tháng vào bảng payroll_items khi khóa sổ kỳ công
+     * và tự động ghi nhận công nợ chuyển kỳ (carryOverDebt) vào payroll_adjustments cho tháng sau.
+     */
+    async snapshotPeriodPayroll(month, year, lockedBy = 'admin') {
+        const m = parseInt(month, 10);
+        const y = parseInt(year, 10);
+        if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y)) return { snapshotted: 0 };
+
+        const rows = await this.calculateMonthlyPayroll(m, y, { exportAll: true, bypassSnapshot: true });
+        if (!Array.isArray(rows) || rows.length === 0) return { snapshotted: 0 };
+
+        const nextM = m === 12 ? 1 : m + 1;
+        const nextY = m === 12 ? y + 1 : y;
+
+        await withTransaction(async (txQuery) => {
+            for (const slip of rows) {
+                const empId = slip.ma_nv || slip.id_nhan_vien;
+                if (!empId) continue;
+                const frozenPayload = JSON.stringify({ ...slip, is_snapshot_frozen: true });
+                await txQuery(
+                    `INSERT INTO payroll_items (
+                        ma_nv, thang, nam, snapshot_version, is_locked,
+                        base_salary, standard_work_days, actual_work_days,
+                        gross_salary, total_insurance, net_salary, carry_over_debt,
+                        payload_json, locked_by, locked_at
+                     ) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                     ON DUPLICATE KEY UPDATE
+                        snapshot_version = snapshot_version + 1,
+                        is_locked = 1,
+                        base_salary = VALUES(base_salary),
+                        standard_work_days = VALUES(standard_work_days),
+                        actual_work_days = VALUES(actual_work_days),
+                        gross_salary = VALUES(gross_salary),
+                        total_insurance = VALUES(total_insurance),
+                        net_salary = VALUES(net_salary),
+                        carry_over_debt = VALUES(carry_over_debt),
+                        payload_json = VALUES(payload_json),
+                        locked_by = VALUES(locked_by),
+                        locked_at = NOW()`,
+                    [
+                        empId,
+                        m,
+                        y,
+                        Number(slip.baseSalary) || 0,
+                        Number(slip.standardWorkDays) || 26,
+                        Number(slip.actualWorkDays) || 0,
+                        Number(slip.grossSalary) || 0,
+                        Number(slip.totalInsurance) || 0,
+                        Number(slip.netSalary) || 0,
+                        Number(slip.carryOverDebt) || 0,
+                        frozenPayload,
+                        String(lockedBy || 'admin').slice(0, 50)
+                    ]
+                );
+
+                // Đánh dấu các điều chỉnh chờ kỳ này là đã áp dụng (APPLIED)
+                await txQuery(
+                    `UPDATE payroll_adjustments
+                     SET status = 'APPLIED'
+                     WHERE ma_nv = ? AND target_year = ? AND target_month = ? AND status = 'PENDING'`,
+                    [empId, y, m]
+                );
+
+                // Nếu còn nợ chuyển kỳ (do tạm ứng > lương), ghi sổ cái sang tháng sau
+                if ((Number(slip.carryOverDebt) || 0) > 0) {
+                    const existingDebt = await txQuery(
+                        `SELECT id FROM payroll_adjustments
+                         WHERE ma_nv = ? AND source_year = ? AND source_month = ? AND adjustment_type = 'CARRY_OVER_DEBT' AND status = 'PENDING' LIMIT 1`,
+                        [empId, y, m]
+                    );
+                    if (!existingDebt || existingDebt.length === 0) {
+                        await txQuery(
+                            `INSERT INTO payroll_adjustments (
+                                ma_nv, source_month, source_year, target_month, target_year,
+                                adjustment_type, amount, reason, status, created_by
+                             ) VALUES (?, ?, ?, ?, ?, 'CARRY_OVER_DEBT', ?, ?, 'PENDING', ?)`,
+                            [
+                                empId,
+                                m,
+                                y,
+                                nextM,
+                                nextY,
+                                -Math.abs(Number(slip.carryOverDebt)),
+                                `Khấu trừ công nợ chuyển từ kỳ lương T${m}/${y}`,
+                                String(lockedBy || 'admin').slice(0, 50)
+                            ]
+                        );
+                    }
+                }
+            }
+        });
+
+        return { snapshotted: rows.length, month: m, year: y };
+    }
+
+    /**
+     * V78 MISA AMIS: Ghi nhận bút toán điều chỉnh sau chốt (truy lĩnh / khấu trừ bổ sung) sang kỳ mở kế tiếp
+     * thay vì mở khóa sửa đè số liệu kỳ lịch sử đã chốt.
+     */
+    async createPostLockAdjustment({
+        ma_nv,
+        source_month,
+        source_year,
+        target_month,
+        target_year,
+        adjustment_type = 'CORRECTION',
+        amount,
+        reason,
+        current_user = null
+    } = {}) {
+        const cleanMaNv = String(ma_nv || '').trim();
+        const sm = parseInt(source_month, 10);
+        const sy = parseInt(source_year, 10);
+        const tm = parseInt(target_month, 10) || (sm === 12 ? 1 : sm + 1);
+        const ty = parseInt(target_year, 10) || (sm === 12 ? sy + 1 : sy);
+        const cleanAmount = parseStrictVndAmount(amount, { fieldName: 'amount', allowNegative: true });
+        if (!cleanMaNv || !Number.isInteger(sm) || sm < 1 || sm > 12 || !Number.isInteger(sy) || cleanAmount === 0) {
+            const err = new Error('Thông tin bút toán điều chỉnh sau chốt không hợp lệ!');
+            err.statusCode = 400;
+            throw err;
+        }
+        const validTypes = ['CORRECTION', 'RETRO_PAY', 'CARRY_OVER_DEBT', 'BONUS', 'DEDUCTION'];
+        const cleanType = validTypes.includes(String(adjustment_type || '').toUpperCase())
+            ? String(adjustment_type).toUpperCase()
+            : 'CORRECTION';
+        const actorId = current_user ? (current_user.ma_nv || current_user.username || 'admin') : 'admin';
+
+        await withTransaction(async (txQuery) => {
+            await assertPeriodUnlocked(
+                txQuery,
+                tm,
+                ty,
+                `Kỳ đích Tháng ${tm}/${ty} đã bị KHÓA SỔ. Vui lòng chọn kỳ mở để ghi nhận bút toán điều chỉnh!`
+            );
+            await txQuery(
+                `INSERT INTO payroll_adjustments (
+                    ma_nv, source_month, source_year, target_month, target_year,
+                    adjustment_type, amount, reason, status, created_by
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
+                [cleanMaNv, sm, sy, tm, ty, cleanType, cleanAmount, String(reason || `Điều chỉnh kỳ T${sm}/${sy}`).slice(0, 255), actorId]
+            );
+        });
+
+        await logAuditEvent({
+            actor_id: actorId,
+            actor_role: current_user ? current_user.role : 'admin',
+            action: 'CREATE_POST_LOCK_ADJUSTMENT',
+            resource: 'payroll_adjustments',
+            details: { ma_nv: cleanMaNv, source_month: sm, source_year: sy, target_month: tm, target_year: ty, adjustment_type: cleanType, amount: cleanAmount }
+        });
+
+        return {
+            success: true,
+            message: `Đã ghi nhận bút toán điều chỉnh ${cleanAmount.toLocaleString('vi-VN')}đ cho ${cleanMaNv} vào kỳ T${tm}/${ty}!`
         };
     }
 

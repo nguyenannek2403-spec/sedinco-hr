@@ -106,17 +106,13 @@ function countSundaysInMonth(month, year) {
     return sundays;
 }
 
-/**
- * Tính số ngày công chuẩn theo tháng = Tổng số ngày trong tháng - Số ngày Chủ nhật.
- * VD: Tháng 11/2026 (30 ngày, 5 CN) -> 25 ngày công chuẩn.
- */
-function getMonthlyStandardWorkdays(month, year) {
-    const parts = getVietnamDateParts();
-    const m = parseInt(month, 10) || parts.month;
-    const y = parseInt(year, 10) || parts.year;
-    const totalDays = getDaysInMonth(m, y);
-    const sundays = countSundaysInMonth(m, y);
-    return Math.max(1, totalDays - sundays);
+function addDaysIso(isoDateStr, deltaDays = 1) {
+    const iso = normalizePureIsoDate(isoDateStr);
+    const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return '';
+    const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + Number(deltaDays || 0)));
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
 function isSundayIsoDate(isoDateStr) {
@@ -129,14 +125,83 @@ function isSundayIsoDate(isoDateStr) {
     return new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0;
 }
 
+function isSaturdayIsoDate(isoDateStr) {
+    const iso = normalizePureIsoDate(isoDateStr);
+    const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return false;
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    const d = Number(match[3]);
+    return new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 6;
+}
+
+function normalizeSaturdayMode(settings) {
+    const raw = String(settings?.saturday_mode || 'FULL').trim().toUpperCase();
+    if (raw === 'OFF' || raw === 'MORNING_ONLY' || raw === 'FULL') return raw;
+    return 'FULL';
+}
+
+function isWeeklyOffDate(isoDateStr, settings = null) {
+    if (isSundayIsoDate(isoDateStr)) return true;
+    if (isSaturdayIsoDate(isoDateStr) && normalizeSaturdayMode(settings) === 'OFF') return true;
+    return false;
+}
+
+function getDayExpectedCredit(isoDateStr, settings = null) {
+    if (isWeeklyOffDate(isoDateStr, settings)) return 0;
+    if (isSaturdayIsoDate(isoDateStr) && normalizeSaturdayMode(settings) === 'MORNING_ONLY') return 0.5;
+    return 1;
+}
+
+/**
+ * Tính số ngày công chuẩn theo tháng (Chuẩn MISA AMIS):
+ * - Nếu standard_workdays_mode = 'FIXED' và có standard_work_days > 0 -> dùng số cố định (VD: 22, 24, 26).
+ * - Mặc định 'CALENDAR': tính theo lịch thực tế kết hợp saturday_mode:
+ *   + FULL: T2-T7 cả ngày (Tổng ngày - Chủ nhật)
+ *   + MORNING_ONLY: T2-T6 cả ngày + T7 buổi sáng (0.5)
+ *   + OFF: T2-T6 cả ngày (nghỉ T7 & CN)
+ */
+function getMonthlyStandardWorkdays(month, year, settings = null) {
+    const parts = getVietnamDateParts();
+    const m = parseInt(month, 10) || parts.month;
+    const y = parseInt(year, 10) || parts.year;
+
+    const mode = String(settings?.standard_workdays_mode || 'CALENDAR').trim().toUpperCase();
+    if (mode === 'FIXED') {
+        const fixed = Number(settings?.standard_work_days);
+        if (Number.isFinite(fixed) && fixed > 0) {
+            return Math.round(fixed * 100) / 100;
+        }
+    }
+
+    const satMode = normalizeSaturdayMode(settings);
+    const totalDays = getDaysInMonth(m, y);
+    if (satMode === 'FULL') {
+        const sundays = countSundaysInMonth(m, y);
+        return Math.max(1, totalDays - sundays);
+    }
+
+    let sum = 0;
+    for (let d = 1; d <= totalDays; d++) {
+        const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        sum += getDayExpectedCredit(iso, settings);
+    }
+    return Math.max(1, Math.round(sum * 100) / 100);
+}
+
 module.exports = {
     getVietnamDateParts,
     getVietnamDateString,
     getVietnamTimeString,
     formatVietnamDateTime,
     normalizePureIsoDate,
+    addDaysIso,
     getDaysInMonth,
     countSundaysInMonth,
     getMonthlyStandardWorkdays,
-    isSundayIsoDate
+    isSundayIsoDate,
+    isSaturdayIsoDate,
+    isWeeklyOffDate,
+    getDayExpectedCredit,
+    normalizeSaturdayMode
 };

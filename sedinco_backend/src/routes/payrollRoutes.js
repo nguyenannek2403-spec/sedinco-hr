@@ -11,7 +11,8 @@ const {
     payrollConfirmSchema,
     payrollResolveDisputeSchema,
     payrollSendReportSchema,
-    payrollPaymentStatusSchema
+    payrollPaymentStatusSchema,
+    payrollPostLockAdjustmentSchema
 } = require('../validators/coreSchemas');
 
 const payrollCalcLimiter = createRateLimiter({ scope: 'payroll_calc', windowSeconds: 60, maxRequests: 20 });
@@ -44,6 +45,7 @@ router.get('/calculate', authenticateToken, requireAuth, (req, res) => {
     });
 });
 router.post('/adjustments', authenticateToken, requirePermission('payroll_calculate'), payrollAdjustLimiter, validateRequest(payrollAdjustSchema), idempotencyMiddleware(), (req, res, next) => payrollController.adjustSalary(req, res, next));
+router.post('/post-lock-adjustments', authenticateToken, requirePermission('payroll_approve'), payrollAdjustLimiter, validateRequest(payrollPostLockAdjustmentSchema), idempotencyMiddleware(), (req, res, next) => payrollController.createPostLockAdjustment(req, res, next));
 
 // 4. Gửi báo cáo xác nhận lương & Chốt chuyển khoản (Chỉ Admin - V45)
 router.post('/send-report', authenticateToken, requireRole(['admin']), validateRequest(payrollSendReportSchema), (req, res, next) => payrollController.sendSalaryReport(req, res, next));

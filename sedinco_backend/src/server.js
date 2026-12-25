@@ -26,7 +26,12 @@ const REQUIRED_TABLES = [
     'media_upload_events',
     'media_usage_snapshots',
     'user_device_logs',
-    'user_device_sessions'
+    'user_device_sessions',
+    'attendance_events',
+    'compensation_history',
+    'payroll_items',
+    'payroll_adjustments',
+    'employee_leave_balances'
 ];
 
 function toPromiseClient(client) {

@@ -245,16 +245,40 @@ function classifyRequestCategory(requestType, shiftScope = '') {
     return classifyEngineRequestType(requestType, shiftScope);
 }
 
+function isStatutoryLeaveRequestType(requestType) {
+    const raw = String(requestType || '').trim();
+    const lower = raw.toLowerCase();
+    const upper = raw.toUpperCase();
+    return (
+        upper === 'VR' ||
+        upper === 'VIEC_RIENG' ||
+        upper === 'STATUTORY_LEAVE' ||
+        upper === 'WEDDING_LEAVE' ||
+        upper === 'BEREAVEMENT_LEAVE' ||
+        lower.includes('việc riêng') ||
+        lower.includes('viec rieng') ||
+        lower.includes('kết hôn') ||
+        lower.includes('ket hon') ||
+        lower.includes('cưới') ||
+        lower.includes('nghỉ tang') ||
+        lower.includes('nghi tang')
+    );
+}
+
 function isSickLeaveRequestType(requestType) {
     const raw = String(requestType || '').trim();
     const lower = raw.toLowerCase();
     const upper = raw.toUpperCase();
     return (
         upper === 'OM' ||
+        upper === 'TS' ||
         upper === 'SICK' ||
         upper === 'SICK_LEAVE' ||
+        upper === 'MATERNITY' ||
         lower.includes('ốm') ||
         lower.includes('nghi om') ||
+        lower.includes('thai sản') ||
+        lower.includes('thai san') ||
         lower.includes('sick')
     );
 }
@@ -274,7 +298,7 @@ function isUnpaidLeaveRequestType(requestType) {
 
 function isPaidLeaveRequestType(requestType) {
     if (!requestType) return false;
-    if (isUnpaidLeaveRequestType(requestType) || isSickLeaveRequestType(requestType)) {
+    if (isUnpaidLeaveRequestType(requestType) || isSickLeaveRequestType(requestType) || isStatutoryLeaveRequestType(requestType)) {
         return false;
     }
     return classifyRequestCategory(requestType) === 'LEAVE';
@@ -314,7 +338,7 @@ async function fetchCompanySchedule(dbQuery = query) {
         `SELECT work_start, lunch_start, lunch_end, work_end,
                 grace_period_minutes, late_policy_type, free_late_occurrences,
                 max_late_minutes_for_half_day, free_late_exempts_halfday,
-                monthly_paid_leave_limit
+                monthly_paid_leave_limit, leave_quota_mode
          FROM company_settings LIMIT 1`
     ).catch(() => []);
     const cs = (csRows && csRows[0]) ? csRows[0] : {};
@@ -671,12 +695,84 @@ function serializeRequestTimestamps(row, nameMap = null) {
     };
 }
 
+async function getLeaveQuotaConfig(queryFn = query) {
+    const rows = await queryFn('SELECT monthly_paid_leave_limit, leave_quota_mode FROM company_settings LIMIT 1').catch(() => []);
+    const row = rows?.[0] || {};
+    const rawMonthly = row.monthly_paid_leave_limit;
+    const monthlyQuota = (rawMonthly === undefined || rawMonthly === null || rawMonthly === '')
+        ? 1
+        : (Number.isFinite(Number(rawMonthly)) ? Math.max(0, Math.min(31, Number(rawMonthly))) : 1);
+    const leaveQuotaMode = String(row.leave_quota_mode || 'ANNUAL_POOL').trim().toUpperCase() === 'MONTHLY_CAP'
+        ? 'MONTHLY_CAP'
+        : 'ANNUAL_POOL';
+    return { leaveQuotaMode, monthlyQuota };
+}
+
+async function getAnnualPaidLeaveUsage(queryFn, ma_nv, year, { lockRows = false, excludeReqId = null, cs = null } = {}) {
+    const lockClause = lockRows ? ' FOR UPDATE' : '';
+    const y = parseInt(year, 10);
+    const schedule = cs || await fetchCompanySchedule(queryFn);
+    const balRows = await queryFn(
+        `SELECT entitled_days, carry_over_days, used_days FROM employee_leave_balances WHERE ma_nv = ? AND year = ? LIMIT 1${lockClause}`,
+        [ma_nv, y]
+    ).catch(() => []);
+    const bal = balRows?.[0] || null;
+    const entitled = bal ? Number(bal.entitled_days ?? 12) : 12;
+    const carryOver = bal ? Number(bal.carry_over_days ?? 0) : 0;
+    const annualQuota = Math.max(0, Number((entitled + carryOver).toFixed(2)));
+
+    const logRows = await queryFn(
+        `SELECT DATE_FORMAT(record_date, '%Y-%m-%d') as d, work_credit
+         FROM attendance_logs
+         WHERE employee_id = ? AND YEAR(record_date) = ? AND status = 'P'${lockClause}`,
+        [ma_nv, y]
+    );
+    const reqRows = await queryFn(
+        `SELECT id, request_type, status, shift_scope, estimated_units, estimated_hours, reason,
+                DATE_FORMAT(request_date, '%Y-%m-%d') as request_date_iso,
+                DATE_FORMAT(start_datetime, '%Y-%m-%d %H:%i:%s') as start_datetime_str,
+                DATE_FORMAT(end_datetime, '%Y-%m-%d %H:%i:%s') as end_datetime_str
+         FROM requests
+         WHERE employee_id = ?
+           AND status IN ('pending', 'approved')
+           AND (
+               (start_datetime IS NOT NULL AND end_datetime IS NOT NULL AND start_datetime <= ? AND end_datetime >= ?)
+               OR YEAR(request_date) = ?
+           )${lockClause}`,
+        [ma_nv, `${y}-12-31 23:59:59`, `${y}-01-01 00:00:00`, y]
+    );
+
+    const approvedByDate = new Map();
+    const pendingByDate = new Map();
+    for (const r of reqRows || []) {
+        if (excludeReqId && Number(r.id) === Number(excludeReqId)) continue;
+        if (!isPaidLeaveRequestType(r.request_type)) continue;
+        const st = String(r.status || '').toLowerCase();
+        for (let m = 1; m <= 12; m++) {
+            const items = computeRequestPaidUnitsInMonth(r, m, y, schedule);
+            for (const item of items) {
+                if (st === 'approved') mergeSlotEntry(approvedByDate, item.iso, item);
+                else if (st === 'pending') mergeSlotEntry(pendingByDate, item.iso, item);
+            }
+        }
+    }
+    for (const row of logRows || []) {
+        if (!row.d || approvedByDate.has(row.d)) continue;
+        const unit = Number(row.work_credit) === 0.5 ? 0.5 : 1;
+        mergeSlotEntry(approvedByDate, row.d, { unit, morning: true, afternoon: unit >= 1 });
+    }
+    const summary = summarizePaidLeaveMaps(approvedByDate, pendingByDate);
+    return {
+        ...summary,
+        annualQuota,
+        entitledDays: entitled,
+        carryOverDays: carryOver
+    };
+}
+
 async function getMonthlyLeaveQuota(queryFn = query) {
-    const rows = await queryFn('SELECT monthly_paid_leave_limit FROM company_settings LIMIT 1').catch(() => []);
-    const raw = rows?.[0]?.monthly_paid_leave_limit;
-    if (raw === undefined || raw === null || raw === '') return 1;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? Math.max(0, Math.min(31, parsed)) : 1;
+    const cfg = await getLeaveQuotaConfig(queryFn);
+    return cfg.monthlyQuota;
 }
 
 async function getMonthlyPaidLeaveUsage(queryFn, ma_nv, month, year, { lockRows = false, excludeReqId = null, cs = null } = {}) {
@@ -1057,20 +1153,44 @@ class RequestService {
             error.statusCode = 404;
             throw error;
         }
-        const quota = await getMonthlyLeaveQuota(query);
-        const usage = await getMonthlyPaidLeaveUsage(query, ma_nv, targetMonth, targetYear);
-        const remaining = Number(Math.max(0, quota - usage.committedCount).toFixed(2));
+        const { leaveQuotaMode, monthlyQuota } = await getLeaveQuotaConfig(query);
+        const monthlyUsage = await getMonthlyPaidLeaveUsage(query, ma_nv, targetMonth, targetYear);
+        const annualUsage = await getAnnualPaidLeaveUsage(query, ma_nv, targetYear);
 
+        if (leaveQuotaMode === 'ANNUAL_POOL') {
+            const remaining = Number(Math.max(0, annualUsage.annualQuota - annualUsage.committedCount).toFixed(2));
+            return {
+                employee_id: ma_nv,
+                month: targetMonth,
+                year: targetYear,
+                leave_quota_mode: 'ANNUAL_POOL',
+                quota: annualUsage.annualQuota,
+                used: annualUsage.approvedCount,
+                pending: annualUsage.pendingCount,
+                committed: annualUsage.committedCount,
+                remaining,
+                approved_remaining: Number(Math.max(0, annualUsage.annualQuota - annualUsage.approvedCount).toFixed(2)),
+                annual_entitled: annualUsage.entitledDays,
+                annual_carry_over: annualUsage.carryOverDays,
+                monthly_used: monthlyUsage.approvedCount,
+                is_monthly_quota: false
+            };
+        }
+
+        const remaining = Number(Math.max(0, monthlyQuota - monthlyUsage.committedCount).toFixed(2));
         return {
             employee_id: ma_nv,
             month: targetMonth,
             year: targetYear,
-            quota,
-            used: usage.approvedCount,
-            pending: usage.pendingCount,
-            committed: usage.committedCount,
+            leave_quota_mode: 'MONTHLY_CAP',
+            quota: monthlyQuota,
+            used: monthlyUsage.approvedCount,
+            pending: monthlyUsage.pendingCount,
+            committed: monthlyUsage.committedCount,
             remaining,
-            approved_remaining: Number(Math.max(0, quota - usage.approvedCount).toFixed(2)),
+            approved_remaining: Number(Math.max(0, monthlyQuota - monthlyUsage.approvedCount).toFixed(2)),
+            annual_entitled: annualUsage.entitledDays,
+            annual_remaining: Number(Math.max(0, annualUsage.annualQuota - annualUsage.committedCount).toFixed(2)),
             is_monthly_quota: true
         };
     }
@@ -1416,27 +1536,48 @@ class RequestService {
             }
 
             if (isPaidLeaveRequestType(cleanType)) {
-                const monthlyQuota = await getMonthlyLeaveQuota(query);
-                const unitsByMonth = new Map();
-                for (const iso of impactedDates) {
-                    const [yStr, mStr] = iso.split('-');
-                    const ymKey = `${yStr}-${mStr}`;
-                    const dateInfo = metrics.perDateUnits.get(iso);
-                    const dayUnit = dateInfo ? dateInfo.unit : 1;
-                    if (!unitsByMonth.has(ymKey)) {
-                        unitsByMonth.set(ymKey, { y: Number(yStr), m: Number(mStr), addUnits: 0 });
+                const { leaveQuotaMode, monthlyQuota } = await getLeaveQuotaConfig(query);
+                if (leaveQuotaMode === 'ANNUAL_POOL') {
+                    const unitsByYear = new Map();
+                    for (const iso of impactedDates) {
+                        const yNum = Number(iso.slice(0, 4));
+                        const dateInfo = metrics.perDateUnits.get(iso);
+                        const dayUnit = dateInfo ? dateInfo.unit : 1;
+                        unitsByYear.set(yNum, (unitsByYear.get(yNum) || 0) + dayUnit);
                     }
-                    unitsByMonth.get(ymKey).addUnits += dayUnit;
-                }
-                for (const { y, m, addUnits } of unitsByMonth.values()) {
-                    const usage = await getMonthlyPaidLeaveUsage(query, targetId, m, y, { lockRows: false, cs: schedule });
-                    if (usage.committedCount >= monthlyQuota - 1e-6 || (usage.committedCount + addUnits) > monthlyQuota + 1e-6) {
-                        const error = new Error(
-                            `Bạn đã dùng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Vui lòng chọn Nghỉ không lương nếu cần nghỉ thêm.`
-                        );
-                        error.statusCode = 400;
-                        error.code = 'MONTHLY_PAID_LEAVE_EXCEEDED';
-                        throw error;
+                    for (const [yNum, addUnits] of unitsByYear.entries()) {
+                        const usage = await getAnnualPaidLeaveUsage(query, targetId, yNum, { lockRows: false, cs: schedule });
+                        if (usage.committedCount >= usage.annualQuota - 1e-6 || (usage.committedCount + addUnits) > usage.annualQuota + 1e-6) {
+                            const error = new Error(
+                                `Bạn đã dùng hết quỹ phép năm ${yNum} (${usage.annualQuota} ngày). Vui lòng chọn Nghỉ không lương nếu cần nghỉ thêm.`
+                            );
+                            error.statusCode = 400;
+                            error.code = 'ANNUAL_PAID_LEAVE_EXCEEDED';
+                            throw error;
+                        }
+                    }
+                } else {
+                    const unitsByMonth = new Map();
+                    for (const iso of impactedDates) {
+                        const [yStr, mStr] = iso.split('-');
+                        const ymKey = `${yStr}-${mStr}`;
+                        const dateInfo = metrics.perDateUnits.get(iso);
+                        const dayUnit = dateInfo ? dateInfo.unit : 1;
+                        if (!unitsByMonth.has(ymKey)) {
+                            unitsByMonth.set(ymKey, { y: Number(yStr), m: Number(mStr), addUnits: 0 });
+                        }
+                        unitsByMonth.get(ymKey).addUnits += dayUnit;
+                    }
+                    for (const { y, m, addUnits } of unitsByMonth.values()) {
+                        const usage = await getMonthlyPaidLeaveUsage(query, targetId, m, y, { lockRows: false, cs: schedule });
+                        if (usage.committedCount >= monthlyQuota - 1e-6 || (usage.committedCount + addUnits) > monthlyQuota + 1e-6) {
+                            const error = new Error(
+                                `Bạn đã dùng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Vui lòng chọn Nghỉ không lương nếu cần nghỉ thêm.`
+                            );
+                            error.statusCode = 400;
+                            error.code = 'MONTHLY_PAID_LEAVE_EXCEEDED';
+                            throw error;
+                        }
                     }
                 }
             }
@@ -1558,29 +1699,50 @@ class RequestService {
                 }
             }
 
-            // Khóa hạn mức nghỉ có lương theo tháng (hỗ trợ đơn vị thập phân 0.5 / 1.0, bỏ qua Chủ nhật ở khoảng nhiều ngày)
+            // Khóa hạn mức nghỉ có lương (Hỗ trợ cả ANNUAL_POOL 12 ngày/năm chuẩn MISA AMIS & MONTHLY_CAP)
             if (isPaidLeaveRequestType(cleanType)) {
-                const monthlyQuota = await getMonthlyLeaveQuota(txQuery);
-                const unitsByMonth = new Map();
-                for (const iso of impactedDates) {
-                    const [yStr, mStr] = iso.split('-');
-                    const ymKey = `${yStr}-${mStr}`;
-                    const dateInfo = metrics.perDateUnits.get(iso);
-                    const dayUnit = dateInfo ? dateInfo.unit : 1;
-                    if (!unitsByMonth.has(ymKey)) {
-                        unitsByMonth.set(ymKey, { y: Number(yStr), m: Number(mStr), addUnits: 0 });
+                const { leaveQuotaMode, monthlyQuota } = await getLeaveQuotaConfig(txQuery);
+                if (leaveQuotaMode === 'ANNUAL_POOL') {
+                    const unitsByYear = new Map();
+                    for (const iso of impactedDates) {
+                        const yNum = Number(iso.slice(0, 4));
+                        const dateInfo = metrics.perDateUnits.get(iso);
+                        const dayUnit = dateInfo ? dateInfo.unit : 1;
+                        unitsByYear.set(yNum, (unitsByYear.get(yNum) || 0) + dayUnit);
                     }
-                    unitsByMonth.get(ymKey).addUnits += dayUnit;
-                }
-                for (const { y, m, addUnits } of unitsByMonth.values()) {
-                    const usage = await getMonthlyPaidLeaveUsage(txQuery, targetId, m, y, { lockRows: true, cs: schedule });
-                    if (usage.committedCount >= monthlyQuota - 1e-6 || (usage.committedCount + addUnits) > monthlyQuota + 1e-6) {
-                        const error = new Error(
-                            `Bạn đã dùng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Vui lòng chọn Nghỉ không lương nếu cần nghỉ thêm.`
-                        );
-                        error.statusCode = 400;
-                        error.code = 'MONTHLY_PAID_LEAVE_EXCEEDED';
-                        throw error;
+                    for (const [yNum, addUnits] of unitsByYear.entries()) {
+                        const usage = await getAnnualPaidLeaveUsage(txQuery, targetId, yNum, { lockRows: true, cs: schedule });
+                        if (usage.committedCount >= usage.annualQuota - 1e-6 || (usage.committedCount + addUnits) > usage.annualQuota + 1e-6) {
+                            const error = new Error(
+                                `Bạn đã dùng hết quỹ phép năm ${yNum} (${usage.annualQuota} ngày). Vui lòng chọn Nghỉ không lương nếu cần nghỉ thêm.`
+                            );
+                            error.statusCode = 400;
+                            error.code = 'ANNUAL_PAID_LEAVE_EXCEEDED';
+                            throw error;
+                        }
+                    }
+                } else {
+                    const unitsByMonth = new Map();
+                    for (const iso of impactedDates) {
+                        const [yStr, mStr] = iso.split('-');
+                        const ymKey = `${yStr}-${mStr}`;
+                        const dateInfo = metrics.perDateUnits.get(iso);
+                        const dayUnit = dateInfo ? dateInfo.unit : 1;
+                        if (!unitsByMonth.has(ymKey)) {
+                            unitsByMonth.set(ymKey, { y: Number(yStr), m: Number(mStr), addUnits: 0 });
+                        }
+                        unitsByMonth.get(ymKey).addUnits += dayUnit;
+                    }
+                    for (const { y, m, addUnits } of unitsByMonth.values()) {
+                        const usage = await getMonthlyPaidLeaveUsage(txQuery, targetId, m, y, { lockRows: true, cs: schedule });
+                        if (usage.committedCount >= monthlyQuota - 1e-6 || (usage.committedCount + addUnits) > monthlyQuota + 1e-6) {
+                            const error = new Error(
+                                `Bạn đã dùng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Vui lòng chọn Nghỉ không lương nếu cần nghỉ thêm.`
+                            );
+                            error.statusCode = 400;
+                            error.code = 'MONTHLY_PAID_LEAVE_EXCEEDED';
+                            throw error;
+                        }
                     }
                 }
             }
@@ -1776,27 +1938,60 @@ class RequestService {
             const schedule = await fetchCompanySchedule(txQuery);
 
             if (normalizedStatus === 'approved' && isPaidLeaveRequestType(row.request_type)) {
-                const monthlyQuota = await getMonthlyLeaveQuota(txQuery);
-                const reqUnitsByMonth = new Map();
-                for (const ym of checkedMonths) {
-                    const [y, m] = ym.split('-').map(Number);
-                    const items = computeRequestPaidUnitsInMonth(row, m, y, schedule);
-                    const addUnits = items.reduce((sum, it) => sum + it.unit, 0);
-                    reqUnitsByMonth.set(ym, { y, m, addUnits });
-                }
-                for (const { y, m, addUnits } of reqUnitsByMonth.values()) {
-                    const usage = await getMonthlyPaidLeaveUsage(txQuery, row.employee_id, m, y, {
-                        lockRows: true,
-                        excludeReqId: row.id,
-                        cs: schedule
-                    });
-                    if (usage.approvedCount >= monthlyQuota - 1e-6 || (usage.approvedCount + addUnits) > monthlyQuota + 1e-6) {
-                        const error = new Error(
-                            `${targetEmpName} đã sử dụng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Chỉ có thể duyệt Nghỉ không lương!`
-                        );
-                        error.statusCode = 400;
-                        error.code = 'MONTHLY_PAID_LEAVE_EXCEEDED';
-                        throw error;
+                const { leaveQuotaMode, monthlyQuota } = await getLeaveQuotaConfig(txQuery);
+                if (leaveQuotaMode === 'ANNUAL_POOL') {
+                    const reqUnitsByYear = new Map();
+                    for (const ym of checkedMonths) {
+                        const [y, m] = ym.split('-').map(Number);
+                        const items = computeRequestPaidUnitsInMonth(row, m, y, schedule);
+                        const addUnits = items.reduce((sum, it) => sum + it.unit, 0);
+                        reqUnitsByYear.set(y, (reqUnitsByYear.get(y) || 0) + addUnits);
+                    }
+                    for (const [y, addUnits] of reqUnitsByYear.entries()) {
+                        const usage = await getAnnualPaidLeaveUsage(txQuery, row.employee_id, y, {
+                            lockRows: true,
+                            excludeReqId: row.id,
+                            cs: schedule
+                        });
+                        if (usage.approvedCount >= usage.annualQuota - 1e-6 || (usage.approvedCount + addUnits) > usage.annualQuota + 1e-6) {
+                            const error = new Error(
+                                `${targetEmpName} đã sử dụng hết quỹ phép năm ${y} (${usage.annualQuota} ngày). Chỉ có thể duyệt Nghỉ không lương!`
+                            );
+                            error.statusCode = 400;
+                            error.code = 'ANNUAL_PAID_LEAVE_EXCEEDED';
+                            throw error;
+                        }
+                        await txQuery(
+                            `INSERT INTO employee_leave_balances (ma_nv, year, entitled_days, carry_over_days, used_days)
+                             VALUES (?, ?, ?, ?, ?)
+                             ON DUPLICATE KEY UPDATE used_days = VALUES(used_days)`,
+                            [row.employee_id, y, usage.entitledDays, usage.carryOverDays, Number((usage.approvedCount + addUnits).toFixed(2))]
+                        ).catch((err) => {
+                            logWarning('REQ_LEAVE_BAL_SYNC', 'Failed to update employee_leave_balances used_days', err, { ma_nv: row.employee_id, year: y });
+                        });
+                    }
+                } else {
+                    const reqUnitsByMonth = new Map();
+                    for (const ym of checkedMonths) {
+                        const [y, m] = ym.split('-').map(Number);
+                        const items = computeRequestPaidUnitsInMonth(row, m, y, schedule);
+                        const addUnits = items.reduce((sum, it) => sum + it.unit, 0);
+                        reqUnitsByMonth.set(ym, { y, m, addUnits });
+                    }
+                    for (const { y, m, addUnits } of reqUnitsByMonth.values()) {
+                        const usage = await getMonthlyPaidLeaveUsage(txQuery, row.employee_id, m, y, {
+                            lockRows: true,
+                            excludeReqId: row.id,
+                            cs: schedule
+                        });
+                        if (usage.approvedCount >= monthlyQuota - 1e-6 || (usage.approvedCount + addUnits) > monthlyQuota + 1e-6) {
+                            const error = new Error(
+                                `${targetEmpName} đã sử dụng hết ${monthlyQuota} lượt nghỉ có lương trong tháng ${m}/${y}. Chỉ có thể duyệt Nghỉ không lương!`
+                            );
+                            error.statusCode = 400;
+                            error.code = 'MONTHLY_PAID_LEAVE_EXCEEDED';
+                            throw error;
+                        }
                     }
                 }
             }
@@ -1815,6 +2010,7 @@ class RequestService {
 
             const isUnpaidLeave = isUnpaidLeaveRequestType(row.request_type);
             const isSickLeave = isSickLeaveRequestType(row.request_type);
+            const isStatutoryLeave = isStatutoryLeaveRequestType(row.request_type);
             const isPaidLeave = isPaidLeaveRequestType(row.request_type);
 
             if (normalizedStatus === 'approved') {
@@ -1925,6 +2121,31 @@ class RequestService {
                                  WHERE employee_id = ? AND record_date = ?`,
                                 [String(row.reason || '').slice(0, 350), mergedLinks, row.employee_id, dateIso]
                             );
+                        } else if (isHalfTrip) {
+                            // V78 FIX (TC-20): Công tác nửa buổi khi chưa có chấm công buổi còn lại CHỈ ghi nhận 0.5 công (không tặng 1.0!)
+                            await txQuery(
+                                `INSERT INTO attendance_logs (
+                                    employee_id, record_date, status, work_credit, duration_status, work_location_type,
+                                    field_note, location_name, late_minutes, early_leave_minutes,
+                                    linked_request_ids, is_suspicious, is_low_trust
+                                 ) VALUES (?, ?, '0.5', 0.50, 'APPROVED_BUSINESS_TRIP', 'FIELD_WORK', ?, 'Đi công tác nửa buổi (Đơn đã duyệt)', 0, 0, ?, 0, 0)
+                                 ON DUPLICATE KEY UPDATE
+                                    status = CASE WHEN status IN ('1', '1/OT', 'P', 'L') THEN status ELSE '0.5' END,
+                                    work_credit = GREATEST(COALESCE(work_credit, 0), 0.50),
+                                    work_location_type = 'FIELD_WORK',
+                                    field_note = COALESCE(NULLIF(?, ''), field_note),
+                                    location_name = COALESCE(NULLIF(location_name, ''), 'Đi công tác nửa buổi (Đơn đã duyệt)'),
+                                    linked_request_ids = VALUES(linked_request_ids),
+                                    is_suspicious = 0,
+                                    is_low_trust = 0`,
+                                [
+                                    row.employee_id,
+                                    dateIso,
+                                    String(row.reason || 'Đi công tác nửa buổi').slice(0, 350),
+                                    mergedLinks,
+                                    String(row.reason || '').slice(0, 350)
+                                ]
+                            );
                         } else {
                             await txQuery(
                                 `INSERT INTO attendance_logs (
@@ -1973,20 +2194,13 @@ class RequestService {
                             [row.employee_id, dateIso]
                         );
                         const existingAtt = logRes?.[0] || null;
+                        // V78 P0 FIX (TC-28): CHỈ tính lại attendance_logs khi ĐÃ có dữ liệu chấm công thực tế!
+                        // Tuyệt đối KHÔNG chèn sẵn status='OT' khi nhân viên chưa chấm công (gây khóa check-in & trả tiền OT ma!).
                         if (existingAtt && (existingAtt.check_in_time || existingAtt.check_out_time)) {
                             await attendanceService.recalculateAttendanceRowWithApprovedRequests(
                                 row.employee_id,
                                 dateIso,
                                 { txQuery, currentUser: current_user }
-                            );
-                        } else {
-                            const newStatus = existingAtt && existingAtt.status === '1' ? '1/OT' : 'OT';
-                            const mergedLinks = appendLinkedRequestId(existingAtt?.linked_request_ids, row.id);
-                            await txQuery(
-                                `INSERT INTO attendance_logs (employee_id, record_date, status, ot_hours, linked_request_ids)
-                                 VALUES (?, ?, ?, ?, ?)
-                                 ON DUPLICATE KEY UPDATE status = ?, ot_hours = GREATEST(IFNULL(ot_hours, 0), ?), linked_request_ids = VALUES(linked_request_ids)`,
-                                [row.employee_id, dateIso, newStatus, approvedOtHours, mergedLinks, newStatus, approvedOtHours]
                             );
                         }
                     }
@@ -2048,7 +2262,26 @@ class RequestService {
                             );
                         }
                     }
+                } else if (isStatutoryLeave) {
+                    // Điều 115 BLLĐ 2019: Nghỉ việc riêng hưởng nguyên lương (Cưới/Tang) -> status='VR', 1.0 công, KHÔNG trừ phép năm
+                    for (const dateIso of impactedDates) {
+                        const attRows = await txQuery(
+                            'SELECT linked_request_ids FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE',
+                            [row.employee_id, dateIso]
+                        );
+                        const mergedLinks = appendLinkedRequestId(attRows?.[0]?.linked_request_ids, row.id);
+                        await txQuery(
+                            `INSERT INTO attendance_logs (employee_id, record_date, status, work_credit, duration_status, late_minutes, early_leave_minutes, linked_request_ids)
+                             VALUES (?, ?, 'VR', 1.00, 'APPROVED_STATUTORY_LEAVE', 0, 0, ?)
+                             ON DUPLICATE KEY UPDATE status = 'VR', work_credit = 1.00, duration_status = 'APPROVED_STATUTORY_LEAVE', late_minutes = 0, early_leave_minutes = 0, linked_request_ids = VALUES(linked_request_ids)`,
+                            [row.employee_id, dateIso, mergedLinks]
+                        );
+                    }
                 } else if (isSickLeave) {
+                    const rawTypeUp = String(row.request_type || '').trim().toUpperCase();
+                    const sickCode = (rawTypeUp === 'TS' || rawTypeUp === 'MATERNITY' || String(row.request_type || '').toLowerCase().includes('thai'))
+                        ? 'TS'
+                        : 'OM';
                     for (const dateIso of impactedDates) {
                         const attRows = await txQuery(
                             'SELECT status, check_in_time, check_out_time, linked_request_ids FROM attendance_logs WHERE employee_id = ? AND record_date = ? FOR UPDATE',
@@ -2057,7 +2290,7 @@ class RequestService {
                         const existingAtt = attRows?.[0] || null;
                         const mergedLinks = appendLinkedRequestId(existingAtt?.linked_request_ids, row.id);
                         const stUpper = String(existingAtt?.status || '').toUpperCase();
-                        if (existingAtt && (existingAtt.check_in_time || existingAtt.check_out_time) && ['1', '1/OT', 'OT', 'P', 'L'].includes(stUpper)) {
+                        if (existingAtt && (existingAtt.check_in_time || existingAtt.check_out_time) && ['1', '1/OT', 'OT', 'P', 'L', 'VR'].includes(stUpper)) {
                             await txQuery(
                                 'UPDATE attendance_logs SET linked_request_ids = ? WHERE employee_id = ? AND record_date = ?',
                                 [mergedLinks, row.employee_id, dateIso]
@@ -2065,9 +2298,9 @@ class RequestService {
                         } else {
                             await txQuery(
                                 `INSERT INTO attendance_logs (employee_id, record_date, status, work_credit, duration_status, late_minutes, early_leave_minutes, linked_request_ids)
-                                 VALUES (?, ?, 'KP', 0, 'APPROVED_SICK_LEAVE', 0, 0, ?)
-                                 ON DUPLICATE KEY UPDATE status = 'KP', work_credit = 0, duration_status = 'APPROVED_SICK_LEAVE', late_minutes = 0, early_leave_minutes = 0, linked_request_ids = VALUES(linked_request_ids)`,
-                                [row.employee_id, dateIso, mergedLinks]
+                                 VALUES (?, ?, ?, 0, 'APPROVED_SICK_LEAVE', 0, 0, ?)
+                                 ON DUPLICATE KEY UPDATE status = VALUES(status), work_credit = 0, duration_status = 'APPROVED_SICK_LEAVE', late_minutes = 0, early_leave_minutes = 0, linked_request_ids = VALUES(linked_request_ids)`,
+                                [row.employee_id, dateIso, sickCode, mergedLinks]
                             );
                         }
                     }

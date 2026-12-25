@@ -103,8 +103,8 @@ async function runCase(id, name, fn) {
         assert.strictEqual(out.latePenaltyAmount, 0, `Expected 0 late penalty, got ${out.latePenaltyAmount}`);
     });
 
-    await runCase('REG-AUD-C04B', 'NIGHT_SHIFT forgot-checkout at 18:00 settles 0.5 credit and 0 late minutes', () => {
-        const res = settleForgotCheckOut({
+    await runCase('REG-AUD-C04B', 'NIGHT_SHIFT forgot-checkout at 18:00 yields 0 late mins, 0 credit in MISA default & 0.5 in legacy opt-in', () => {
+        const resMisa = settleForgotCheckOut({
             checkInTime: '18:00:00',
             shiftCode: 'NIGHT_SHIFT',
             workStartStr: '08:00',
@@ -112,8 +112,21 @@ async function runCase(id, name, fn) {
             lunchEndStr: '13:30',
             workEndStr: '17:30'
         });
-        assert.strictEqual(res.late_minutes, 0, `Expected late_minutes=0, got ${res.late_minutes}`);
-        assert.strictEqual(res.work_credit, 0.5, `Expected work_credit=0.5, got ${res.work_credit}`);
+        assert.strictEqual(resMisa.late_minutes, 0, `Expected late_minutes=0, got ${resMisa.late_minutes}`);
+        assert.strictEqual(resMisa.work_credit, 0, `Expected MISA default work_credit=0, got ${resMisa.work_credit}`);
+        assert.strictEqual(resMisa.duration_status, 'INCOMPLETE_MISSING_CHECKOUT');
+
+        const resLegacy = settleForgotCheckOut({
+            checkInTime: '18:00:00',
+            shiftCode: 'NIGHT_SHIFT',
+            forgotCheckoutPolicy: 'LEGACY_MORNING_HALF',
+            workStartStr: '08:00',
+            lunchStartStr: '12:00',
+            lunchEndStr: '13:30',
+            workEndStr: '17:30'
+        });
+        assert.strictEqual(resLegacy.late_minutes, 0, `Expected legacy late_minutes=0, got ${resLegacy.late_minutes}`);
+        assert.strictEqual(resLegacy.work_credit, 0.5, `Expected legacy opt-in work_credit=0.5, got ${resLegacy.work_credit}`);
     });
 
     await runCase('REG-AUD-C04C', 'NIGHT_SHIFT 22:00-06:00 with post-midnight punch 00:10 -> 06:00 handles overnight math', () => {

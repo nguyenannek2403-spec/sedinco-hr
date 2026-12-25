@@ -278,8 +278,9 @@ async function probe(id, category, title, fn) {
             };
         });
 
-        // RT-12: Race Condition — Concurrent Paid Leave Requests Exceeding Monthly Limit (1/month)
+        // RT-12: Race Condition — Concurrent Paid Leave Requests Exceeding Quota (set MONTHLY_CAP=1 explicitly for race probe)
         await probe('RT-RACE-01', 'Concurrency', '5 parallel leave requests in 2095-08 to bypass monthly_paid_leave_limit=1', async () => {
+            await query("UPDATE company_settings SET leave_quota_mode = 'MONTHLY_CAP', monthly_paid_leave_limit = 1");
             const dates = ['2095-08-01', '2095-08-02', '2095-08-03', '2095-08-04', '2095-08-05'];
             const responses = await Promise.all(
                 dates.map(d => harness.request('POST', '/requests', {
@@ -288,6 +289,7 @@ async function probe(id, category, title, fn) {
                 }))
             );
             const createdCount = responses.filter(r => r.status === 201).length;
+            await query("UPDATE company_settings SET leave_quota_mode = 'ANNUAL_POOL'");
             return {
                 result: createdCount <= 1 ? 'DEFENDED' : 'VULNERABLE',
                 httpStatus: responses.map(r => r.status).join(','),

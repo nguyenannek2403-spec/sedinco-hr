@@ -96,7 +96,90 @@ function computeWaivedMinutesInWindow(boundaryStartMins, boundaryEndMins, approv
 }
 
 /**
+ * Tính phút làm việc rơi vào khung giờ ban đêm theo BLLĐ 2019 Điều 106 (22:00 – 06:00).
+ * Hỗ trợ cả ca trong ngày (VD 22:00-23:59) lẫn ca qua nửa đêm (VD 22:00-06:00 -> 1320..1800).
+ */
+function computeNightOverlapMinutes(startMins, endMins) {
+    if (startMins === null || endMins === null || endMins <= startMins) return 0;
+    // Khung đêm [0..360] (00:00-06:00), [1320..1800] (22:00-06:00 hôm sau), [2760..2880] (22:00 hôm sau)
+    return (
+        overlapMinutes(startMins, endMins, 0, 360) +
+        overlapMinutes(startMins, endMins, 1320, 1800) +
+        overlapMinutes(startMins, endMins, 2760, 3240)
+    );
+}
+
+/**
+ * Kiểm tra thời điểm hiện tại có nằm trong cửa sổ đóng ca đêm ngày hôm trước không.
+ * Mặc định cho phép đóng ca đêm tới shiftEnd + 4 giờ (VD ca 22:00-06:00 -> đóng tới 10:00:00 inclusive).
+ */
+function isWithinOvernightCheckoutWindow(timeStr, shiftEndStr = '06:00', maxExtraHours = 4) {
+    const mins = parseTimeToMinutes(timeStr, null);
+    if (mins === null) return false;
+    const endMins = parseTimeToMinutes(shiftEndStr, 360);
+    // Nếu giờ kết thúc ca nằm sau nửa đêm (00:00..12:00), cho phép đóng ca từ 00:00 đến endMins + maxExtraHours*60
+    const normalizedEnd = endMins <= 720 ? endMins : 360;
+    const cutoffMins = Math.min(720, normalizedEnd + Math.max(0, Number(maxExtraHours) || 0) * 60);
+    return mins <= cutoffMins;
+}
+
+function parseTimeToSeconds(timeStr, fallback = null) {
+    if (timeStr === null || timeStr === undefined) return fallback;
+    if (typeof timeStr === 'number' && Number.isFinite(timeStr)) return Math.round(timeStr);
+    const match = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (!match) return fallback;
+    const hh = parseInt(match[1], 10);
+    const mm = parseInt(match[2], 10);
+    const ss = match[3] ? parseInt(match[3], 10) : 0;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return fallback;
+    return hh * 3600 + mm * 60 + ss;
+}
+
+/**
+ * Lọc các lượt chấm công trùng do bấm nhầm đúp trong khoảng debounceMinutes (mặc định 3 phút).
+ * Giữ nguyên toàn bộ danh sách có gắn cờ is_ignored để bảo toàn tính bất biến (append-only).
+ */
+function deduplicatePunchEvents(events = [], debounceMinutes = 3) {
+    if (!Array.isArray(events) || events.length === 0) {
+        return { validEvents: [], ignoredEvents: [], allAnnotated: [] };
+    }
+    const debounceSecs = Math.max(0, Number(debounceMinutes) || 0) * 60;
+    const normalized = events
+        .map((ev, idx) => {
+            const rawTime = ev?.event_time || ev?.time || ev?.check_time || '';
+            const secs = parseTimeToSeconds(rawTime, null);
+            return { ev, idx, secs };
+        })
+        .filter((x) => x.secs !== null)
+        .sort((a, b) => a.secs - b.secs || a.idx - b.idx);
+
+    const validEvents = [];
+    const ignoredEvents = [];
+    const allAnnotated = [];
+    let lastValidSecs = null;
+
+    for (const item of normalized) {
+        if (lastValidSecs !== null && debounceSecs > 0 && (item.secs - lastValidSecs) < debounceSecs) {
+            const ignored = { ...item.ev, is_ignored: true, ignore_reason: 'DUPLICATE_DEBOUNCE' };
+            ignoredEvents.push(ignored);
+            allAnnotated.push(ignored);
+        } else {
+            const kept = { ...item.ev, is_ignored: false, ignore_reason: null };
+            validEvents.push(kept);
+            allAnnotated.push(kept);
+            lastValidSecs = item.secs;
+        }
+    }
+
+    return { validEvents, ignoredEvents, allAnnotated };
+}
+
+/**
  * Tính phút đi muộn và về sớm chuẩn MISA AMIS 2 ca động theo company_settings & đơn miễn trừ.
+ * - Hỗ trợ graceMode ('DEDUCT_GRACE' | 'THRESHOLD_ONLY') & earlyGraceMinutes riêng.
+ * - Vá bẫy ranh giới trưa: không phạt 220p đi muộn sáng khi chỉ vào làm buổi chiều (vd 11:55),
+ *   và không phạt 239p về sớm chiều khi chỉ làm buổi sáng (vd ra lúc 13:31).
+ * - Không cộng chồng grace lên đơn xin đi muộn/về sớm đã duyệt (LATE_EARLY).
  */
 function computeLateAndEarlyMinutes({
     checkInTime,
@@ -109,11 +192,16 @@ function computeLateAndEarlyMinutes({
     customStartStr = null,
     customEndStr = null,
     graceMinutes = 15,
+    earlyGraceMinutes = 0,
+    graceMode = 'DEDUCT_GRACE',
+    allowFlexibleMakeup = false,
     approvedWaiverWindows = [],
     hasMorningPaidLeave = false,
     hasAfternoonPaidLeave = false,
     hasMorningLeave = false,
-    hasAfternoonLeave = false
+    hasAfternoonLeave = false,
+    hasMorningBusinessTrip = false,
+    hasAfternoonBusinessTrip = false
 } = {}) {
     let rawInMins = parseTimeToMinutes(checkInTime, null);
     const rawOutMins = parseTimeToMinutes(checkOutTime, null);
@@ -125,9 +213,11 @@ function computeLateAndEarlyMinutes({
     const customStartMins = customStartStr ? parseTimeToMinutes(customStartStr, null) : null;
     const customEndMins = customEndStr ? parseTimeToMinutes(customEndStr, null) : null;
     const cleanGrace = Math.max(0, Number(graceMinutes) || 0);
+    const cleanEarlyGrace = Math.max(0, Number(earlyGraceMinutes) || 0);
+    const normGraceMode = String(graceMode || 'DEDUCT_GRACE').trim().toUpperCase();
 
-    const anyMorningLeave = Boolean(hasMorningPaidLeave || hasMorningLeave);
-    const anyAfternoonLeave = Boolean(hasAfternoonPaidLeave || hasAfternoonLeave);
+    const anyMorningCovered = Boolean(hasMorningPaidLeave || hasMorningLeave || hasMorningBusinessTrip);
+    const anyAfternoonCovered = Boolean(hasAfternoonPaidLeave || hasAfternoonLeave || hasAfternoonBusinessTrip);
     const normShift = String(shiftCode || 'FULL_DAY').trim().toUpperCase();
 
     let targetStart = morningStartMins;
@@ -137,16 +227,17 @@ function computeLateAndEarlyMinutes({
     if (normShift === 'NIGHT_SHIFT') {
         const defaultNightStart = morningStartMins >= 1080 ? morningStartMins : 1080;
         targetStart = customStartMins !== null ? customStartMins : defaultNightStart;
-        if (effectiveInMins !== null && effectiveInMins < 360 && targetStart >= 1080) {
+        if (effectiveInMins !== null && effectiveInMins < 600 && targetStart >= 1080) {
             effectiveInMins += 1440;
         }
     } else if (normShift === 'MORNING_SHIFT') {
         targetStart = customStartMins !== null ? customStartMins : morningStartMins;
     } else if (
         normShift === 'AFTERNOON_SHIFT' ||
-        anyMorningLeave ||
-        (normShift === 'FULL_DAY' && rawInMins !== null && rawInMins >= morningEndMins)
+        anyMorningCovered ||
+        (normShift === 'FULL_DAY' && rawInMins !== null && rawInMins >= (morningEndMins - MIN_VALID_CHECK_MINUTES))
     ) {
+        // V78: Vào sát giờ nghỉ trưa (còn < 15p buổi sáng, vd 11:55) được tính là vào cho ca chiều, không phạt 220p đi muộn sáng
         targetStart = afternoonStartMins;
         isAfternoonArrival = true;
     } else {
@@ -156,9 +247,21 @@ function computeLateAndEarlyMinutes({
     const waivedLateMins = (effectiveInMins !== null && effectiveInMins > targetStart)
         ? computeWaivedMinutesInWindow(targetStart, effectiveInMins, approvedWaiverWindows)
         : 0;
-    const late_minutes = effectiveInMins !== null
-        ? Math.max(0, effectiveInMins - targetStart - cleanGrace - waivedLateMins)
-        : 0;
+
+    let late_minutes = 0;
+    if (effectiveInMins !== null && effectiveInMins > targetStart) {
+        const rawLate = effectiveInMins - targetStart;
+        if (waivedLateMins > 0) {
+            // Đã có đơn xin đi muộn/miễn trừ: tính trực tiếp phần vượt quá đơn (không cộng chồng thêm grace)
+            late_minutes = Math.max(0, rawLate - waivedLateMins);
+        } else if (rawLate <= cleanGrace) {
+            late_minutes = 0;
+        } else if (normGraceMode === 'THRESHOLD_ONLY') {
+            late_minutes = rawLate;
+        } else {
+            late_minutes = Math.max(0, rawLate - cleanGrace);
+        }
+    }
 
     const defaultEndMins = (normShift === 'NIGHT_SHIFT' && afternoonEndMins <= 1080)
         ? 1320
@@ -174,9 +277,15 @@ function computeLateAndEarlyMinutes({
         }
     } else if (
         normShift === 'MORNING_SHIFT' ||
-        anyAfternoonLeave ||
-        (rawInMins !== null && rawOutMins !== null && rawInMins < morningEndMins && rawOutMins <= afternoonStartMins)
+        anyAfternoonCovered ||
+        (
+            rawInMins !== null &&
+            rawOutMins !== null &&
+            rawInMins < (morningEndMins - MIN_VALID_CHECK_MINUTES) &&
+            rawOutMins <= (afternoonStartMins + MIN_VALID_CHECK_MINUTES)
+        )
     ) {
+        // V78: Ra trong giờ trưa hoặc sát đầu ca chiều (< 15p ca chiều, vd 13:31) chỉ tính chốt ca sáng, không phạt 239p về sớm chiều
         targetEnd = morningEndMins;
         isMorningOnlyCheckout = true;
     }
@@ -184,9 +293,31 @@ function computeLateAndEarlyMinutes({
     const waivedEarlyMins = (effectiveOutMins !== null && effectiveOutMins < targetEnd)
         ? computeWaivedMinutesInWindow(effectiveOutMins, targetEnd, approvedWaiverWindows)
         : 0;
-    const early_leave_minutes = (effectiveOutMins !== null && effectiveOutMins < targetEnd)
-        ? Math.max(0, targetEnd - effectiveOutMins - waivedEarlyMins)
-        : 0;
+
+    let early_leave_minutes = 0;
+    if (effectiveOutMins !== null && effectiveOutMins < targetEnd) {
+        const rawEarly = targetEnd - effectiveOutMins;
+        if (waivedEarlyMins > 0) {
+            early_leave_minutes = Math.max(0, rawEarly - waivedEarlyMins);
+        } else if (rawEarly <= cleanEarlyGrace) {
+            early_leave_minutes = 0;
+        } else if (normGraceMode === 'THRESHOLD_ONLY') {
+            early_leave_minutes = rawEarly;
+        } else {
+            early_leave_minutes = Math.max(0, rawEarly - cleanEarlyGrace);
+        }
+    }
+
+    // Ca linh hoạt làm bù giờ (VD vào 08:30, ra 18:00 đủ 8h): miễn đi muộn & về sớm
+    if (allowFlexibleMakeup && normShift === 'FULL_DAY' && effectiveInMins !== null && effectiveOutMins !== null) {
+        const expectedTotal = Math.max(1, (morningEndMins - morningStartMins) + (afternoonEndMins - afternoonStartMins));
+        const lunchOv = overlapMinutes(effectiveInMins, effectiveOutMins, morningEndMins, afternoonStartMins);
+        const netWorked = Math.max(0, (effectiveOutMins - effectiveInMins) - lunchOv);
+        if (netWorked >= expectedTotal) {
+            late_minutes = 0;
+            early_leave_minutes = 0;
+        }
+    }
 
     return {
         late_minutes,
@@ -202,29 +333,37 @@ function computeLateAndEarlyMinutes({
 
 /**
  * Chốt công cho bản ghi Quên chấm công ra (chỉ có check_in_time, không có check_out_time qua 00:00 GMT+7).
- * - Vào ca sáng: 0,5 công sáng (FORGOT_CHECKOUT_MORNING), cộng thêm 0,5 nếu có đơn phép chiều.
- * - Vào ca chiều: 0 công (FORGOT_CHECKOUT_AFTERNOON), cộng 0,5 nếu có đơn phép sáng.
+ * - Chuẩn MISA AMIS (mặc định forgotCheckoutPolicy = 'INCOMPLETE_ZERO'):
+ *   Ghi nhận Thiếu giờ ra (INCOMPLETE_MISSING_CHECKOUT), tạm tính 0 công thực tế (chỉ giữ công phép đã duyệt nếu có)
+ *   cho tới khi nhân viên gửi Đơn bổ sung giờ ra và được Quản lý duyệt.
+ * - Chế độ LEGACY_MORNING_HALF (tùy chọn cũ): chỉ cho 0,5 công sáng khi vào sớm đủ >= 120 phút trước giờ trưa
+ *   (chặn tuyệt đối kẽ hở vào 11:59 vẫn ăn 0,5 công).
  */
 function settleForgotCheckOut({
     checkInTime,
     workStartStr = '08:00',
     lunchStartStr = '12:00',
-    lunchEndStr = '13:00',
-    workEndStr = '17:00',
+    lunchEndStr = '13:30',
+    workEndStr = '17:30',
     shiftCode = 'FULL_DAY',
     customStartStr = null,
     customEndStr = null,
     graceMinutes = 15,
+    graceMode = 'DEDUCT_GRACE',
+    forgotCheckoutPolicy = 'INCOMPLETE_ZERO',
     approvedWaiverWindows = [],
     existingLateMinutes = null,
     hasMorningPaidLeave = false,
     hasAfternoonPaidLeave = false,
     hasMorningUnpaidLeave = false,
-    hasAfternoonUnpaidLeave = false
+    hasAfternoonUnpaidLeave = false,
+    hasMorningBusinessTrip = false,
+    hasAfternoonBusinessTrip = false
 } = {}) {
     const inMins = parseTimeToMinutes(checkInTime, null);
     const lunchStartMins = parseTimeToMinutes(lunchStartStr, 720);
     const normShift = String(shiftCode || 'FULL_DAY').trim().toUpperCase();
+    const normPolicy = String(forgotCheckoutPolicy || 'INCOMPLETE_ZERO').trim().toUpperCase();
     const anyMorningLeave = Boolean(hasMorningPaidLeave || hasMorningUnpaidLeave);
 
     const lateEval = computeLateAndEarlyMinutes({
@@ -238,43 +377,72 @@ function settleForgotCheckOut({
         customStartStr,
         customEndStr,
         graceMinutes,
+        graceMode,
         approvedWaiverWindows,
         hasMorningPaidLeave,
         hasAfternoonPaidLeave,
         hasMorningLeave: hasMorningUnpaidLeave,
-        hasAfternoonLeave: hasAfternoonUnpaidLeave
+        hasAfternoonLeave: hasAfternoonUnpaidLeave,
+        hasMorningBusinessTrip,
+        hasAfternoonBusinessTrip
     });
 
     const late_minutes = inMins !== null
         ? lateEval.late_minutes
         : Math.max(0, Number(existingLateMinutes) || 0);
 
-    const nightEffectiveIn = (normShift === 'NIGHT_SHIFT' && inMins !== null && inMins < 360 && lateEval.target_start_minutes >= 1080)
+    const paid_leave_credit = (hasMorningPaidLeave ? 0.5 : 0) + (hasAfternoonPaidLeave ? 0.5 : 0);
+    const trip_credit = (hasMorningBusinessTrip ? 0.5 : 0) + (hasAfternoonBusinessTrip ? 0.5 : 0);
+    const guaranteedCredit = Math.min(1, paid_leave_credit + trip_credit);
+
+    if (normPolicy !== 'LEGACY_MORNING_HALF') {
+        const work_credit = guaranteedCredit;
+        return {
+            morning_worked_minutes: 0,
+            afternoon_worked_minutes: 0,
+            total_valid_minutes: 0,
+            morning_credit: 0,
+            afternoon_credit: 0,
+            worked_credit: 0,
+            paid_leave_credit: Math.min(1, paid_leave_credit),
+            work_credit,
+            work_hours: 0,
+            late_minutes,
+            early_leave_minutes: 0,
+            ot_hours: 0,
+            status: work_credit >= 1 ? '1' : work_credit === 0.5 ? '0.5' : '0',
+            duration_status: 'INCOMPLETE_MISSING_CHECKOUT',
+            shift_label: 'Thiếu giờ ra',
+            session_summary: 'Thiếu giờ chấm công ra (tạm tính 0 công — cần gửi đơn bổ sung công)'
+        };
+    }
+
+    const nightEffectiveIn = (normShift === 'NIGHT_SHIFT' && inMins !== null && inMins < 600 && lateEval.target_start_minutes >= 1080)
         ? inMins + 1440
         : inMins;
-    const isMorningEntry = inMins !== null && !anyMorningLeave && (
+    const morningCandidateMins = inMins !== null
+        ? (normShift === 'NIGHT_SHIFT'
+            ? Math.max(0, 240 - Math.max(0, nightEffectiveIn - lateEval.target_start_minutes))
+            : Math.max(0, lunchStartMins - inMins))
+        : 0;
+    const isMorningEntry = inMins !== null && !anyMorningLeave && morningCandidateMins >= MIN_SESSION_MINUTES && (
         normShift === 'NIGHT_SHIFT'
             ? (nightEffectiveIn < lateEval.target_start_minutes + 240)
             : (inMins < lunchStartMins && normShift !== 'AFTERNOON_SHIFT')
     );
 
-    const paid_leave_credit = (hasMorningPaidLeave ? 0.5 : 0) + (hasAfternoonPaidLeave ? 0.5 : 0);
-
     if (isMorningEntry) {
-        const work_credit = Math.min(1, 0.5 + (hasAfternoonPaidLeave ? 0.5 : 0));
-        const morning_worked_minutes = normShift === 'NIGHT_SHIFT'
-            ? Math.max(0, 240 - Math.max(0, nightEffectiveIn - lateEval.target_start_minutes))
-            : Math.max(0, lunchStartMins - inMins);
+        const work_credit = Math.min(1, 0.5 + (hasAfternoonPaidLeave ? 0.5 : 0) + (hasAfternoonBusinessTrip ? 0.5 : 0));
         return {
-            morning_worked_minutes,
+            morning_worked_minutes: morningCandidateMins,
             afternoon_worked_minutes: 0,
-            total_valid_minutes: morning_worked_minutes,
+            total_valid_minutes: morningCandidateMins,
             morning_credit: 0.5,
             afternoon_credit: 0,
             worked_credit: 0.5,
             paid_leave_credit: Math.min(0.5, paid_leave_credit),
             work_credit,
-            work_hours: Number((morning_worked_minutes / 60).toFixed(2)),
+            work_hours: Number((morningCandidateMins / 60).toFixed(2)),
             late_minutes,
             early_leave_minutes: 0,
             ot_hours: 0,
@@ -285,7 +453,7 @@ function settleForgotCheckOut({
         };
     }
 
-    const work_credit = Math.min(1, 0 + (hasMorningPaidLeave ? 0.5 : 0));
+    const work_credit = guaranteedCredit;
     return {
         morning_worked_minutes: 0,
         afternoon_worked_minutes: 0,
@@ -300,9 +468,9 @@ function settleForgotCheckOut({
         early_leave_minutes: 0,
         ot_hours: 0,
         status: work_credit >= 1 ? '1' : work_credit === 0.5 ? '0.5' : '0',
-        duration_status: 'FORGOT_CHECKOUT_AFTERNOON',
-        shift_label: 'Quên chấm công ra ca chiều',
-        session_summary: 'Quên chấm công ra ca chiều (cần làm đơn bổ sung công)'
+        duration_status: 'INCOMPLETE_MISSING_CHECKOUT',
+        shift_label: 'Thiếu giờ ra',
+        session_summary: 'Thiếu giờ chấm công ra (cần làm đơn bổ sung công)'
     };
 }
 
@@ -328,8 +496,16 @@ function evaluateMisaDailyAttendance({
     workEndStr = '17:30',
     morningEndStr = null,
     shiftCode = 'FULL_DAY',
+    graceMinutes = 15,
+    earlyGraceMinutes = 0,
+    graceMode = 'DEDUCT_GRACE',
+    workdayCreditMode = 'PROPORTIONAL_MINUTES',
+    allowFlexibleMakeup = false,
+    allowPreShiftOt = false,
     hasMorningPaidHalfLeave = false,
     hasAfternoonPaidHalfLeave = false,
+    hasMorningBusinessTrip = false,
+    hasAfternoonBusinessTrip = false,
     wasDeductedHalfDayLate = false,
     hasApprovedOt = false,
     approvedOtHours = 0,
@@ -345,6 +521,7 @@ function evaluateMisaDailyAttendance({
             morning_worked_minutes: 0,
             afternoon_worked_minutes: 0,
             total_valid_minutes: 0,
+            night_minutes: 0,
             morning_credit: 0,
             afternoon_credit: 0,
             worked_credit: 0,
@@ -368,10 +545,13 @@ function evaluateMisaDailyAttendance({
     const effectiveMorningEndMins = morningEndStr ? parseTimeToMinutes(morningEndStr, lunchStartMins) : lunchStartMins;
     const lunchEndMins = parseTimeToMinutes(lunchEndStr, 810);
     const workEndMins = parseTimeToMinutes(workEndStr, 1050);
+    const cleanGrace = Math.max(0, Number(graceMinutes) || 0);
+    const cleanEarlyGrace = Math.max(0, Number(earlyGraceMinutes) || 0);
+    const normCreditMode = String(workdayCreditMode || 'PROPORTIONAL_MINUTES').trim().toUpperCase();
 
-    // Nếu là Ca Tối (NIGHT_SHIFT) qua nửa đêm (VD 18:00 -> 22:00 hoặc 22:00 -> 02:00)
+    // Nếu là Ca Tối (NIGHT_SHIFT) qua nửa đêm (VD 18:00 -> 22:00 hoặc 22:00 -> 06:00)
     if (shiftCode === 'NIGHT_SHIFT') {
-        if (rawInMins < 360 && workStartMins >= 1080) {
+        if (rawInMins < 600 && workStartMins >= 1080) {
             rawInMins += 1440;
         }
         if (rawOutMins < rawInMins) {
@@ -384,41 +564,81 @@ function evaluateMisaDailyAttendance({
     let morning_worked_minutes = 0;
     let afternoon_worked_minutes = 0;
     let effectiveWorkEndMins = workEndMins;
+    let standardShiftMinutes = Math.max(1, (Math.max(workStartMins, lunchStartMins) - workStartMins) + (Math.max(lunchEndMins, workEndMins) - lunchEndMins));
+    let nightShiftDuration = 480;
+
+    // Áp dụng miễn ân hạn cho tính công (MISA AMIS: vào trong ngưỡng grace vẫn đủ 100% phút ca)
+    let creditInMins = rawInMins;
+    let creditOutMins = rawOutMins;
 
     if (shiftCode === 'MORNING_SHIFT') {
-        morning_worked_minutes = overlapMinutes(rawInMins, rawOutMins, workStartMins, Math.min(workEndMins, effectiveMorningEndMins));
-        if (morning_worked_minutes === 0 && workEndMins <= effectiveMorningEndMins) {
-            morning_worked_minutes = overlapMinutes(rawInMins, rawOutMins, workStartMins, workEndMins);
-        }
+        const mEnd = Math.min(workEndMins, effectiveMorningEndMins) > workStartMins
+            ? Math.min(workEndMins, effectiveMorningEndMins)
+            : workEndMins;
+        if (creditInMins > workStartMins && creditInMins <= workStartMins + cleanGrace) creditInMins = workStartMins;
+        if (creditOutMins < mEnd && creditOutMins >= mEnd - cleanEarlyGrace) creditOutMins = mEnd;
+        morning_worked_minutes = overlapMinutes(creditInMins, creditOutMins, workStartMins, mEnd);
         afternoon_worked_minutes = 0;
     } else if (shiftCode === 'AFTERNOON_SHIFT') {
         const aftStart = Math.max(workStartMins, lunchEndMins);
         const aftEnd = Math.max(aftStart, workEndMins);
+        if (creditInMins > aftStart && creditInMins <= aftStart + cleanGrace) creditInMins = aftStart;
+        if (creditOutMins < aftEnd && creditOutMins >= aftEnd - cleanEarlyGrace) creditOutMins = aftEnd;
         morning_worked_minutes = 0;
-        afternoon_worked_minutes = overlapMinutes(rawInMins, rawOutMins, aftStart, aftEnd);
+        afternoon_worked_minutes = overlapMinutes(creditInMins, creditOutMins, aftStart, aftEnd);
     } else if (shiftCode === 'NIGHT_SHIFT') {
         const shiftEnd = workEndMins < workStartMins ? workEndMins + 1440 : workEndMins;
         effectiveWorkEndMins = shiftEnd;
-        const nightMins = overlapMinutes(rawInMins, rawOutMins, workStartMins, shiftEnd);
-        morning_worked_minutes = Math.min(240, nightMins);
-        afternoon_worked_minutes = Math.max(0, nightMins - 240);
+        nightShiftDuration = Math.max(1, shiftEnd - workStartMins);
+        if (creditInMins > workStartMins && creditInMins <= workStartMins + cleanGrace) creditInMins = workStartMins;
+        if (creditOutMins < shiftEnd && creditOutMins >= shiftEnd - cleanEarlyGrace) creditOutMins = shiftEnd;
+        const nightMins = overlapMinutes(creditInMins, creditOutMins, workStartMins, shiftEnd);
+        const halfNight = Math.ceil(nightShiftDuration / 2);
+        morning_worked_minutes = Math.min(halfNight, nightMins);
+        afternoon_worked_minutes = Math.max(0, nightMins - halfNight);
     } else {
         // FULL_DAY: tách rõ Buổi Sáng (08:00-12:00) & Buổi Chiều (13:30-17:30), bỏ qua giờ nghỉ trưa
         const mStart = workStartMins;
         const mEnd = Math.max(mStart, lunchStartMins);
         const aStart = Math.max(mEnd, lunchEndMins);
         const aEnd = Math.max(aStart, workEndMins);
-        morning_worked_minutes = overlapMinutes(rawInMins, rawOutMins, mStart, mEnd);
-        afternoon_worked_minutes = overlapMinutes(rawInMins, rawOutMins, aStart, aEnd);
+        const mDur = Math.max(1, mEnd - mStart);
+        const aDur = Math.max(1, aEnd - aStart);
+        standardShiftMinutes = mDur + aDur;
+
+        if (creditInMins > mStart && creditInMins <= mStart + cleanGrace) {
+            creditInMins = mStart;
+        } else if (creditInMins > aStart && creditInMins <= aStart + cleanGrace && rawInMins >= mEnd - MIN_VALID_CHECK_MINUTES) {
+            creditInMins = aStart;
+        }
+        if (creditOutMins < aEnd && creditOutMins >= aEnd - cleanEarlyGrace) {
+            creditOutMins = aEnd;
+        } else if (creditOutMins < mEnd && creditOutMins >= mEnd - cleanEarlyGrace && rawOutMins <= aStart + MIN_VALID_CHECK_MINUTES) {
+            creditOutMins = mEnd;
+        }
+
+        if (allowFlexibleMakeup) {
+            const lunchOv = overlapMinutes(rawInMins, rawOutMins, mEnd, aStart);
+            const flexWorked = Math.min(standardShiftMinutes, Math.max(0, (rawOutMins - rawInMins) - lunchOv));
+            morning_worked_minutes = Math.min(mDur, flexWorked);
+            afternoon_worked_minutes = Math.max(0, flexWorked - morning_worked_minutes);
+        } else {
+            morning_worked_minutes = overlapMinutes(creditInMins, creditOutMins, mStart, mEnd);
+            afternoon_worked_minutes = overlapMinutes(creditInMins, creditOutMins, aStart, aEnd);
+        }
     }
 
     const total_valid_minutes = morning_worked_minutes + afternoon_worked_minutes;
+    const night_minutes = computeNightOverlapMinutes(rawInMins, rawOutMins);
     const paid_leave_credit = (hasMorningPaidHalfLeave ? 0.5 : 0) + (hasAfternoonPaidHalfLeave ? 0.5 : 0);
+    const trip_morning_credit = hasMorningBusinessTrip ? 0.5 : 0;
+    const trip_afternoon_credit = hasAfternoonBusinessTrip ? 0.5 : 0;
+    const baseGuaranteedCredit = Math.min(1, paid_leave_credit + trip_morning_credit + trip_afternoon_credit);
 
     // Chặn tuyệt đối thao tác bấm nhầm < 15 phút (VD 5 phút, 14 phút)
     if (rawSpanMinutes < MIN_VALID_CHECK_MINUTES || total_valid_minutes < MIN_VALID_CHECK_MINUTES) {
-        const workCreditOnlyLeave = Math.min(1, paid_leave_credit);
-        const shortTargetEnd = (shiftCode !== 'NIGHT_SHIFT' && (shiftCode === 'MORNING_SHIFT' || hasAfternoonPaidHalfLeave || rawOutMins <= lunchEndMins))
+        const workCreditOnlyLeave = baseGuaranteedCredit;
+        const shortTargetEnd = (shiftCode !== 'NIGHT_SHIFT' && (shiftCode === 'MORNING_SHIFT' || hasAfternoonPaidHalfLeave || hasAfternoonBusinessTrip || rawOutMins <= lunchEndMins + MIN_VALID_CHECK_MINUTES))
             ? effectiveMorningEndMins
             : effectiveWorkEndMins;
         const shortEarly = (earlyLeaveMinutesOverride !== undefined && earlyLeaveMinutesOverride !== null)
@@ -429,9 +649,10 @@ function evaluateMisaDailyAttendance({
             morning_worked_minutes: 0,
             afternoon_worked_minutes: 0,
             total_valid_minutes: 0,
-            morning_credit: 0,
-            afternoon_credit: 0,
-            worked_credit: 0,
+            night_minutes: 0,
+            morning_credit: trip_morning_credit,
+            afternoon_credit: trip_afternoon_credit,
+            worked_credit: Math.min(1, trip_morning_credit + trip_afternoon_credit),
             paid_leave_credit,
             work_credit: workCreditOnlyLeave,
             work_hours: 0,
@@ -440,33 +661,54 @@ function evaluateMisaDailyAttendance({
             status: workCreditOnlyLeave >= 1 ? '1' : workCreditOnlyLeave === 0.5 ? '0.5' : '0',
             duration_status: 'INVALID_SHORT_DURATION',
             shift_label: workCreditOnlyLeave >= 1 ? 'Cả ngày' : workCreditOnlyLeave === 0.5 ? 'Nửa công' : 'Chưa đủ công',
-            session_summary: `0 công (${durationText})`,
+            session_summary: `${formatViWorkdayText(workCreditOnlyLeave)} công (${durationText})`,
             shift_evaluation: durationText
         };
     }
 
     let morning_credit = 0;
     let afternoon_credit = 0;
+    let worked_credit = 0;
 
-    if (shiftCode === 'NIGHT_SHIFT') {
-        const totalNight = morning_worked_minutes + afternoon_worked_minutes;
-        if (totalNight >= 240) {
-            morning_credit = 0.5;
-            afternoon_credit = 0.5;
-        } else if (totalNight >= MIN_SESSION_MINUTES) {
-            morning_credit = 0.5;
+    if (normCreditMode === 'SESSION_THRESHOLD') {
+        if (shiftCode === 'NIGHT_SHIFT') {
+            const totalNight = morning_worked_minutes + afternoon_worked_minutes;
+            const fullReq = Math.max(240, Math.round(nightShiftDuration * 0.75));
+            const halfReq = Math.max(MIN_SESSION_MINUTES, Math.round(nightShiftDuration * 0.35));
+            if (totalNight >= fullReq) {
+                morning_credit = 0.5;
+                afternoon_credit = 0.5;
+            } else if (totalNight >= halfReq) {
+                morning_credit = 0.5;
+            }
+        } else {
+            if (morning_worked_minutes >= MIN_SESSION_MINUTES) morning_credit = 0.5;
+            if (afternoon_worked_minutes >= MIN_SESSION_MINUTES) afternoon_credit = 0.5;
         }
+        morning_credit = Math.max(morning_credit, trip_morning_credit);
+        afternoon_credit = Math.max(afternoon_credit, trip_afternoon_credit);
+        worked_credit = Math.min(1, Number((morning_credit + afternoon_credit).toFixed(2)));
     } else {
-        if (morning_worked_minutes >= MIN_SESSION_MINUTES) {
-            morning_credit = 0.5;
-        }
-        if (afternoon_worked_minutes >= MIN_SESSION_MINUTES) {
-            afternoon_credit = 0.5;
+        // PROPORTIONAL_MINUTES (Chuẩn MISA AMIS & BLLĐ 2019 Điều 127: tính công theo tỷ lệ phút thực tế, không vách đá 120p)
+        if (shiftCode === 'NIGHT_SHIFT') {
+            const totalNight = morning_worked_minutes + afternoon_worked_minutes;
+            const ratio = Math.min(1, totalNight / Math.max(1, nightShiftDuration));
+            worked_credit = Math.round(ratio * 100) / 100;
+            morning_credit = Math.min(0.5, worked_credit);
+            afternoon_credit = Math.max(0, Number((worked_credit - morning_credit).toFixed(2)));
+        } else {
+            const denom = Math.max(1, standardShiftMinutes);
+            const rawMornCredit = Math.min(0.5, morning_worked_minutes / denom);
+            const rawAftCredit = Math.min(0.5, afternoon_worked_minutes / denom);
+            const effMorn = Math.max(rawMornCredit, trip_morning_credit);
+            const effAft = Math.max(rawAftCredit, trip_afternoon_credit);
+            morning_credit = Math.round(effMorn * 100) / 100;
+            afternoon_credit = Math.round(effAft * 100) / 100;
+            worked_credit = Math.min(1, Math.round((effMorn + effAft) * 100) / 100);
         }
     }
 
-    const worked_credit = Math.min(1, morning_credit + afternoon_credit);
-    let work_credit = Math.min(1, worked_credit + paid_leave_credit);
+    let work_credit = Math.min(1, Math.round((worked_credit + paid_leave_credit) * 100) / 100);
 
     if (wasDeductedHalfDayLate && work_credit > 0.5) {
         work_credit = 0.5;
@@ -481,22 +723,32 @@ function evaluateMisaDailyAttendance({
         const isMorningOnlyCheckout = shiftCode !== 'NIGHT_SHIFT' && (
             shiftCode === 'MORNING_SHIFT' ||
             hasAfternoonPaidHalfLeave ||
-            (morning_credit === 0.5 && afternoon_credit === 0 && rawOutMins <= lunchEndMins)
+            hasAfternoonBusinessTrip ||
+            (morning_credit > 0 && afternoon_credit === 0 && rawOutMins <= lunchEndMins + MIN_VALID_CHECK_MINUTES)
         );
         const targetEndMins = isMorningOnlyCheckout
             ? (shiftCode === 'MORNING_SHIFT' ? Math.min(effectiveWorkEndMins, effectiveMorningEndMins) : effectiveMorningEndMins)
             : effectiveWorkEndMins;
         if (rawOutMins < targetEndMins) {
             const waived = computeWaivedMinutesInWindow(rawOutMins, targetEndMins, approvedWaiverWindows);
-            early_leave_minutes = Math.max(0, targetEndMins - rawOutMins - waived);
+            const rawEarly = targetEndMins - rawOutMins;
+            if (waived > 0) {
+                early_leave_minutes = Math.max(0, rawEarly - waived);
+            } else if (rawEarly <= cleanEarlyGrace) {
+                early_leave_minutes = 0;
+            } else {
+                early_leave_minutes = Math.max(0, rawEarly - cleanEarlyGrace);
+            }
         }
     }
 
-    // Chỉ tính OT khi có đơn OT đã được duyệt cho ngày đó (chống ăn gian OT khi quên check-out tối quay lại bấm)
+    // Chỉ tính OT khi có đơn OT đã được duyệt cho ngày đó (hỗ trợ cả OT trước ca & sau ca)
     let ot_hours = 0;
     const baseExistingOt = Number(existingOtHours) || 0;
     if (hasApprovedOt) {
-        const extraMins = Math.max(0, rawOutMins - effectiveWorkEndMins);
+        const afterMins = Math.max(0, rawOutMins - effectiveWorkEndMins);
+        const preMins = allowPreShiftOt ? Math.max(0, workStartMins - rawInMins) : 0;
+        const extraMins = afterMins + preMins;
         const capApproved = Math.max(0, Number(approvedOtHours) || 0);
         if (extraMins >= 30 && capApproved > 0) {
             ot_hours = Math.min(capApproved, Number((extraMins / 60).toFixed(2)));
@@ -510,8 +762,8 @@ function evaluateMisaDailyAttendance({
     let status = '0';
     if (work_credit >= 1) {
         status = ot_hours > 0 ? '1/OT' : '1';
-    } else if (work_credit === 0.5) {
-        status = '0.5';
+    } else if (work_credit > 0) {
+        status = work_credit === 0.5 ? '0.5' : (ot_hours > 0 ? '1/OT' : '1');
     } else {
         status = ot_hours > 0 ? 'OT' : '0';
     }
@@ -519,10 +771,12 @@ function evaluateMisaDailyAttendance({
     let duration_status = 'INSUFFICIENT_SESSION_DURATION';
     if (work_credit >= 1) {
         duration_status = 'FULL_DAY';
-    } else if (morning_credit === 0.5 && afternoon_credit === 0) {
+    } else if (morning_credit > 0 && afternoon_credit === 0) {
         duration_status = 'MORNING_ONLY';
-    } else if (afternoon_credit === 0.5 && morning_credit === 0) {
+    } else if (afternoon_credit > 0 && morning_credit === 0) {
         duration_status = 'AFTERNOON_ONLY';
+    } else if (work_credit > 0) {
+        duration_status = 'PARTIAL_DAY';
     }
 
     const shift_label = resolveEvaluatedShiftLabel({
@@ -534,21 +788,25 @@ function evaluateMisaDailyAttendance({
 
     let sessionDetail = '';
     if (work_credit === 0) {
-        sessionDetail = `Chưa đủ ngưỡng tối thiểu ${MIN_SESSION_MINUTES} phút/buổi (${total_valid_minutes} phút hợp lệ)`;
+        sessionDetail = `Chưa đủ ngưỡng tính công (${total_valid_minutes} phút hợp lệ)`;
     } else if (wasDeductedHalfDayLate) {
         sessionDetail = 'Giữ 0,5 công do đi trễ vượt ngưỡng';
-    } else if (hasMorningPaidHalfLeave && afternoon_credit === 0.5) {
-        sessionDetail = 'Nghỉ phép sáng (0,5) + Ca chiều (0,5)';
-    } else if (hasAfternoonPaidHalfLeave && morning_credit === 0.5) {
-        sessionDetail = 'Ca sáng (0,5) + Nghỉ phép chiều (0,5)';
-    } else if (morning_credit === 0.5 && afternoon_credit === 0.5) {
+    } else if (hasMorningPaidHalfLeave && afternoon_credit > 0) {
+        sessionDetail = `Nghỉ phép sáng (0,5) + Ca chiều (${formatViWorkdayText(afternoon_credit)})`;
+    } else if (hasAfternoonPaidHalfLeave && morning_credit > 0) {
+        sessionDetail = `Ca sáng (${formatViWorkdayText(morning_credit)}) + Nghỉ phép chiều (0,5)`;
+    } else if (hasMorningBusinessTrip && afternoon_credit > 0) {
+        sessionDetail = `Công tác sáng (0,5) + Ca chiều (${formatViWorkdayText(afternoon_credit)})`;
+    } else if (hasAfternoonBusinessTrip && morning_credit > 0) {
+        sessionDetail = `Ca sáng (${formatViWorkdayText(morning_credit)}) + Công tác chiều (0,5)`;
+    } else if (work_credit >= 1) {
         sessionDetail = `Cả ngày (${work_hours}h)`;
-    } else if (morning_credit === 0.5) {
+    } else if (morning_credit > 0 && afternoon_credit === 0) {
         sessionDetail = `Ca sáng (${Math.round((morning_worked_minutes / 60) * 10) / 10}h)`;
-    } else if (afternoon_credit === 0.5) {
+    } else if (afternoon_credit > 0 && morning_credit === 0) {
         sessionDetail = `Ca chiều (${Math.round((afternoon_worked_minutes / 60) * 10) / 10}h)`;
     } else {
-        sessionDetail = `${total_valid_minutes} phút hợp lệ`;
+        sessionDetail = `Làm thực tế (${work_hours}h)`;
     }
 
     const session_summary = `${formatViWorkdayText(work_credit)} công (${sessionDetail})`;
@@ -562,6 +820,7 @@ function evaluateMisaDailyAttendance({
         morning_worked_minutes,
         afternoon_worked_minutes,
         total_valid_minutes,
+        night_minutes,
         morning_credit,
         afternoon_credit,
         worked_credit,
@@ -575,6 +834,121 @@ function evaluateMisaDailyAttendance({
         shift_label,
         session_summary,
         shift_evaluation
+    };
+}
+
+/**
+ * Đánh giá tập sự kiện chấm công nhiều lượt trong ngày (Chuẩn MISA AMIS):
+ * - Lọc trùng bấm nhầm < debounceMinutes (mặc định 3 phút).
+ * - TWO_PUNCH: lấy lượt đầu (IN) và lượt cuối (OUT).
+ * - FOUR_PUNCH: ghép từng cặp (IN_k, OUT_k) liên tiếp để chỉ tính đúng khoảng có mặt thực tế.
+ */
+function evaluateMultiPunchEvents({
+    events = [],
+    punchMode = 'TWO_PUNCH',
+    debounceMinutes = 3,
+    workStartStr = '08:00',
+    lunchStartStr = '12:00',
+    lunchEndStr = '13:30',
+    workEndStr = '17:30',
+    shiftCode = 'FULL_DAY',
+    workdayCreditMode = 'PROPORTIONAL_MINUTES',
+    ...restOpts
+} = {}) {
+    const { validEvents, ignoredEvents } = deduplicatePunchEvents(events, debounceMinutes);
+    if (validEvents.length < 2) {
+        return {
+            valid_events_count: validEvents.length,
+            ignored_events_count: ignoredEvents.length,
+            first_in: validEvents[0]?.event_time || null,
+            last_out: null,
+            morning_worked_minutes: 0,
+            afternoon_worked_minutes: 0,
+            total_valid_minutes: 0,
+            night_minutes: 0,
+            morning_credit: 0,
+            afternoon_credit: 0,
+            worked_credit: 0,
+            work_credit: 0,
+            work_hours: 0,
+            status: validEvents.length === 1 ? 'WORKING' : '0',
+            duration_status: validEvents.length === 1 ? 'WORKING_IN_PROGRESS' : 'INCOMPLETE_MISSING_CHECKOUT'
+        };
+    }
+
+    const firstIn = validEvents[0].event_time;
+    const lastOut = validEvents[validEvents.length - 1].event_time;
+    const normMode = String(punchMode || 'TWO_PUNCH').trim().toUpperCase();
+
+    if (normMode !== 'FOUR_PUNCH' || validEvents.length < 4) {
+        const single = evaluateMisaDailyAttendance({
+            checkInTime: firstIn,
+            checkOutTime: lastOut,
+            workStartStr,
+            lunchStartStr,
+            lunchEndStr,
+            workEndStr,
+            shiftCode,
+            workdayCreditMode,
+            ...restOpts
+        });
+        return {
+            ...single,
+            valid_events_count: validEvents.length,
+            ignored_events_count: ignoredEvents.length,
+            first_in: firstIn,
+            last_out: lastOut
+        };
+    }
+
+    // FOUR_PUNCH: cộng dồn phút làm việc từng cặp (IN_0..OUT_1), (IN_2..OUT_3), ...
+    const ws = parseTimeToMinutes(workStartStr, 480);
+    const ls = parseTimeToMinutes(lunchStartStr, 720);
+    const le = parseTimeToMinutes(lunchEndStr, 810);
+    const we = parseTimeToMinutes(workEndStr, 1050);
+    const stdMins = Math.max(1, (ls - ws) + (we - le));
+
+    let morning_worked_minutes = 0;
+    let afternoon_worked_minutes = 0;
+    let night_minutes = 0;
+    for (let i = 0; i + 1 < validEvents.length; i += 2) {
+        const pIn = parseTimeToMinutes(validEvents[i].event_time, null);
+        const pOut = parseTimeToMinutes(validEvents[i + 1].event_time, null);
+        if (pIn === null || pOut === null || pOut <= pIn) continue;
+        morning_worked_minutes += overlapMinutes(pIn, pOut, ws, ls);
+        afternoon_worked_minutes += overlapMinutes(pIn, pOut, le, we);
+        night_minutes += computeNightOverlapMinutes(pIn, pOut);
+    }
+    morning_worked_minutes = Math.min(ls - ws, morning_worked_minutes);
+    afternoon_worked_minutes = Math.min(we - le, afternoon_worked_minutes);
+    const total_valid_minutes = morning_worked_minutes + afternoon_worked_minutes;
+    const morning_credit = Math.round(Math.min(0.5, morning_worked_minutes / stdMins) * 100) / 100;
+    const afternoon_credit = Math.round(Math.min(0.5, afternoon_worked_minutes / stdMins) * 100) / 100;
+    const worked_credit = Math.min(1, Math.round((total_valid_minutes / stdMins) * 100) / 100);
+    const paid_leave_credit = (restOpts.hasMorningPaidHalfLeave ? 0.5 : 0) + (restOpts.hasAfternoonPaidHalfLeave ? 0.5 : 0);
+    const work_credit = Math.min(1, Math.round((worked_credit + paid_leave_credit) * 100) / 100);
+
+    return {
+        valid_events_count: validEvents.length,
+        ignored_events_count: ignoredEvents.length,
+        first_in: firstIn,
+        last_out: lastOut,
+        morning_worked_minutes,
+        afternoon_worked_minutes,
+        total_valid_minutes,
+        night_minutes,
+        morning_credit,
+        afternoon_credit,
+        worked_credit,
+        paid_leave_credit,
+        work_credit,
+        work_hours: Number((total_valid_minutes / 60).toFixed(2)),
+        early_leave_minutes: 0,
+        ot_hours: 0,
+        status: work_credit >= 1 ? '1' : work_credit === 0.5 ? '0.5' : work_credit > 0 ? '1' : '0',
+        duration_status: work_credit >= 1 ? 'FULL_DAY' : work_credit > 0 ? 'PARTIAL_DAY' : 'INSUFFICIENT_SESSION_DURATION',
+        shift_label: work_credit >= 1 ? 'Cả ngày' : work_credit > 0 ? 'Làm theo lượt' : 'Chưa đủ công',
+        session_summary: `${formatViWorkdayText(work_credit)} công (${Number((total_valid_minutes / 60).toFixed(2))}h từ ${validEvents.length} lượt chấm)`
     };
 }
 
@@ -654,12 +1028,20 @@ function buildDailyAttendanceNote(log = {}, settings = {}) {
     let baseNote = '';
     if (status === 'P') {
         baseNote = 'Nghỉ phép hưởng lương (P)';
+    } else if (status === 'VR' || durationStatus === 'APPROVED_STATUTORY_LEAVE') {
+        baseNote = 'Nghỉ chế độ việc riêng hưởng lương (VR)';
+    } else if (status === 'OM' || durationStatus === 'APPROVED_SICK_LEAVE') {
+        baseNote = 'Nghỉ ốm / chế độ BHXH (OM)';
+    } else if (status === 'TS') {
+        baseNote = 'Nghỉ thai sản / chế độ BHXH (TS)';
     } else if (status === 'L') {
         baseNote = 'Nghỉ lễ hưởng lương (L)';
     } else if (status === 'KP' || status === 'V' || status === 'KL') {
         baseNote = 'Vắng / Nghỉ không lương';
     } else if (durationStatus === 'AUTO_ACCOUNTANT') {
         baseNote = 'Tự động tính công Kế toán (1 công)';
+    } else if (durationStatus === 'INCOMPLETE_MISSING_CHECKOUT') {
+        baseNote = ['Thiếu giờ chấm công ra (tạm tính 0 công — cần gửi đơn bổ sung)', lateLabel].filter(Boolean).join(' • ');
     } else if (durationStatus === 'FORGOT_CHECKOUT_MORNING') {
         baseNote = ['Quên chấm công ra (tính nửa công sáng)', lateLabel].filter(Boolean).join(' • ');
     } else if (durationStatus === 'FORGOT_CHECKOUT_AFTERNOON') {
@@ -792,6 +1174,35 @@ function classifyEngineRequestType(requestType, shiftScope = '') {
         return 'ATTENDANCE_COMPENSATION';
     }
     if (
+        upper === 'VR' ||
+        upper === 'VIEC_RIENG' ||
+        upper === 'STATUTORY_LEAVE' ||
+        upper === 'WEDDING_LEAVE' ||
+        upper === 'BEREAVEMENT_LEAVE' ||
+        lower.includes('việc riêng') ||
+        lower.includes('viec rieng') ||
+        lower.includes('kết hôn') ||
+        lower.includes('ket hon') ||
+        lower.includes('cưới') ||
+        lower.includes('nghỉ tang') ||
+        lower.includes('nghi tang')
+    ) {
+        return 'STATUTORY_LEAVE';
+    }
+    if (
+        upper === 'OM' ||
+        upper === 'TS' ||
+        upper === 'SICK' ||
+        upper === 'SICK_LEAVE' ||
+        upper === 'MATERNITY' ||
+        lower.includes('nghỉ ốm') ||
+        lower.includes('nghi om') ||
+        lower.includes('thai sản') ||
+        lower.includes('thai san')
+    ) {
+        return 'SICK_LEAVE';
+    }
+    if (
         upper === 'P' ||
         upper === 'KP' ||
         upper === 'KL' ||
@@ -817,6 +1228,8 @@ function createEmptyDateRequestEffect() {
         hasMorningPaidHalfLeave: false,
         hasAfternoonPaidHalfLeave: false,
         hasFullPaidLeave: false,
+        hasFullStatutoryLeave: false,
+        hasSickLeave: false,
         hasApprovedUnpaidHalfMorning: false,
         hasApprovedUnpaidHalfAfternoon: false,
         hasFullUnpaidLeave: false,
@@ -983,6 +1396,17 @@ function buildApprovedRequestEffectsByDate({
                 continue;
             }
 
+            if (cat === 'STATUTORY_LEAVE') {
+                entry.hasFullStatutoryLeave = true;
+                entry.waiverWindows.push({ startMins: wsMins, endMins: weMins, type: 'VR', request_id: r.id ?? null });
+                continue;
+            }
+
+            if (cat === 'SICK_LEAVE') {
+                entry.hasSickLeave = true;
+                continue;
+            }
+
             if (cat === 'LEAVE') {
                 const isUnpaid = lowerType === 'kp' || lowerType === 'kl' || lowerType === 'unpaid' ||
                     combinedText.includes('không lương') || combinedText.includes('unpaid');
@@ -1053,6 +1477,10 @@ module.exports = {
     parseTimeToMinutes,
     formatTimeHHMMSS,
     overlapMinutes,
+    computeNightOverlapMinutes,
+    isWithinOvernightCheckoutWindow,
+    deduplicatePunchEvents,
+    evaluateMultiPunchEvents,
     computeWaivedMinutesInWindow,
     computeLateAndEarlyMinutes,
     settleForgotCheckOut,

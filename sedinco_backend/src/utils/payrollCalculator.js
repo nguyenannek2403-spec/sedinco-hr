@@ -9,16 +9,24 @@ const {
     formatViDateWithWeekday,
     computeLateAndEarlyMinutes,
     settleForgotCheckOut,
-    buildApprovedRequestEffectsByDate
+    buildApprovedRequestEffectsByDate,
+    parseTimeToMinutes,
+    computeNightOverlapMinutes
 } = require('./misaWorkdayEngine');
 const {
     getDaysInMonth,
     getMonthlyStandardWorkdays,
     isSundayIsoDate,
+    isWeeklyOffDate,
+    getDayExpectedCredit,
     normalizePureIsoDate,
     getVietnamDateString
 } = require('./timeHelper');
-const { findHolidayForDate, buildHolidayDateMap } = require('./vnHolidaysCatalog');
+const {
+    findHolidayForDate,
+    expandHolidaysWithCompensatory,
+    buildHolidayDateMap
+} = require('./vnHolidaysCatalog');
 
 const ALLOWANCE_DEFINITIONS = [
     { key: 'an_trua', label: 'Phụ cấp ăn trưa' },
@@ -74,6 +82,9 @@ function buildDailyStatusLabelVi({ status, workCredit = 0, isSunday = false } = 
     const credit = Number(workCredit) || 0;
     if (st === 'WORKING') return 'Đang làm việc';
     if (st === 'L' || st === 'HOLIDAY') return 'Nghỉ lễ hưởng lương';
+    if (st === 'VR' || st === 'STATUTORY_LEAVE') return 'Nghỉ chế độ hưởng lương (VR)';
+    if (st === 'OM' || st === 'SICK_LEAVE') return 'Nghỉ ốm BHXH (OM)';
+    if (st === 'TS' || st === 'MATERNITY') return 'Nghỉ thai sản BHXH (TS)';
     if (st === 'P' || st === 'PAID_LEAVE') return 'Nghỉ phép có lương';
     if (st === 'KL' || st === 'KP' || st === 'V' || st === 'ABSENT' || st === '0') {
         return isSunday ? 'Chủ nhật' : 'Nghỉ không lương';
@@ -88,6 +99,9 @@ function buildDailyStatusLabelVi({ status, workCredit = 0, isSunday = false } = 
     }
     if (st === '0.5' || st === 'HALF' || credit === 0.5) {
         return 'Làm nửa công (0,5)';
+    }
+    if (credit > 0 && credit < 1) {
+        return `Làm ${String(credit).replace('.', ',')} công`;
     }
     return isSunday ? 'Chủ nhật' : 'Nghỉ không lương';
 }
@@ -107,9 +121,12 @@ function resolveShiftLabelVi({
     const st = String(effectiveStatus || '').trim().toUpperCase();
     const dur = String(effectiveDurStatus || '').trim().toUpperCase();
     if (isWorkingInProgress || st === 'WORKING' || dur === 'WORKING_IN_PROGRESS') return 'Đang làm việc';
+    if (dur === 'INCOMPLETE_MISSING_CHECKOUT') return 'Thiếu giờ ra';
     if (dur === 'FORGOT_CHECKOUT_MORNING') return 'Quên chấm công ra';
     if (dur === 'FORGOT_CHECKOUT_AFTERNOON') return 'Quên chấm công ra ca chiều';
     if (st === 'L' || (isHoliday && st !== '1' && st !== '1/OT' && st !== '0.5' && st !== 'OT')) return 'Nghỉ lễ';
+    if (st === 'VR' || dur === 'APPROVED_STATUTORY_LEAVE') return 'Nghỉ việc riêng hưởng lương';
+    if (st === 'OM' || st === 'TS' || dur === 'APPROVED_SICK_LEAVE') return 'Nghỉ ốm / BHXH';
     if (st === 'P' || (paidLeaveCredit > 0 && workedDayCredit === 0)) return 'Nghỉ phép có lương';
     if (['KP', 'KL', 'V', 'ABSENT'].includes(st)) return isSunday ? 'Chủ nhật' : 'Nghỉ không lương';
     if (isSunday && appliedDayCredit === 0) return 'Chủ nhật';
@@ -121,6 +138,7 @@ function resolveShiftLabelVi({
         if (afternoonWorkedMins >= 120 && morningWorkedMins < 120) return 'Ca chiều';
         return 'Nửa công';
     }
+    if (appliedDayCredit > 0 && appliedDayCredit < 1) return 'Làm theo giờ';
     if (st === 'OT' && appliedDayCredit === 0) return isSunday ? 'Chủ nhật' : 'Tăng ca OT';
     return isSunday ? 'Chủ nhật' : 'Chưa đủ công';
 }
@@ -144,7 +162,8 @@ function reconcileDailyRoundingDelta(rows, field, targetTotal) {
             const net =
                 (Number(rows[i].daily_base_amount) || 0) +
                 (Number(rows[i].daily_holiday_amount) || 0) +
-                (Number(rows[i].daily_ot_amount) || 0) -
+                (Number(rows[i].daily_ot_amount) || 0) +
+                (Number(rows[i].daily_night_bonus_amount) || 0) -
                 (Number(rows[i].daily_penalty_amount) || 0) -
                 (Number(rows[i].early_penalty_amount) || 0);
             rows[i].net_day_income = net;
@@ -159,6 +178,8 @@ function createEmptyEffect() {
         hasMorningPaidHalfLeave: false,
         hasAfternoonPaidHalfLeave: false,
         hasFullPaidLeave: false,
+        hasFullStatutoryLeave: false,
+        hasSickLeave: false,
         hasApprovedUnpaidHalfMorning: false,
         hasApprovedUnpaidHalfAfternoon: false,
         hasFullUnpaidLeave: false,
@@ -172,11 +193,35 @@ function createEmptyEffect() {
     };
 }
 
+function resolveDailySalaryRate(isoDate, defaultBase, compensationHistory = []) {
+    if (!isoDate || !Array.isArray(compensationHistory) || compensationHistory.length === 0) {
+        return defaultBase;
+    }
+    // Chọn mốc diễn biến lương mới nhất có effective_from <= isoDate và (effective_to IS NULL hoặc effective_to >= isoDate)
+    let matched = null;
+    for (const row of compensationHistory) {
+        if (!row) continue;
+        const fromIso = normalizePureIsoDate(row.effective_from);
+        const toIso = row.effective_to ? normalizePureIsoDate(row.effective_to) : null;
+        if (!fromIso) continue;
+        if (isoDate >= fromIso && (!toIso || isoDate <= toIso)) {
+            if (!matched || fromIso >= matched.fromIso) {
+                matched = { fromIso, luong_cb: Number(row.luong_cb) };
+            }
+        }
+    }
+    return matched && Number.isFinite(matched.luong_cb) && matched.luong_cb >= 0
+        ? matched.luong_cb
+        : defaultBase;
+}
+
 function calculateEmployeeSalary({
     luong_cb,
     cong_chuan = null,
     month = null,
     year = null,
+    ngay_bat_dau_lam = null,
+    termination_date = null,
     ngay_chinh_thuc,
     status = 'active',
     chuc_danh = '',
@@ -190,16 +235,20 @@ function calculateEmployeeSalary({
     has_insurance = true,
     otRegistrations = null,
     approvedRequests = [],
+    annualLeaveRemaining = null,
+    compensationHistory = [],
+    carryOverAdjustments = [],
     companySettings = {},
     bonusAmount = 0,
     penaltyAmount = 0,
-    advanceDeduction = 0
+    advanceDeduction = 0,
+    todayOverride = null
 }) {
     const luongCb = Number(luong_cb) || 0;
     const hasExplicitPeriod = Boolean(month && year);
     const congChuan = hasExplicitPeriod
-        ? getMonthlyStandardWorkdays(month, year)
-        : (Number(cong_chuan) || getMonthlyStandardWorkdays());
+        ? getMonthlyStandardWorkdays(month, year, companySettings)
+        : (Number(cong_chuan) || getMonthlyStandardWorkdays(null, null, companySettings));
     const parseSettingRate = (val, fallback) => {
         if (val === undefined || val === null || val === '') return fallback;
         const n = Number(String(val).trim().replace(',', '.'));
@@ -213,11 +262,33 @@ function calculateEmployeeSalary({
     const customOtHourly = parseSettingRate(companySettings.custom_ot_hourly_rate, 0);
     const insuranceRatePercent = parseSettingRate(companySettings.insurance_rate, 10.5);
     const insuranceRatio = insuranceRatePercent / 100;
+    const bhxhMinUnpaidExemptDays = parseSettingRate(companySettings.bhxh_min_unpaid_exempt_days, 14);
+    const nightShiftBonusPercent = parseSettingRate(companySettings.night_shift_bonus_percent, 30);
+
+    // Chế độ phép có lương: ANNUAL_POOL (chuẩn MISA AMIS 12 ngày/năm) vs MONTHLY_CAP (cũ)
+    const explicitLeaveMode = companySettings.leave_quota_mode
+        ? String(companySettings.leave_quota_mode).trim().toUpperCase()
+        : null;
+    const leaveQuotaMode = explicitLeaveMode === 'MONTHLY_CAP'
+        ? 'MONTHLY_CAP'
+        : (explicitLeaveMode === 'ANNUAL_POOL' || annualLeaveRemaining !== null
+            ? 'ANNUAL_POOL'
+            : (companySettings.monthly_paid_leave_limit !== undefined && companySettings.monthly_paid_leave_limit !== null
+                ? 'MONTHLY_CAP'
+                : 'ANNUAL_POOL'));
+
     const rawMonthlyLeaveLimit = companySettings.monthly_paid_leave_limit;
     const monthlyPaidLeaveLimit = (rawMonthlyLeaveLimit !== undefined && rawMonthlyLeaveLimit !== null && rawMonthlyLeaveLimit !== '')
         ? Math.max(0, Math.min(31, Number(rawMonthlyLeaveLimit) || 0))
         : 1;
-    const luong1Gio = customOtHourly > 0 ? customOtHourly : ((luongCb / congChuan) / 8);
+    const effectivePaidLeaveCap = leaveQuotaMode === 'ANNUAL_POOL'
+        ? Math.max(0, Number(annualLeaveRemaining ?? companySettings.annual_leave_quota ?? 12))
+        : monthlyPaidLeaveLimit;
+
+    const holidayWorkPayMode = String(companySettings.holiday_work_pay_mode || 'BLLD_400').trim().toUpperCase();
+    const graceMode = String(companySettings.grace_mode || 'DEDUCT_GRACE').trim().toUpperCase();
+    const earlyGraceMinutes = Math.max(0, Number(companySettings.early_grace_minutes) || 0);
+    const allowFlexibleMakeup = Boolean(companySettings.allow_flexible_makeup);
 
     const workStartStr = normalizeSettingHHMM(companySettings.work_start, '08:00');
     const lunchStartStr = normalizeSettingHHMM(companySettings.lunch_start, '12:00');
@@ -235,6 +306,17 @@ function calculateEmployeeSalary({
     }
 
     const ngayChinhThucIso = ngay_chinh_thuc ? normalizePureIsoDate(ngay_chinh_thuc) : null;
+    const hireDateIso = ngay_bat_dau_lam ? normalizePureIsoDate(ngay_bat_dau_lam) : null;
+    const termDateIso = termination_date ? normalizePureIsoDate(termination_date) : null;
+    const isInactiveStatus = String(status || 'active').trim().toLowerCase() === 'inactive';
+
+    const isEmployedOnDate = (iso) => {
+        if (!iso) return !isInactiveStatus;
+        if (isInactiveStatus && !termDateIso) return false;
+        if (hireDateIso && iso < hireDateIso) return false;
+        if (termDateIso && iso > termDateIso) return false;
+        return true;
+    };
 
     let rangeStartIso = null;
     let rangeEndIso = null;
@@ -243,6 +325,12 @@ function calculateEmployeeSalary({
         rangeStartIso = `${year}-${mm}-01`;
         rangeEndIso = `${year}-${mm}-${String(getDaysInMonth(month, year)).padStart(2, '0')}`;
     }
+
+    // Tự động mở rộng ngày lễ trùng Chủ Nhật / ngày nghỉ tuần sang Thứ 2 nghỉ bù (Điều 111.3 BLLĐ 2019)
+    const expandedHolidays = expandHolidaysWithCompensatory(Array.isArray(holidays) ? holidays : [], companySettings);
+    const monthHolidayMap = (month && year)
+        ? buildHolidayDateMap(Array.isArray(holidays) ? holidays : [], month, year, companySettings)
+        : {};
 
     const effectsByDate = buildApprovedRequestEffectsByDate({
         requests: Array.isArray(approvedRequests) ? approvedRequests : [],
@@ -273,26 +361,31 @@ function calculateEmployeeSalary({
 
     let congThuViec = 0;
     let congChinhThuc = 0;
+    let rawSalaryByWork = 0;
     let tienLamNgayLe = 0;
     let congLamNgayLe = 0;
     let tienOt = 0;
+    let tienLamDem = 0;
     let totalLateMinutes = 0;
     let totalEarlyMinutes = 0;
     let lateOccurrences = 0;
     let workedDays = 0;
     let paidLeaveDays = 0;
+    let statutoryLeaveDays = 0;
+    let sickLeaveDays = 0;
+    let unpaidLoggedDays = 0;
     let holidayDays = 0;
     let totalOtHours = 0;
     let totalEarlyPenaltyAmount = 0;
     const daily_breakdown = [];
 
-    // Chính sách đi trễ chuẩn hóa (MISA AMIS Smart Policy)
+    // Chính sách đi trễ chuẩn hóa (MISA AMIS Smart Policy — mặc định NONE để tuân thủ Điều 127 BLLĐ 2019)
     const validLatePolicies = ['NONE', 'PER_MINUTE', 'PER_OCCURRENCE', 'DEDUCT_WORKDAY'];
-    const rawPolicy = String(companySettings.late_policy_type || 'PER_MINUTE').toUpperCase();
-    const latePolicyType = validLatePolicies.includes(rawPolicy) ? rawPolicy : 'PER_MINUTE';
+    const rawPolicy = String(companySettings.late_policy_type || 'NONE').toUpperCase();
+    const latePolicyType = validLatePolicies.includes(rawPolicy) ? rawPolicy : 'NONE';
     const freeLateOccurrences = companySettings.free_late_occurrences !== undefined && companySettings.free_late_occurrences !== null
         ? Math.max(0, Math.round(Number(companySettings.free_late_occurrences)))
-        : 3;
+        : 0;
     const perMinRate = Math.max(
         0,
         Number(
@@ -317,9 +410,10 @@ function calculateEmployeeSalary({
     const probationAllowanceFull = (rawProbAllow === undefined || rawProbAllow === null)
         ? true
         : !(rawProbAllow === false || rawProbAllow === 0 || String(rawProbAllow) === '0' || String(rawProbAllow).toLowerCase() === 'false');
+    // Chuẩn MISA AMIS: Mặc định REQUIRE_APPROVAL (bắt buộc có đơn duyệt OT mới trả tiền)
     const validOtModes = ['APPROVED_OR_AUTO', 'REQUIRE_APPROVAL', 'AUTO_ACTUAL'];
-    const rawOtMode = String(companySettings.ot_calculation_mode || 'APPROVED_OR_AUTO').trim().toUpperCase();
-    const otCalculationMode = validOtModes.includes(rawOtMode) ? rawOtMode : 'APPROVED_OR_AUTO';
+    const rawOtMode = String(companySettings.ot_calculation_mode || 'REQUIRE_APPROVAL').trim().toUpperCase();
+    const otCalculationMode = validOtModes.includes(rawOtMode) ? rawOtMode : 'REQUIRE_APPROVAL';
     const rawFreeExemptsHalfDay = companySettings.free_late_exempts_halfday;
     const freeLateExemptsHalfday = Boolean(
         rawFreeExemptsHalfDay === true ||
@@ -333,7 +427,7 @@ function calculateEmployeeSalary({
     let billableLateMinutes = 0;
     let billableLateOccurrences = 0;
     const seenIsoDates = new Set();
-    const todayVnIso = companySettings?.today_vn_override || getVietnamDateString(new Date());
+    const todayVnIso = todayOverride || companySettings?.today_vn_override || getVietnamDateString(new Date());
 
     const sortedLogs = Array.isArray(logs)
         ? [...logs].sort((a, b) => {
@@ -368,19 +462,27 @@ function calculateEmployeeSalary({
         const eff = (cleanIsoDate && effectsByDate.get(cleanIsoDate)) || createEmptyEffect();
 
         const isSunday = cleanIsoDate ? isSundayIsoDate(cleanIsoDate) : (log.dow === 1);
-        const matchedHoliday = findHolidayForDate(holidays, cleanIsoDate || logDate);
+        const isWeeklyOff = cleanIsoDate ? isWeeklyOffDate(cleanIsoDate, companySettings) : isSunday;
+        const matchedHoliday = (cleanIsoDate && monthHolidayMap[cleanIsoDate])
+            || findHolidayForDate(expandedHolidays, cleanIsoDate || logDate);
         const isHoliday = Boolean(matchedHoliday);
         const holidayMultiplier = isHoliday
             ? Math.max(1, Number(matchedHoliday?.salary_multiplier ?? matchedHoliday?.multiplier ?? otHoliday ?? 3.0) || 3.0)
             : 0;
 
+        const dayLuongCb = resolveDailySalaryRate(cleanIsoDate, luongCb, compensationHistory);
         const isProbation = Boolean(ngayChinhThucIso && cleanIsoDate && (cleanIsoDate < ngayChinhThucIso));
+        const effectiveDailyRate = isProbation
+            ? ((dayLuongCb / congChuan) * probationRatio)
+            : (dayLuongCb / congChuan);
         const unitDailyRateForDay = (!probationAllowanceFull && isProbation)
-            ? ((luongCb / congChuan) * probationRatio)
-            : (luongCb / congChuan);
-        const standardDayWage = Math.round(unitDailyRateForDay);
+            ? ((dayLuongCb / congChuan) * probationRatio)
+            : (dayLuongCb / congChuan);
+        const standardDayWage = Math.round(effectiveDailyRate);
+        const dayLuong1Gio = customOtHourly > 0 ? customOtHourly : ((dayLuongCb / congChuan) / 8);
 
         const isExplicitForgotStatus =
+            rawDurStatusUpper === 'INCOMPLETE_MISSING_CHECKOUT' ||
             rawDurStatusUpper === 'FORGOT_CHECKOUT_MORNING' ||
             rawDurStatusUpper === 'FORGOT_CHECKOUT_AFTERNOON';
         const isWorkingInProgress = Boolean(
@@ -388,7 +490,7 @@ function calculateEmployeeSalary({
             cleanIsoDate >= todayVnIso &&
             !isExplicitForgotStatus &&
             !isAdminAdjustedRecord &&
-            !['P', 'L', 'KP', 'V', 'OT'].includes(rawLogStatusUpper) &&
+            !['P', 'VR', 'OM', 'TS', 'L', 'KP', 'V', 'OT'].includes(rawLogStatusUpper) &&
             (
                 rawLogStatusUpper === 'WORKING' ||
                 rawDurStatusUpper === 'WORKING_IN_PROGRESS' ||
@@ -399,7 +501,7 @@ function calculateEmployeeSalary({
             cleanIsoDate &&
             (isExplicitForgotStatus || cleanIsoDate < todayVnIso) &&
             !isAdminAdjustedRecord &&
-            !['P', 'L', 'KP', 'KL', 'V', 'OT', '1/OT'].includes(rawLogStatusUpper) &&
+            !['P', 'VR', 'OM', 'TS', 'L', 'KP', 'KL', 'V', 'OT', '1/OT'].includes(rawLogStatusUpper) &&
             log.check_in_time &&
             !log.check_out_time
         );
@@ -408,6 +510,12 @@ function calculateEmployeeSalary({
         const effectiveShiftCode = log.shift_type || shift_type || 'FULL_DAY';
         const empCustomStart = custom_start_time ? normalizeSettingHHMM(String(custom_start_time), null) : null;
         const empCustomEnd = custom_end_time ? normalizeSettingHHMM(String(custom_end_time), null) : null;
+        const hasExplicitCreditPre = log.work_credit !== undefined && log.work_credit !== null && log.work_credit !== '';
+        const effectiveForgotPolicy = companySettings.forgot_checkout_policy
+            ? String(companySettings.forgot_checkout_policy).trim().toUpperCase()
+            : ((rawDurStatusUpper === 'FORGOT_CHECKOUT_MORNING' && hasExplicitCreditPre && Number(log.work_credit) > 0)
+                ? 'LEGACY_MORNING_HALF'
+                : 'INCOMPLETE_ZERO');
 
         let forgotSettlement = null;
         let lateMins = 0;
@@ -432,12 +540,16 @@ function calculateEmployeeSalary({
                 customStartStr: empCustomStart,
                 customEndStr: empCustomEnd,
                 graceMinutes,
+                graceMode,
+                forgotCheckoutPolicy: effectiveForgotPolicy,
                 approvedWaiverWindows: eff.waiverWindows,
                 existingLateMinutes: log.late_minutes,
                 hasMorningPaidLeave: eff.hasMorningPaidHalfLeave,
                 hasAfternoonPaidLeave: eff.hasAfternoonPaidHalfLeave,
                 hasMorningUnpaidLeave: eff.hasApprovedUnpaidHalfMorning,
-                hasAfternoonUnpaidLeave: eff.hasApprovedUnpaidHalfAfternoon
+                hasAfternoonUnpaidLeave: eff.hasApprovedUnpaidHalfAfternoon,
+                hasMorningBusinessTrip: eff.hasMorningBusinessTrip,
+                hasAfternoonBusinessTrip: eff.hasAfternoonBusinessTrip
             });
             lateMins = forgotSettlement.late_minutes;
             earlyMins = 0;
@@ -453,11 +565,16 @@ function calculateEmployeeSalary({
                 customStartStr: empCustomStart,
                 customEndStr: empCustomEnd,
                 graceMinutes,
+                earlyGraceMinutes,
+                graceMode,
+                allowFlexibleMakeup,
                 approvedWaiverWindows: eff.waiverWindows,
                 hasMorningPaidLeave: eff.hasMorningPaidHalfLeave,
                 hasAfternoonPaidLeave: eff.hasAfternoonPaidHalfLeave,
                 hasMorningLeave: eff.hasApprovedUnpaidHalfMorning,
-                hasAfternoonLeave: eff.hasApprovedUnpaidHalfAfternoon
+                hasAfternoonLeave: eff.hasApprovedUnpaidHalfAfternoon,
+                hasMorningBusinessTrip: eff.hasMorningBusinessTrip,
+                hasAfternoonBusinessTrip: eff.hasAfternoonBusinessTrip
             });
             lateMins = leRes.late_minutes;
             earlyMins = log.check_out_time ? leRes.early_leave_minutes : 0;
@@ -508,6 +625,7 @@ function calculateEmployeeSalary({
         let dailyOtAmount = 0;
         let dailyHolidayWorkCredit = 0;
         let dailyHolidayAmount = 0;
+        let dailyNightBonusAmount = 0;
 
         let effectiveStatus = log.status;
         let effectiveDurStatus = log.duration_status || null;
@@ -524,12 +642,21 @@ function calculateEmployeeSalary({
             return rawHrs;
         };
         const otBaseHourly = (!probationAllowanceFull && isProbation && customOtHourly <= 0)
-            ? (luong1Gio * probationRatio)
-            : luong1Gio;
+            ? (dayLuong1Gio * probationRatio)
+            : dayLuong1Gio;
+
+        const resolveHolidayExtraFactor = (mult, onWeeklyOff) => {
+            // Điều 98.1.c BLLĐ 2019 (BLLD_400): NV lương tháng đi làm ngày lễ trong ngày làm việc hưởng
+            // 100% lương ngày lễ sẵn có + 300% lương làm thêm ngày lễ = 400% tổng.
+            if (holidayWorkPayMode === 'BLLD_400' && !onWeeklyOff) {
+                return Math.max(0, mult);
+            }
+            return Math.max(0, mult - 1);
+        };
 
         const consumePaidLeaveQuota = (requestedUnits) => {
-            if (requestedUnits <= 0 || isSunday) return 0;
-            const remainCap = Math.max(0, Number((monthlyPaidLeaveLimit - paidLeaveDays).toFixed(2)));
+            if (requestedUnits <= 0 || isWeeklyOff) return 0;
+            const remainCap = Math.max(0, Number((effectivePaidLeaveCap - paidLeaveDays).toFixed(2)));
             const granted = Math.min(requestedUnits, remainCap);
             paidLeaveDays += granted;
             return granted;
@@ -559,22 +686,39 @@ function calculateEmployeeSalary({
                 appliedDayCredit = Math.min(1, workedDayCreditForRow + paidLeaveCreditForRow);
                 workedDays += workedDayCreditForRow;
                 if (isProbation) congThuViec += appliedDayCredit; else congChinhThuc += appliedDayCredit;
+                if (appliedDayCredit === 0 && !isWeeklyOff) unpaidLoggedDays += 1;
             } else {
-                appliedDayCredit = !isSunday ? Math.max(1, Math.min(1, workedDayCreditForRow + paidLeaveCreditForRow)) : Math.min(1, workedDayCreditForRow + paidLeaveCreditForRow);
+                appliedDayCredit = !isWeeklyOff ? Math.max(1, Math.min(1, workedDayCreditForRow + paidLeaveCreditForRow)) : Math.min(1, workedDayCreditForRow + paidLeaveCreditForRow);
                 workedDays += workedDayCreditForRow;
-                if (!isSunday) {
+                if (!isWeeklyOff) {
                     holidayDays += Math.max(0, 1 - workedDayCreditForRow - paidLeaveCreditForRow);
                 }
                 if (isProbation) congThuViec += appliedDayCredit; else congChinhThuc += appliedDayCredit;
                 if (workedDayCreditForRow > 0) {
                     dailyHolidayWorkCredit = workedDayCreditForRow;
                     congLamNgayLe += workedDayCreditForRow;
-                    const rawHolExtra = Math.max(0, holidayMultiplier - 1) * workedDayCreditForRow * unitDailyRateForDay;
+                    const rawHolExtra = resolveHolidayExtraFactor(holidayMultiplier, isWeeklyOff) * workedDayCreditForRow * effectiveDailyRate;
                     tienLamNgayLe += rawHolExtra;
                     dailyHolidayAmount = Math.round(rawHolExtra);
                 }
             }
             effectiveStatus = appliedDayCredit >= 1 ? '1' : (appliedDayCredit === 0.5 ? '0.5' : '0');
+        } else if (rawLogStatusUpper === 'VR' || rawDurStatusUpper === 'APPROVED_STATUTORY_LEAVE') {
+            // Điều 115 BLLĐ 2019: Nghỉ việc riêng hưởng nguyên lương (Cưới/Tang) KHÔNG trừ quỹ phép năm
+            effectiveStatus = 'VR';
+            effectiveDurStatus = 'APPROVED_STATUTORY_LEAVE';
+            const vrUnits = hasExplicitCredit && Number(log.work_credit) > 0 ? Math.min(1, Number(log.work_credit)) : 1;
+            statutoryLeaveDays += vrUnits;
+            appliedDayCredit = vrUnits;
+            if (isProbation) congThuViec += vrUnits; else congChinhThuc += vrUnits;
+            customAttendanceNote = 'Nghỉ chế độ việc riêng hưởng nguyên lương (VR)';
+        } else if (rawLogStatusUpper === 'OM' || rawLogStatusUpper === 'TS' || rawDurStatusUpper === 'APPROVED_SICK_LEAVE') {
+            // Nghỉ ốm / Thai sản hưởng BHXH: 0% lương doanh nghiệp, tách riêng khỏi KP/KL
+            effectiveStatus = rawLogStatusUpper === 'TS' ? 'TS' : 'OM';
+            effectiveDurStatus = 'APPROVED_SICK_LEAVE';
+            sickLeaveDays += 1;
+            appliedDayCredit = 0;
+            customAttendanceNote = effectiveStatus === 'TS' ? 'Nghỉ thai sản chế độ BHXH (TS)' : 'Nghỉ ốm chế độ BHXH (OM)';
         } else if (
             rawLogStatusUpper === '0' ||
             rawDurStatusUpper === 'INVALID_SHORT_DURATION' ||
@@ -593,6 +737,7 @@ function calculateEmployeeSalary({
                 if (isProbation) congThuViec += appliedDayCredit; else congChinhThuc += appliedDayCredit;
             } else {
                 appliedDayCredit = 0;
+                if (!isWeeklyOff && !isHoliday) unpaidLoggedDays += 1;
             }
         } else if (isHoliday && rawDurStatusUpper === 'AUTO_ACCOUNTANT') {
             // V66 Guardrail: Ngày lễ khi Kế toán ở chế độ tự động vẫn hưởng nguyên lương chuẩn (1 công), KHÔNG cộng nhầm hệ số đi làm ngày lễ
@@ -601,6 +746,25 @@ function calculateEmployeeSalary({
             if (isProbation) congThuViec += 1; else congChinhThuc += 1;
             effectiveStatus = 'L';
             customAttendanceNote = `Nghỉ lễ hưởng nguyên lương (${matchedHoliday.holiday_name})`;
+        } else if ((rawLogStatusUpper === '1' || rawLogStatusUpper === '0.5') && isWeeklyOff && !isHoliday) {
+            // V78 MISA AMIS (TC-32): Chấm công IN/OUT vào ngày nghỉ hàng tuần (Chủ nhật / T7 nghỉ)
+            // -> toàn bộ giờ làm hợp lệ quy đổi sang OT ngày nghỉ 200%, KHÔNG cộng nhầm vào công thường 100%!
+            const rawWorkedHours = Number(log.work_hours) > 0
+                ? Number(log.work_hours)
+                : Math.max(0, (hasExplicitCredit ? Number(log.work_credit) : (rawLogStatusUpper === '0.5' ? 0.5 : 1)) * 8);
+            const soGioOT = resolveAllowedOtHours(rawWorkedHours);
+            effectiveStatus = 'OT';
+            appliedDayCredit = 0;
+            workedDayCreditForRow = 0;
+            appliedOtHours = soGioOT;
+            totalOtHours += soGioOT;
+            const rawDayOt = otBaseHourly * soGioOT * otWeekend;
+            tienOt += rawDayOt;
+            dailyOtMultiplier = soGioOT > 0 ? otWeekend : 0;
+            dailyOtAmount = Math.round(rawDayOt);
+            customAttendanceNote = soGioOT > 0
+                ? `Làm thêm ngày nghỉ tuần (${soGioOT}h x${formatViMultiplier(otWeekend)})`
+                : 'Làm ngày nghỉ tuần (chưa có đơn OT duyệt)';
         } else if (rawLogStatusUpper === '1' || rawLogStatusUpper === '0.5') {
             const hasApprovedHalfPaid = eff.hasMorningPaidHalfLeave || eff.hasAfternoonPaidHalfLeave;
             if (log.check_in_time && log.check_out_time && (hasApprovedHalfPaid || eff.hasFullPaidLeave)) {
@@ -620,7 +784,7 @@ function calculateEmployeeSalary({
                 paidLeaveCreditForRow = consumePaidLeaveQuota(0.5);
                 if (paidLeaveCreditForRow === 0) {
                     effectiveStatus = 'KL';
-                    customAttendanceNote = 'Nghỉ không lương (vượt định mức phép tháng)';
+                    customAttendanceNote = 'Nghỉ không lương (vượt định mức phép)';
                 }
             } else {
                 const rawCredit = rawLogStatusUpper === '1'
@@ -636,16 +800,16 @@ function calculateEmployeeSalary({
                 workedDays += workedDayCreditForRow;
                 if (isProbation) congThuViec += credit; else congChinhThuc += credit;
             } else {
-                appliedDayCredit = !isSunday ? Math.max(1, credit) : credit;
+                appliedDayCredit = !isWeeklyOff ? Math.max(1, credit) : credit;
                 workedDays += workedDayCreditForRow;
-                if (!isSunday) {
+                if (!isWeeklyOff) {
                     holidayDays += Math.max(0, 1 - credit);
                 }
                 if (isProbation) congThuViec += appliedDayCredit; else congChinhThuc += appliedDayCredit;
                 if (workedDayCreditForRow > 0) {
                     dailyHolidayWorkCredit = workedDayCreditForRow;
                     congLamNgayLe += workedDayCreditForRow;
-                    const rawHolExtra = Math.max(0, holidayMultiplier - 1) * workedDayCreditForRow * unitDailyRateForDay;
+                    const rawHolExtra = resolveHolidayExtraFactor(holidayMultiplier, isWeeklyOff) * workedDayCreditForRow * effectiveDailyRate;
                     tienLamNgayLe += rawHolExtra;
                     dailyHolidayAmount = Math.round(rawHolExtra);
                     customAttendanceNote = `Đi làm ngày lễ (x${formatViMultiplier(holidayMultiplier)}) • ${matchedHoliday.holiday_name}`;
@@ -653,7 +817,7 @@ function calculateEmployeeSalary({
             }
             const extraOtOnWorkday = resolveAllowedOtHours(Math.max(0, Number(log.ot_hours) || 0));
             if (extraOtOnWorkday > 0) {
-                const heSo = isHoliday ? holidayMultiplier : (isSunday ? otWeekend : otWeekday);
+                const heSo = isHoliday ? holidayMultiplier : (isWeeklyOff ? otWeekend : otWeekday);
                 appliedOtHours = extraOtOnWorkday;
                 totalOtHours += extraOtOnWorkday;
                 const rawDayOt = otBaseHourly * extraOtOnWorkday * heSo;
@@ -662,7 +826,6 @@ function calculateEmployeeSalary({
                 dailyOtAmount = Math.round(rawDayOt);
             }
         } else if (rawLogStatusUpper === 'P') {
-            // V39: Tối đa monthlyPaidLeaveLimit công nghỉ phép có lương/tháng; phát sinh vượt hạn mức tính là nghỉ không lương (KL)
             const requestedUnits = hasExplicitCredit && Number(log.work_credit) > 0 && Number(log.work_credit) < 1
                 ? Number(log.work_credit)
                 : ((eff.hasMorningPaidHalfLeave !== eff.hasAfternoonPaidHalfLeave && !eff.hasFullPaidLeave) ? 0.5 : 1);
@@ -674,24 +837,28 @@ function calculateEmployeeSalary({
             } else {
                 effectiveStatus = 'KL';
                 appliedDayCredit = 0;
-                customAttendanceNote = 'Nghỉ không lương (vượt định mức phép tháng)';
+                if (!isWeeklyOff && !isHoliday) unpaidLoggedDays += 1;
+                customAttendanceNote = leaveQuotaMode === 'ANNUAL_POOL'
+                    ? 'Nghỉ không lương (hết quỹ phép năm)'
+                    : 'Nghỉ không lương (vượt định mức phép tháng)';
             }
         } else if (rawLogStatusUpper === 'L') {
-            // Nghỉ lễ/Tết hưởng nguyên lương (L) tính 1.0 công
             appliedDayCredit = 1;
             holidayDays += 1;
             if (isProbation) congThuViec += 1; else congChinhThuc += 1;
         } else if (rawLogStatusUpper === 'OT' || rawLogStatusUpper === '1/OT') {
             if (!isHoliday) {
-                if (rawLogStatusUpper === '1/OT') {
+                if (rawLogStatusUpper === '1/OT' && !isWeeklyOff) {
                     const credit = hasExplicitCredit ? dayCredit(Math.max(0, Number(log.work_credit) || 0)) : dayCredit(1);
                     workedDayCreditForRow = credit;
                     appliedDayCredit = credit;
                     workedDays += credit;
                     if (isProbation) congThuViec += credit; else congChinhThuc += credit;
                 }
-                const heSo = isSunday ? otWeekend : otWeekday;
-                const rawSoGioOT = Number(log.ot_hours) > 0 ? Number(log.ot_hours) : (isSunday ? 8 : 4);
+                const heSo = isWeeklyOff ? otWeekend : otWeekday;
+                const rawSoGioOT = Number(log.ot_hours) > 0
+                    ? Number(log.ot_hours)
+                    : (otCalculationMode === 'REQUIRE_APPROVAL' ? 0 : (isWeeklyOff ? 8 : 4));
                 const soGioOT = resolveAllowedOtHours(rawSoGioOT);
 
                 appliedOtHours = soGioOT;
@@ -704,9 +871,9 @@ function calculateEmployeeSalary({
             } else if (rawLogStatusUpper === '1/OT') {
                 const credit = hasExplicitCredit ? dayCredit(Math.max(0, Number(log.work_credit) || 0)) : dayCredit(1);
                 workedDayCreditForRow = credit;
-                appliedDayCredit = !isSunday ? Math.max(1, credit) : credit;
+                appliedDayCredit = !isWeeklyOff ? Math.max(1, credit) : credit;
                 workedDays += credit;
-                if (!isSunday) {
+                if (!isWeeklyOff) {
                     holidayDays += Math.max(0, 1 - credit);
                 }
                 if (isProbation) congThuViec += appliedDayCredit; else congChinhThuc += appliedDayCredit;
@@ -714,7 +881,7 @@ function calculateEmployeeSalary({
                 if (credit > 0) {
                     dailyHolidayWorkCredit = credit;
                     congLamNgayLe += credit;
-                    const rawHolExtra = Math.max(0, holidayMultiplier - 1) * credit * unitDailyRateForDay;
+                    const rawHolExtra = resolveHolidayExtraFactor(holidayMultiplier, isWeeklyOff) * credit * effectiveDailyRate;
                     tienLamNgayLe += rawHolExtra;
                     dailyHolidayAmount = Math.round(rawHolExtra);
                     customAttendanceNote = `Đi làm ngày lễ (x${formatViMultiplier(holidayMultiplier)}) • ${matchedHoliday.holiday_name}`;
@@ -730,15 +897,17 @@ function calculateEmployeeSalary({
                     dailyOtAmount = Math.round(rawDayOt);
                 }
             } else {
-                const rawSoGioOT = Number(log.ot_hours) > 0 ? Number(log.ot_hours) : 8;
+                const rawSoGioOT = Number(log.ot_hours) > 0
+                    ? Number(log.ot_hours)
+                    : (otCalculationMode === 'REQUIRE_APPROVAL' ? 0 : 8);
                 const soGioOT = resolveAllowedOtHours(rawSoGioOT);
                 const credit = Math.min(1, Math.max(0, Number((soGioOT / 8).toFixed(4))));
                 const extraOtHrs = Math.max(0, soGioOT - 8);
 
                 workedDayCreditForRow = credit;
-                appliedDayCredit = !isSunday ? 1 : credit;
+                appliedDayCredit = !isWeeklyOff ? 1 : credit;
                 workedDays += credit;
-                if (!isSunday) {
+                if (!isWeeklyOff) {
                     holidayDays += Math.max(0, 1 - credit);
                 }
                 if (isProbation) congThuViec += appliedDayCredit; else congChinhThuc += appliedDayCredit;
@@ -746,7 +915,7 @@ function calculateEmployeeSalary({
                 if (credit > 0) {
                     dailyHolidayWorkCredit = credit;
                     congLamNgayLe += credit;
-                    const rawHolExtra = Math.max(0, holidayMultiplier - 1) * credit * unitDailyRateForDay;
+                    const rawHolExtra = resolveHolidayExtraFactor(holidayMultiplier, isWeeklyOff) * credit * effectiveDailyRate;
                     tienLamNgayLe += rawHolExtra;
                     dailyHolidayAmount = Math.round(rawHolExtra);
                     customAttendanceNote = `Đi làm ngày lễ (x${formatViMultiplier(holidayMultiplier)}) • ${matchedHoliday.holiday_name}`;
@@ -763,14 +932,32 @@ function calculateEmployeeSalary({
             }
         }
 
+        // Phụ cấp làm việc ban đêm +30% (Điều 98.2 BLLĐ 2019: khung 22:00 - 06:00)
+        if (nightShiftBonusPercent > 0 && workedDayCreditForRow > 0 && log.check_in_time && log.check_out_time) {
+            let nIn = parseTimeToMinutes(log.check_in_time, null);
+            let nOut = parseTimeToMinutes(log.check_out_time, null);
+            if (nIn !== null && nOut !== null) {
+                if (effectiveShiftCode === 'NIGHT_SHIFT' && nIn < 600) nIn += 1440;
+                if (nOut < nIn) nOut += 1440;
+                const nightMins = computeNightOverlapMinutes(nIn, nOut);
+                if (nightMins > 0) {
+                    const rawNight = (effectiveDailyRate / 8) * (nightMins / 60) * (nightShiftBonusPercent / 100);
+                    tienLamDem += rawNight;
+                    dailyNightBonusAmount = Math.round(rawNight);
+                }
+            }
+        }
+
+        const dailyBaseRaw = effectiveDailyRate * appliedDayCredit;
+        rawSalaryByWork += dailyBaseRaw;
         const dailyBaseAmount = calculateDailyEarnedAmount({
-            luong_cb: luongCb,
+            luong_cb: dayLuongCb,
             cong_chuan: congChuan,
             probationRatio: isProbation ? probationRatio : 1,
             workCredit: appliedDayCredit
         });
         // Tuyệt đối không clamp Math.max(0, ...): cho phép ngày có thực nhận âm khi phạt > công ngày
-        const dailyEarnedAmount = dailyBaseAmount + dailyHolidayAmount + dailyOtAmount - dailyPenaltyAmount - dailyEarlyPenaltyAmount;
+        const dailyEarnedAmount = dailyBaseAmount + dailyHolidayAmount + dailyOtAmount + dailyNightBonusAmount - dailyPenaltyAmount - dailyEarlyPenaltyAmount;
 
         const recordDateIso = cleanIsoDate || normalizePureIsoDate(log.record_date_iso || log.record_date);
         const computedStatusLabelVi = dailyHolidayWorkCredit > 0
@@ -852,6 +1039,7 @@ function calculateEmployeeSalary({
             daily_base_amount: dailyBaseAmount,
             daily_holiday_amount: dailyHolidayAmount,
             daily_ot_amount: dailyOtAmount,
+            daily_night_bonus_amount: dailyNightBonusAmount,
             daily_penalty_amount: dailyPenaltyAmount,
             daily_penalty_reason: dailyPenaltyAmount > 0 ? dailyPenaltyReason : null,
             net_day_income: dailyEarnedAmount,
@@ -862,15 +1050,22 @@ function calculateEmployeeSalary({
 
     sortedLogs.forEach(processDayRow);
 
-    // Tổng hợp các ngày có đơn duyệt (P, nửa phép, công tác, KP) nhưng chưa có log trong attendance_logs
+    // Tổng hợp các ngày có đơn duyệt (P, VR, OM, nửa phép, công tác, KP) nhưng chưa có log trong attendance_logs
     if (effectsByDate.size > 0) {
         const sortedEffectDates = [...effectsByDate.keys()].sort();
         for (const iso of sortedEffectDates) {
             if (seenIsoDates.has(iso)) continue;
-            if (isSundayIsoDate(iso)) continue;
+            if (!isEmployedOnDate(iso)) continue;
+            if (isWeeklyOffDate(iso, companySettings)) continue;
             const eff = effectsByDate.get(iso);
             if (eff.hasBusinessTrip) {
                 processDayRow({ record_date: iso, record_date_iso: iso, status: '1', work_credit: 1, duration_status: 'APPROVED_BUSINESS_TRIP' });
+            } else if (eff.hasMorningBusinessTrip || eff.hasAfternoonBusinessTrip) {
+                processDayRow({ record_date: iso, record_date_iso: iso, status: '0.5', work_credit: 0.5, duration_status: 'APPROVED_BUSINESS_TRIP' });
+            } else if (eff.hasFullStatutoryLeave) {
+                processDayRow({ record_date: iso, record_date_iso: iso, status: 'VR', work_credit: 1, duration_status: 'APPROVED_STATUTORY_LEAVE' });
+            } else if (eff.hasSickLeave) {
+                processDayRow({ record_date: iso, record_date_iso: iso, status: 'OM', work_credit: 0, duration_status: 'APPROVED_SICK_LEAVE' });
             } else if (eff.hasFullPaidLeave) {
                 processDayRow({ record_date: iso, record_date_iso: iso, status: 'P', work_credit: 1, duration_status: 'APPROVED_PAID_LEAVE' });
             } else if (eff.hasMorningPaidHalfLeave || eff.hasAfternoonPaidHalfLeave) {
@@ -887,34 +1082,36 @@ function calculateEmployeeSalary({
         }
     }
 
-    // Tự động áp dụng 1.0 công hưởng nguyên lương cho các ngày lễ nằm trong ngày làm việc (T2-T7) chưa có log
-    if (month && year && Array.isArray(holidays) && holidays.length > 0) {
-        const holidayMap = buildHolidayDateMap(holidays, month, year);
+    // Tự động áp dụng công nghỉ lễ hưởng nguyên lương (gồm cả ngày nghỉ bù Thứ 2 khi lễ trùng CN)
+    // CHỈ áp dụng cho nhân sự đang trong thời gian công tác (isEmployedOnDate) và ngày không phải ngày nghỉ tuần!
+    if (month && year && expandedHolidays.length > 0) {
         const totalDaysInMonth = getDaysInMonth(month, year);
         for (let d = 1; d <= totalDaysInMonth; d++) {
             const iso = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
             if (seenIsoDates.has(iso)) continue;
-            const hol = holidayMap[iso];
+            if (!isEmployedOnDate(iso)) continue;
+            const hol = monthHolidayMap[iso];
             if (!hol) continue;
-            const isSun = isSundayIsoDate(iso);
-            if (!isSun) {
+            if (!isWeeklyOffDate(iso, companySettings)) {
                 seenIsoDates.add(iso);
+                const dayHolBase = resolveDailySalaryRate(iso, luongCb, compensationHistory);
+                const expectedCredit = getDayExpectedCredit(iso, companySettings);
                 const isProbHol = Boolean(ngayChinhThucIso && iso < ngayChinhThucIso);
                 const effHol = effectsByDate.get(iso) || createEmptyEffect();
-                const holUnitWage = Math.round(
-                    (!probationAllowanceFull && isProbHol)
-                        ? ((luongCb / congChuan) * probationRatio)
-                        : (luongCb / congChuan)
-                );
-                holidayDays += 1;
-                if (isProbHol) congThuViec += 1; else congChinhThuc += 1;
+                const holEffRate = isProbHol ? ((dayHolBase / congChuan) * probationRatio) : (dayHolBase / congChuan);
+                const holUnitWage = Math.round(holEffRate);
+                holidayDays += expectedCredit;
+                if (isProbHol) congThuViec += expectedCredit; else congChinhThuc += expectedCredit;
+                rawSalaryByWork += holEffRate * expectedCredit;
                 const earnedAmt = calculateDailyEarnedAmount({
-                    luong_cb: luongCb,
+                    luong_cb: dayHolBase,
                     cong_chuan: congChuan,
                     probationRatio: isProbHol ? probationRatio : 1,
-                    workCredit: 1
+                    workCredit: expectedCredit
                 });
-                const holNote = `Nghỉ lễ hưởng nguyên lương (${hol.holiday_name})`;
+                const holNote = hol.is_compensatory
+                    ? `Nghỉ bù lễ hưởng nguyên lương (${hol.holiday_name})`
+                    : `Nghỉ lễ hưởng nguyên lương (${hol.holiday_name})`;
                 daily_breakdown.push({
                     record_date: iso,
                     record_date_iso: iso,
@@ -926,8 +1123,8 @@ function calculateEmployeeSalary({
                     standard_day_wage: holUnitWage,
                     attendance_units: 0,
                     paid_leave_units: 0,
-                    earned_units: 1,
-                    work_credit: 1,
+                    earned_units: expectedCredit,
+                    work_credit: expectedCredit,
                     gross_day_wage: earnedAmt,
                     half_day_deduction: 0,
                     late_minutes: 0,
@@ -942,6 +1139,7 @@ function calculateEmployeeSalary({
                     holiday_multiplier: Number(hol.salary_multiplier) || 3.0,
                     holiday_work_credit: 0,
                     is_sunday: false,
+                    is_compensatory_holiday: Boolean(hol.is_compensatory),
                     date_label: formatViDateWithWeekday(iso),
                     attendance_note: holNote,
                     note: holNote,
@@ -950,6 +1148,7 @@ function calculateEmployeeSalary({
                     daily_base_amount: earnedAmt,
                     daily_holiday_amount: 0,
                     daily_ot_amount: 0,
+                    daily_night_bonus_amount: 0,
                     daily_penalty_amount: 0,
                     daily_penalty_reason: null,
                     net_day_income: earnedAmt,
@@ -962,22 +1161,22 @@ function calculateEmployeeSalary({
 
     daily_breakdown.sort((a, b) => String(a.record_date_iso || '').localeCompare(String(b.record_date_iso || '')));
 
-    // V65: Tổng hợp danh sách ngày cũ (< todayVnIso) đã kết thúc nhưng không có công / phép / lễ -> chốt Nghỉ không lương
+    // V65 + V78: Tổng hợp ngày cũ (< todayVnIso) trong thời gian công tác không có công/phép/lễ -> chốt Nghỉ không lương
     const settled_unpaid_dates = [];
     if (month && year) {
-        const holidayMapForUnpaid = buildHolidayDateMap(Array.isArray(holidays) ? holidays : [], month, year);
         const totalDaysInM = getDaysInMonth(month, year);
         for (let d = 1; d <= totalDaysInM; d++) {
             const iso = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            if (iso >= todayVnIso) continue; // Tuyệt đối không chốt ngày hôm nay hoặc tương lai
+            if (iso >= todayVnIso) continue;
+            if (!isEmployedOnDate(iso)) continue;
             if (seenIsoDates.has(iso)) continue;
-            if (isSundayIsoDate(iso)) continue;
-            if (holidayMapForUnpaid[iso]) continue;
+            if (isWeeklyOffDate(iso, companySettings)) continue;
+            if (monthHolidayMap[iso]) continue;
             settled_unpaid_dates.push(iso);
         }
     }
 
-    const actualWorkDays = congThuViec + congChinhThuc;
+    const actualWorkDays = Number((congThuViec + congChinhThuc).toFixed(2));
     const effectiveDays = (congThuViec * probationRatio) + congChinhThuc;
     const allowanceWorkDays = probationAllowanceFull ? actualWorkDays : effectiveDays;
     const workRatio = congChuan > 0 ? (allowanceWorkDays / congChuan) : 0;
@@ -1040,14 +1239,18 @@ function calculateEmployeeSalary({
             .filter((item) => item.amount > 0);
     }
 
-    const salaryByWork = (luongCb / congChuan) * effectiveDays;
+    const hasCompHistory = Array.isArray(compensationHistory) && compensationHistory.length > 0;
+    const salaryByWork = hasCompHistory ? rawSalaryByWork : ((luongCb / congChuan) * effectiveDays);
     const allowanceByWork = (tongPhuCapCoDinh / congChuan) * allowanceWorkDays;
     const totalAllowance = activeAllowances.length === 0 ? 0 : Math.round(allowanceByWork);
 
-    const grossSalary = salaryByWork + allowanceByWork + tienLamNgayLe + tienOt;
+    const grossSalary = salaryByWork + totalAllowance + tienLamNgayLe + tienOt + tienLamDem;
     const cleanBonus = Math.max(0, Math.round(Number(bonusAmount) || 0));
     const cleanPenalty = Math.max(0, Math.round(Number(penaltyAmount) || 0));
     const cleanAdvance = Math.max(0, Math.round(Number(advanceDeduction) || 0));
+    const adjustmentLedgerAmount = Array.isArray(carryOverAdjustments)
+        ? carryOverAdjustments.reduce((acc, item) => acc + (Number(item?.amount) || 0), 0)
+        : 0;
 
     let latePenaltyAmount = 0;
     if (latePolicyType === 'PER_MINUTE') {
@@ -1060,6 +1263,7 @@ function calculateEmployeeSalary({
     reconcileDailyRoundingDelta(daily_breakdown, 'daily_base_amount', salaryByWork);
     reconcileDailyRoundingDelta(daily_breakdown, 'daily_holiday_amount', tienLamNgayLe);
     reconcileDailyRoundingDelta(daily_breakdown, 'daily_ot_amount', tienOt);
+    reconcileDailyRoundingDelta(daily_breakdown, 'daily_night_bonus_amount', tienLamDem);
     reconcileDailyRoundingDelta(daily_breakdown, 'daily_penalty_amount', latePenaltyAmount);
 
     const holidayWorkBreakdown = daily_breakdown
@@ -1076,15 +1280,23 @@ function calculateEmployeeSalary({
             };
         });
 
-    // Nếu nhân viên không đi làm ngày nào (0 ngày công), không trích trừ BHXH và chỉ tính các khoản thưởng/trừ phát sinh
+    // Điều 42 QĐ 595/QĐ-BHXH (Chuẩn MISA AMIS):
+    // Nếu không có ngày công nào HOẶC tổng số ngày nghỉ không hưởng lương trong tháng >= 14 ngày làm việc
+    // -> KHÔNG trích đóng BHXH tháng đó (tránh lương âm & sai luật BHXH).
+    const totalUnpaidForBhxh = settled_unpaid_dates.length + unpaidLoggedDays + sickLeaveDays;
+    const isBhxhExemptBy14DayRule = Boolean(
+        bhxhMinUnpaidExemptDays > 0 &&
+        totalUnpaidForBhxh >= bhxhMinUnpaidExemptDays
+    );
+
     let baoHiem = 0;
     let rawNetSalary = 0;
-    if (actualWorkDays === 0) {
+    if (actualWorkDays === 0 || isBhxhExemptBy14DayRule) {
         baoHiem = 0;
-        rawNetSalary = Math.round(grossSalary + cleanBonus - cleanPenalty - latePenaltyAmount - earlyPenaltyAmount - cleanAdvance);
+        rawNetSalary = Math.round(grossSalary + cleanBonus + adjustmentLedgerAmount - cleanPenalty - latePenaltyAmount - earlyPenaltyAmount - cleanAdvance);
     } else {
         baoHiem = (has_insurance !== false && has_insurance !== 0) ? (luongCb * insuranceRatio) : 0;
-        rawNetSalary = Math.round(grossSalary - baoHiem + cleanBonus - cleanPenalty - latePenaltyAmount - earlyPenaltyAmount - cleanAdvance);
+        rawNetSalary = Math.round(grossSalary - baoHiem + cleanBonus + adjustmentLedgerAmount - cleanPenalty - latePenaltyAmount - earlyPenaltyAmount - cleanAdvance);
     }
 
     const netSalary = negativeSalaryPolicy === 'SHOW_NEGATIVE'
@@ -1104,15 +1316,17 @@ function calculateEmployeeSalary({
         insuranceRatePercent,
         otRateWeekday: otWeekday,
         otRateWeekend: otWeekend,
-        congThuViec,
-        congChinhThuc,
-        workedDays,
-        paidLeaveDays,
-        holidayDays,
+        congThuViec: Number(congThuViec.toFixed(2)),
+        congChinhThuc: Number(congChinhThuc.toFixed(2)),
+        workedDays: Number(workedDays.toFixed(2)),
+        paidLeaveDays: Number(paidLeaveDays.toFixed(2)),
+        statutoryLeaveDays: Number(statutoryLeaveDays.toFixed(2)),
+        sickLeaveDays: Number(sickLeaveDays.toFixed(2)),
+        holidayDays: Number(holidayDays.toFixed(2)),
         totalOtHours: Number(totalOtHours.toFixed(2)),
         totalWorkDays: actualWorkDays,
         actualWorkDays,
-        effectiveDays,
+        effectiveDays: Number(effectiveDays.toFixed(2)),
         totalLateMinutes,
         totalEarlyMinutes,
         lateOccurrences,
@@ -1129,11 +1343,15 @@ function calculateEmployeeSalary({
         holidayWorkAmount: Math.round(tienLamNgayLe),
         holidayWorkDays: Number(congLamNgayLe.toFixed(2)),
         holidayWorkBreakdown,
+        holidayWorkPayMode,
         otAmount: Math.round(tienOt),
+        nightBonusAmount: Math.round(tienLamDem),
+        adjustmentLedgerAmount: Math.round(adjustmentLedgerAmount),
         bonusAmount: cleanBonus,
         penaltyAmount: cleanPenalty,
         advanceDeduction: cleanAdvance,
         totalInsurance: Math.round(baoHiem),
+        bhxhExemptBy14DayRule: isBhxhExemptBy14DayRule,
         grossSalary: Math.round(grossSalary),
         rawNetSalary,
         netSalary,
@@ -1141,6 +1359,7 @@ function calculateEmployeeSalary({
         carry_over_debt: carryOverDebt,
         probationAllowanceFull,
         otCalculationMode,
+        leaveQuotaMode,
         freeLateExemptsHalfday,
         negativeSalaryPolicy,
         unpaidLeaveDays: settled_unpaid_dates.length,

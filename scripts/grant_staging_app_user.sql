@@ -44,10 +44,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`requests`               TO
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`user_device_logs`       TO '${APP_USER}'@'${APP_HOST}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`user_device_sessions`   TO '${APP_USER}'@'${APP_HOST}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`user_notifications`     TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`revoked_tokens`         TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`payroll_disputes`       TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`compensation_history`   TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`payroll_items`          TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`payroll_adjustments`    TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `${DB_NAME}`.`employee_leave_balances` TO '${APP_USER}'@'${APP_HOST}';
 
--- 4. BẢO VỆ ĐẶC BIỆT BẢNG AUDIT_LOGS (BẢNG THỨ 19):
+-- 4. BẢO VỆ ĐẶC BIỆT BẢNG APPEND-ONLY (AUDIT_LOGS & ATTENDANCE_EVENTS):
 -- CHỈ CẤP QUYỀN SELECT VÀ INSERT (APPEND-ONLY). CẤM TUYỆT ĐỐI UPDATE VÀ DELETE!
 GRANT SELECT, INSERT ON `${DB_NAME}`.`audit_logs` TO '${APP_USER}'@'${APP_HOST}';
+GRANT SELECT, INSERT ON `${DB_NAME}`.`attendance_events` TO '${APP_USER}'@'${APP_HOST}';
 
 -- 5. Áp dụng bảng phân quyền MySQL
 FLUSH PRIVILEGES;

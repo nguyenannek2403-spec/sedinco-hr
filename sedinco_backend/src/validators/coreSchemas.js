@@ -250,6 +250,9 @@ const employeeBodyFields = {
     ngay_sinh: dateOrDateTime({ nullable: true, allowEmptyString: true, minYear: 1920, maxYear: 2100 }),
     ngay_bat_dau_lam: dateOrDateTime({ nullable: true, allowEmptyString: true, minYear: 1980, maxYear: 2100 }),
     ngay_chinh_thuc: dateOrDateTime({ nullable: true, allowEmptyString: true, minYear: 1980, maxYear: 2100 }),
+    termination_date: dateOrDateTime({ nullable: true, allowEmptyString: true, minYear: 1980, maxYear: 2100 }),
+    salary_effective_from: isoDate({ nullable: true, allowEmptyString: true, minYear: 1980, maxYear: 2100 }),
+    salary_change_note: string({ nullable: true, allowEmpty: true, max: 255 }),
     dien_thoai: string({ nullable: true, allowEmpty: true, max: 30 }),
     phone: string({ nullable: true, allowEmpty: true, max: 30 }),
     login_username: string({ nullable: true, allowEmpty: true, max: 100 }),
@@ -493,6 +496,19 @@ const payrollPaymentStatusSchema = {
     }
 };
 
+const payrollPostLockAdjustmentSchema = {
+    body: {
+        ma_nv: string({ required: true, min: 1, max: 64 }),
+        source_month: integer({ required: true, min: 1, max: 12 }),
+        source_year: integer({ required: true, min: 2000, max: 2100 }),
+        target_month: integer({ nullable: true, min: 1, max: 12 }),
+        target_year: integer({ nullable: true, min: 2000, max: 2100 }),
+        adjustment_type: enumValue(['CORRECTION', 'RETRO_PAY', 'CARRY_OVER_DEBT', 'BONUS', 'DEDUCTION'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        amount: vndAmount({ required: true, allowNegative: true }),
+        reason: string({ nullable: true, allowEmpty: true, max: 255 })
+    }
+};
+
 // ── 4. Request Schemas ───────────────────────────────────────────────────────
 const getRequestsSchema = { query: paginationQuery };
 const getLeaveBalanceSchema = {
@@ -648,6 +664,20 @@ const updateCompanySchema = {
         insurance_rate: number({ nullable: true, allowEmptyString: true, min: 0, max: 100, allowCommaDecimal: true }),
         negative_salary_policy: enumValue(['CLAMP_ZERO', 'SHOW_NEGATIVE'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
         log_retention_days: integer({ nullable: true, allowEmptyString: true, min: 1, max: 365 }),
+        standard_work_days: number({ nullable: true, allowEmptyString: true, min: 1, max: 31, allowCommaDecimal: true }),
+        saturday_mode: enumValue(['FULL', 'MORNING_ONLY', 'OFF'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        standard_workdays_mode: enumValue(['CALENDAR', 'FIXED'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        workday_credit_mode: enumValue(['PROPORTIONAL_MINUTES', 'SESSION_THRESHOLD'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        grace_mode: enumValue(['DEDUCT_GRACE', 'THRESHOLD_ONLY'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        early_grace_minutes: integer({ nullable: true, allowEmptyString: true, min: 0, max: 120 }),
+        forgot_checkout_policy: enumValue(['INCOMPLETE_ZERO', 'LEGACY_MORNING_HALF'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        holiday_work_pay_mode: enumValue(['BLLD_400', 'TOTAL_300'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        leave_quota_mode: enumValue(['ANNUAL_POOL', 'MONTHLY_CAP'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        bhxh_min_unpaid_exempt_days: integer({ nullable: true, allowEmptyString: true, min: 0, max: 31 }),
+        punch_debounce_minutes: integer({ nullable: true, allowEmptyString: true, min: 0, max: 60 }),
+        punch_mode: enumValue(['TWO_PUNCH', 'FOUR_PUNCH'], { nullable: true, allowEmptyString: true, caseInsensitive: true }),
+        night_shift_bonus_percent: number({ nullable: true, allowEmptyString: true, min: 0, max: 200, allowCommaDecimal: true }),
+        allow_flexible_makeup: boolean({ nullable: true, coerce: true, allowEmptyString: true }),
         latitude: number({ nullable: true, allowEmptyString: true, min: -90, max: 90, allowCommaDecimal: true }),
         longitude: number({ nullable: true, allowEmptyString: true, min: -180, max: 180, allowCommaDecimal: true }),
         radius_meters: number({ nullable: true, allowEmptyString: true, min: 1, max: 50000, allowCommaDecimal: true }),
@@ -729,6 +759,7 @@ module.exports = {
     payrollResolveDisputeSchema,
     payrollSendReportSchema,
     payrollPaymentStatusSchema,
+    payrollPostLockAdjustmentSchema,
     getRequestsSchema,
     getLeaveBalanceSchema,
     getOtRegistrationsSchema,

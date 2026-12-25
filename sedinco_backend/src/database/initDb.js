@@ -1135,19 +1135,142 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
 
     // 4. Bảng company_settings
     await ensureTableColumns('company_settings', [
-        { name: 'late_policy_type', definition: "VARCHAR(30) DEFAULT 'PER_MINUTE'" },
-        { name: 'free_late_occurrences', definition: 'INT DEFAULT 3' },
+        { name: 'late_policy_type', definition: "VARCHAR(30) DEFAULT 'NONE'" },
+        { name: 'free_late_occurrences', definition: 'INT DEFAULT 0' },
         { name: 'late_penalty_per_minute', definition: 'DECIMAL(15,2) NULL' },
         { name: 'late_penalty_amount', definition: 'DECIMAL(15,2) NULL' },
         { name: 'max_late_minutes_for_half_day', definition: 'INT DEFAULT 60' },
         { name: 'probation_allowance_full', definition: 'TINYINT(1) DEFAULT 1' },
-        { name: 'ot_calculation_mode', definition: "VARCHAR(30) DEFAULT 'APPROVED_OR_AUTO'" },
+        { name: 'ot_calculation_mode', definition: "VARCHAR(30) DEFAULT 'REQUIRE_APPROVAL'" },
         { name: 'free_late_exempts_halfday', definition: 'TINYINT(1) DEFAULT 0' },
         { name: 'negative_salary_policy', definition: "VARCHAR(30) DEFAULT 'CLAMP_ZERO'" },
         { name: 'allowance_presets', definition: 'TEXT NULL' },
         { name: 'monthly_paid_leave_limit', definition: 'DECIMAL(4,1) NOT NULL DEFAULT 1.0' },
-        { name: 'early_penalty_per_minute', definition: 'DECIMAL(15,2) DEFAULT 0' }
+        { name: 'early_penalty_per_minute', definition: 'DECIMAL(15,2) DEFAULT 0' },
+        // V78 MISA AMIS Attendance & Payroll Policy Columns
+        { name: 'saturday_mode', definition: "VARCHAR(20) DEFAULT 'FULL'" },
+        { name: 'standard_workdays_mode', definition: "VARCHAR(30) DEFAULT 'CALENDAR'" },
+        { name: 'workday_credit_mode', definition: "VARCHAR(30) DEFAULT 'PROPORTIONAL_MINUTES'" },
+        { name: 'grace_mode', definition: "VARCHAR(20) DEFAULT 'DEDUCT_GRACE'" },
+        { name: 'early_grace_minutes', definition: 'INT DEFAULT 0' },
+        { name: 'forgot_checkout_policy', definition: "VARCHAR(30) DEFAULT 'INCOMPLETE_ZERO'" },
+        { name: 'holiday_work_pay_mode', definition: "VARCHAR(30) DEFAULT 'BLLD_400'" },
+        { name: 'leave_quota_mode', definition: "VARCHAR(20) DEFAULT 'ANNUAL_POOL'" },
+        { name: 'bhxh_min_unpaid_exempt_days', definition: 'INT DEFAULT 14' },
+        { name: 'punch_debounce_minutes', definition: 'INT DEFAULT 3' },
+        { name: 'punch_mode', definition: "VARCHAR(20) DEFAULT 'TWO_PUNCH'" },
+        { name: 'night_shift_bonus_percent', definition: 'DECIMAL(5,2) DEFAULT 30.00' },
+        { name: 'allow_flexible_makeup', definition: 'TINYINT(1) DEFAULT 0' },
+        { name: 'misa_v78_migrated', definition: 'TINYINT(1) NOT NULL DEFAULT 0' }
     ]);
+
+    await ensureTableColumns('public_holidays', [
+        { name: 'is_compensatory', definition: 'TINYINT(1) NOT NULL DEFAULT 0' }
+    ]);
+
+    // V78 MISA AMIS Tables: attendance_events, compensation_history, payroll_items, payroll_adjustments, employee_leave_balances
+    const v78Tables = [
+        {
+            name: 'attendance_events',
+            ddl: `CREATE TABLE IF NOT EXISTS attendance_events (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                employee_id VARCHAR(20) NOT NULL,
+                record_date DATE NOT NULL,
+                event_time VARCHAR(20) NOT NULL,
+                event_datetime DATETIME NOT NULL,
+                punch_type VARCHAR(20) NOT NULL DEFAULT 'PUNCH',
+                source VARCHAR(32) NOT NULL DEFAULT 'MOBILE_APP',
+                work_location_type VARCHAR(30) DEFAULT 'OFFICE',
+                location_name VARCHAR(150) NULL,
+                lat DECIMAL(10,8) NULL,
+                lng DECIMAL(11,8) NULL,
+                device_id VARCHAR(128) NULL,
+                device_name VARCHAR(255) NULL,
+                is_ignored TINYINT(1) NOT NULL DEFAULT 0,
+                ignore_reason VARCHAR(64) NULL,
+                linked_request_id INT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_ae_emp_date (employee_id, record_date, event_datetime)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+        },
+        {
+            name: 'compensation_history',
+            ddl: `CREATE TABLE IF NOT EXISTS compensation_history (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                ma_nv VARCHAR(20) NOT NULL,
+                effective_from DATE NOT NULL,
+                effective_to DATE NULL,
+                luong_cb DECIMAL(15,2) NOT NULL DEFAULT 0,
+                allowances_json TEXT NULL,
+                has_insurance TINYINT(1) NOT NULL DEFAULT 1,
+                note VARCHAR(255) NULL,
+                created_by VARCHAR(50) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_ch_emp_eff (ma_nv, effective_from, effective_to)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+        },
+        {
+            name: 'payroll_items',
+            ddl: `CREATE TABLE IF NOT EXISTS payroll_items (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                ma_nv VARCHAR(20) NOT NULL,
+                thang INT NOT NULL,
+                nam INT NOT NULL,
+                snapshot_version INT NOT NULL DEFAULT 1,
+                is_locked TINYINT(1) NOT NULL DEFAULT 1,
+                base_salary DECIMAL(15,2) NOT NULL DEFAULT 0,
+                standard_work_days DECIMAL(5,2) NOT NULL DEFAULT 26,
+                actual_work_days DECIMAL(6,2) NOT NULL DEFAULT 0,
+                gross_salary DECIMAL(15,2) NOT NULL DEFAULT 0,
+                total_insurance DECIMAL(15,2) NOT NULL DEFAULT 0,
+                net_salary DECIMAL(15,2) NOT NULL DEFAULT 0,
+                carry_over_debt DECIMAL(15,2) NOT NULL DEFAULT 0,
+                payload_json LONGTEXT NOT NULL,
+                locked_by VARCHAR(50) NULL,
+                locked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uniq_pi_emp_period (ma_nv, nam, thang),
+                INDEX idx_pi_period (nam, thang)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+        },
+        {
+            name: 'payroll_adjustments',
+            ddl: `CREATE TABLE IF NOT EXISTS payroll_adjustments (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                ma_nv VARCHAR(20) NOT NULL,
+                source_month INT NOT NULL,
+                source_year INT NOT NULL,
+                target_month INT NOT NULL,
+                target_year INT NOT NULL,
+                adjustment_type VARCHAR(32) NOT NULL DEFAULT 'CORRECTION',
+                amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+                reason VARCHAR(255) NULL,
+                status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+                created_by VARCHAR(50) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_pa_emp_target (ma_nv, target_year, target_month, status)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+        },
+        {
+            name: 'employee_leave_balances',
+            ddl: `CREATE TABLE IF NOT EXISTS employee_leave_balances (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                ma_nv VARCHAR(20) NOT NULL,
+                year INT NOT NULL,
+                entitled_days DECIMAL(5,2) NOT NULL DEFAULT 12.00,
+                carry_over_days DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+                used_days DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uniq_elb_emp_year (ma_nv, year)
+            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+        }
+    ];
+    for (const tbl of v78Tables) {
+        if (!existingTables.has(tbl.name)) {
+            await execMigrationSql(dbPool, tbl.ddl);
+            existingTables.add(tbl.name);
+            addedColumns.push(`${tbl.name} (table)`);
+        }
+    }
 
     // 5. Bảng employees (và bảng users nếu có)
     const userDeviceAndAuthColumns = [
@@ -1179,7 +1302,8 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
         { name: 'login_username', definition: 'VARCHAR(100) NULL' },
         { name: 'theme_preference', definition: "VARCHAR(15) NOT NULL DEFAULT 'light'" },
         { name: 'custom_allowances', definition: 'TEXT NULL' },
-        { name: 'deleted_at', definition: 'DATETIME NULL' }
+        { name: 'deleted_at', definition: 'DATETIME NULL' },
+        { name: 'termination_date', definition: 'DATE NULL' }
     ]);
 
     if (existingTables.has('users')) {
@@ -1303,9 +1427,61 @@ async function ensureProductionSchemaUpToDate(dbPool = null) {
         } catch {}
     }
 
+    // 9. V78 One-Time Safe Migration to MISA AMIS Phương án A defaults + Seed compensation_history & employee_leave_balances
+    if (existingTables.has('company_settings')) {
+        try {
+            const flagRows = await execMigrationSql(dbPool, 'SELECT id, COALESCE(misa_v78_migrated, 0) AS migrated FROM company_settings LIMIT 1');
+            if (flagRows && flagRows[0] && Number(flagRows[0].migrated) === 0) {
+                await execMigrationSql(
+                    dbPool,
+                    `UPDATE company_settings
+                     SET late_policy_type = 'NONE',
+                         free_late_occurrences = 0,
+                         ot_calculation_mode = 'REQUIRE_APPROVAL',
+                         workday_credit_mode = 'PROPORTIONAL_MINUTES',
+                         forgot_checkout_policy = 'INCOMPLETE_ZERO',
+                         holiday_work_pay_mode = 'BLLD_400',
+                         leave_quota_mode = 'ANNUAL_POOL',
+                         bhxh_min_unpaid_exempt_days = 14,
+                         punch_debounce_minutes = COALESCE(punch_debounce_minutes, 3),
+                         night_shift_bonus_percent = COALESCE(night_shift_bonus_percent, 30.00),
+                         misa_v78_migrated = 1
+                     WHERE id = ?`,
+                    [flagRows[0].id]
+                );
+                if (existingTables.has('compensation_history') && existingTables.has('employees')) {
+                    const compCnt = await execMigrationSql(dbPool, 'SELECT COUNT(*) AS cnt FROM compensation_history');
+                    if (Number(compCnt?.[0]?.cnt || 0) === 0) {
+                        await execMigrationSql(
+                            dbPool,
+                            `INSERT INTO compensation_history (ma_nv, effective_from, effective_to, luong_cb, allowances_json, has_insurance, note, created_by)
+                             SELECT ma_nv, COALESCE(ngay_bat_dau_lam, CURDATE()), NULL, COALESCE(luong_cb, 0), custom_allowances, COALESCE(has_insurance, 1), 'Khởi tạo V78 MISA AMIS', 'system'
+                             FROM employees
+                             WHERE (role IS NULL OR role != 'admin') AND deleted_at IS NULL`
+                        );
+                    }
+                }
+                if (existingTables.has('employee_leave_balances') && existingTables.has('employees')) {
+                    const curYear = new Date().getFullYear();
+                    await execMigrationSql(
+                        dbPool,
+                        `INSERT IGNORE INTO employee_leave_balances (ma_nv, year, entitled_days, carry_over_days, used_days)
+                         SELECT ma_nv, ?, 12.00, 0.00, 0.00
+                         FROM employees
+                         WHERE (role IS NULL OR role != 'admin') AND deleted_at IS NULL`,
+                        [curYear]
+                    );
+                }
+                backfilledCount += 1;
+            }
+        } catch (v78Err) {
+            console.warn('[MIGRATION WARN] V78 one-time MISA AMIS seed skipped:', v78Err?.message || v78Err);
+        }
+    }
+
     const summaryParts = [...addedColumns, ...modifiedColumns, ...addedIndexes];
     console.log(
-        `[MIGRATION] DB=${dbName} - Checked/Applied V70-V73 schema OK (added: [${summaryParts.join(', ')}], backfilled: ${backfilledCount})`
+        `[MIGRATION] DB=${dbName} - Checked/Applied V70-V78 MISA AMIS schema OK (added: [${summaryParts.join(', ')}], backfilled: ${backfilledCount})`
     );
     return { dbName, addedColumns, modifiedColumns, addedIndexes, backfilledCount };
 }

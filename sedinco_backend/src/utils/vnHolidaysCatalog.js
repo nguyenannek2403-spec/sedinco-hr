@@ -1,4 +1,4 @@
-const { getDaysInMonth, normalizePureIsoDate } = require('./timeHelper');
+const { getDaysInMonth, normalizePureIsoDate, addDaysIso, isWeeklyOffDate } = require('./timeHelper');
 
 /**
  * Danh mục 11 ngày nghỉ lễ, Tết hưởng nguyên lương theo Điều 112 BLLĐ 2019
@@ -58,22 +58,85 @@ function findHolidayForDate(holidays = [], isoDateStr) {
                 holiday_name: h.holiday_name || h.name || 'Ngày nghỉ lễ',
                 start_date: s,
                 end_date: e,
-                salary_multiplier
+                salary_multiplier,
+                is_compensatory: Boolean(h.is_compensatory)
             };
         }
     }
     return null;
 }
 
-function buildHolidayDateMap(holidays = [], month, year) {
+/**
+ * Điều 111.3 BLLĐ 2019 & Chuẩn MISA AMIS:
+ * Nếu ngày nghỉ lễ, Tết trùng vào ngày nghỉ hằng tuần (Chủ nhật hoặc Thứ 7 nghỉ)
+ * -> tự động phát sinh 01 ngày nghỉ bù vào ngày làm việc kế tiếp chưa bị trùng lễ.
+ */
+function expandHolidaysWithCompensatory(holidays = [], settings = null) {
+    if (!Array.isArray(holidays) || holidays.length === 0) return [];
+    const autoComp = settings?.auto_compensatory_holiday !== false;
+    const baseList = holidays.filter((h) => h && typeof h === 'object');
+    if (!autoComp) return baseList;
+
+    const occupiedDates = new Set();
+    const offDayHolidays = [];
+
+    for (const h of baseList) {
+        const s = normalizePureIsoDate(h.start_date || h.date);
+        const e = normalizePureIsoDate(h.end_date || h.date || h.start_date);
+        if (!s || !e || s > e) continue;
+        let cur = s;
+        let guard = 0;
+        while (cur && cur <= e && guard < 366) {
+            occupiedDates.add(cur);
+            if (!h.is_compensatory && isWeeklyOffDate(cur, settings)) {
+                offDayHolidays.push({ iso: cur, holiday: h });
+            }
+            cur = addDaysIso(cur, 1);
+            guard += 1;
+        }
+    }
+
+    if (offDayHolidays.length === 0) return baseList;
+
+    // Sort chronologically so consecutive off-day holidays allocate sequential compensatory weekdays
+    offDayHolidays.sort((a, b) => a.iso.localeCompare(b.iso));
+    const compensatoryEntries = [];
+
+    for (const item of offDayHolidays) {
+        let candidate = addDaysIso(item.iso, 1);
+        let guard = 0;
+        while (candidate && guard < 14 && (isWeeklyOffDate(candidate, settings) || occupiedDates.has(candidate))) {
+            candidate = addDaysIso(candidate, 1);
+            guard += 1;
+        }
+        if (candidate && guard < 14) {
+            occupiedDates.add(candidate);
+            const rawMult = Number(item.holiday.salary_multiplier ?? item.holiday.multiplier ?? 3.0);
+            compensatoryEntries.push({
+                id: item.holiday.id || null,
+                holiday_name: `Nghỉ bù ${item.holiday.holiday_name || item.holiday.name || 'Ngày nghỉ lễ'}`,
+                start_date: candidate,
+                end_date: candidate,
+                salary_multiplier: Number.isFinite(rawMult) && rawMult >= 1 ? Math.round(rawMult * 100) / 100 : 3.0,
+                is_compensatory: true,
+                source_holiday_date: item.iso
+            });
+        }
+    }
+
+    return [...baseList, ...compensatoryEntries];
+}
+
+function buildHolidayDateMap(holidays = [], month, year, settings = null) {
     const m = parseInt(month, 10);
     const y = parseInt(year, 10);
     const map = {};
     if (!m || !y) return map;
+    const expanded = expandHolidaysWithCompensatory(holidays, settings);
     const days = getDaysInMonth(m, y);
     for (let d = 1; d <= days; d++) {
         const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        const matched = findHolidayForDate(holidays, iso);
+        const matched = findHolidayForDate(expanded, iso);
         if (matched) map[iso] = matched;
     }
     return map;
@@ -82,5 +145,6 @@ function buildHolidayDateMap(holidays = [], month, year) {
 module.exports = {
     VIETNAM_PRIVATE_HOLIDAYS_2026_2030,
     findHolidayForDate,
+    expandHolidaysWithCompensatory,
     buildHolidayDateMap
 };

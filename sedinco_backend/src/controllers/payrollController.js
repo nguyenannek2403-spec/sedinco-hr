@@ -222,6 +222,18 @@ class PayrollController {
         }
     }
 
+    async createPostLockAdjustment(req, res, next) {
+        try {
+            const result = await payrollService.createPostLockAdjustment({
+                ...(req.body || {}),
+                current_user: req.user
+            });
+            return res.status(201).json(result);
+        } catch (err) {
+            next(err);
+        }
+    }
+
     async updateEmployeePaymentStatus(req, res, next) {
         try {
             const ma_nv = req.body?.ma_nv || req.params?.ma_nv;

@@ -29,7 +29,21 @@ const PAYROLL_CALCULATION_FIELDS = new Set([
     'ot_calculation_mode',
     'insurance_rate',
     'monthly_paid_leave_limit',
-    'negative_salary_policy'
+    'negative_salary_policy',
+    'standard_work_days',
+    'saturday_mode',
+    'standard_workdays_mode',
+    'workday_credit_mode',
+    'grace_mode',
+    'early_grace_minutes',
+    'forgot_checkout_policy',
+    'holiday_work_pay_mode',
+    'leave_quota_mode',
+    'bhxh_min_unpaid_exempt_days',
+    'punch_debounce_minutes',
+    'punch_mode',
+    'night_shift_bonus_percent',
+    'allow_flexible_makeup'
 ]);
 
 function hasChangedPayrollField(columnUpdates, current) {
@@ -49,23 +63,36 @@ const DEFAULT_COMPANY_SETTINGS = {
     lunch_end: '13:30',
     work_end: '17:30',
     grace_period_minutes: 15,
-    penalty_per_minute: 2000,
-    penalty_fixed_block: 50000,
+    early_grace_minutes: 0,
+    grace_mode: 'DEDUCT_GRACE',
+    penalty_per_minute: 0,
+    penalty_fixed_block: 0,
     penalty_salary_percent: 0,
-    late_policy_type: 'PER_MINUTE',
-    free_late_occurrences: 3,
-    late_penalty_per_minute: 2000,
+    late_policy_type: 'NONE',
+    free_late_occurrences: 0,
+    late_penalty_per_minute: 0,
     early_penalty_per_minute: 0,
-    late_penalty_amount: 50000,
+    late_penalty_amount: 0,
     max_late_minutes_for_half_day: 60,
     standard_work_days: 26,
+    saturday_mode: 'FULL',
+    standard_workdays_mode: 'CALENDAR',
+    workday_credit_mode: 'PROPORTIONAL_MINUTES',
+    forgot_checkout_policy: 'INCOMPLETE_ZERO',
+    holiday_work_pay_mode: 'BLLD_400',
+    leave_quota_mode: 'ANNUAL_POOL',
+    bhxh_min_unpaid_exempt_days: 14,
+    punch_debounce_minutes: 3,
+    punch_mode: 'TWO_PUNCH',
+    night_shift_bonus_percent: 30,
+    allow_flexible_makeup: 0,
     probation_salary_percent: 85,
     probation_allowance_full: 1,
     ot_rate_weekday: 1.5,
     ot_rate_weekend: 2.0,
     ot_rate_holiday: 3.0,
     custom_ot_hourly_rate: 0,
-    ot_calculation_mode: 'APPROVED_OR_AUTO',
+    ot_calculation_mode: 'REQUIRE_APPROVAL',
     free_late_exempts_halfday: 0,
     negative_salary_policy: 'CLAMP_ZERO',
     insurance_rate: 10.5,
@@ -233,7 +260,10 @@ const COMPANY_SETTINGS_FIELDS = `
     announcement_text, announcement_updated_at, late_policy_type, free_late_occurrences,
     late_penalty_per_minute, late_penalty_amount, max_late_minutes_for_half_day,
     probation_allowance_full, ot_calculation_mode, free_late_exempts_halfday,
-    negative_salary_policy, allowance_presets, monthly_paid_leave_limit, early_penalty_per_minute
+    negative_salary_policy, allowance_presets, monthly_paid_leave_limit, early_penalty_per_minute,
+    saturday_mode, standard_workdays_mode, workday_credit_mode, grace_mode, early_grace_minutes,
+    forgot_checkout_policy, holiday_work_pay_mode, leave_quota_mode, bhxh_min_unpaid_exempt_days,
+    punch_debounce_minutes, punch_mode, night_shift_bonus_percent, allow_flexible_makeup
 `.replace(/\s+/g, ' ').trim();
 
 class CompanyService {
@@ -306,8 +336,44 @@ class CompanyService {
             max_late_minutes_for_half_day: row.max_late_minutes_for_half_day !== undefined && row.max_late_minutes_for_half_day !== null
                 ? Number(row.max_late_minutes_for_half_day)
                 : DEFAULT_COMPANY_SETTINGS.max_late_minutes_for_half_day,
-            standard_work_days: getMonthlyStandardWorkdays(getVietnamDateParts().month, getVietnamDateParts().year),
-            standard_workdays_mode: 'AUTO_EXCLUDING_SUNDAYS',
+            standard_work_days: getMonthlyStandardWorkdays(getVietnamDateParts().month, getVietnamDateParts().year, row),
+            saturday_mode: ['FULL', 'MORNING_ONLY', 'OFF'].includes(String(row.saturday_mode || '').toUpperCase())
+                ? String(row.saturday_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.saturday_mode,
+            standard_workdays_mode: ['CALENDAR', 'FIXED'].includes(String(row.standard_workdays_mode || '').toUpperCase())
+                ? String(row.standard_workdays_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.standard_workdays_mode,
+            workday_credit_mode: ['PROPORTIONAL_MINUTES', 'SESSION_THRESHOLD'].includes(String(row.workday_credit_mode || '').toUpperCase())
+                ? String(row.workday_credit_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.workday_credit_mode,
+            grace_mode: ['DEDUCT_GRACE', 'THRESHOLD_ONLY'].includes(String(row.grace_mode || '').toUpperCase())
+                ? String(row.grace_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.grace_mode,
+            early_grace_minutes: row.early_grace_minutes !== undefined && row.early_grace_minutes !== null
+                ? Math.max(0, Number(row.early_grace_minutes) || 0)
+                : DEFAULT_COMPANY_SETTINGS.early_grace_minutes,
+            forgot_checkout_policy: ['INCOMPLETE_ZERO', 'LEGACY_MORNING_HALF'].includes(String(row.forgot_checkout_policy || '').toUpperCase())
+                ? String(row.forgot_checkout_policy).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.forgot_checkout_policy,
+            holiday_work_pay_mode: ['BLLD_400', 'TOTAL_300'].includes(String(row.holiday_work_pay_mode || '').toUpperCase())
+                ? String(row.holiday_work_pay_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.holiday_work_pay_mode,
+            leave_quota_mode: ['ANNUAL_POOL', 'MONTHLY_CAP'].includes(String(row.leave_quota_mode || '').toUpperCase())
+                ? String(row.leave_quota_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.leave_quota_mode,
+            bhxh_min_unpaid_exempt_days: row.bhxh_min_unpaid_exempt_days !== undefined && row.bhxh_min_unpaid_exempt_days !== null
+                ? Math.max(0, Number(row.bhxh_min_unpaid_exempt_days) || 0)
+                : DEFAULT_COMPANY_SETTINGS.bhxh_min_unpaid_exempt_days,
+            punch_debounce_minutes: row.punch_debounce_minutes !== undefined && row.punch_debounce_minutes !== null
+                ? Math.max(0, Number(row.punch_debounce_minutes) || 0)
+                : DEFAULT_COMPANY_SETTINGS.punch_debounce_minutes,
+            punch_mode: ['TWO_PUNCH', 'FOUR_PUNCH'].includes(String(row.punch_mode || '').toUpperCase())
+                ? String(row.punch_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.punch_mode,
+            night_shift_bonus_percent: row.night_shift_bonus_percent !== undefined && row.night_shift_bonus_percent !== null
+                ? Math.max(0, Number(row.night_shift_bonus_percent) || 0)
+                : DEFAULT_COMPANY_SETTINGS.night_shift_bonus_percent,
+            allow_flexible_makeup: Number(row.allow_flexible_makeup) ? 1 : 0,
             probation_salary_percent: row.probation_salary_percent !== undefined && row.probation_salary_percent !== null
                 ? Number(row.probation_salary_percent)
                 : DEFAULT_COMPANY_SETTINGS.probation_salary_percent,
@@ -625,6 +691,104 @@ class CompanyService {
                 integer: true
             });
         }
+        // V78 MISA AMIS Attendance & Payroll Policy Settings
+        if (payload.standard_work_days !== undefined) {
+            columnUpdates.standard_work_days = validateNumberRange(payload.standard_work_days, {
+                label: 'Số ngày công chuẩn cố định',
+                min: 1,
+                max: 31
+            });
+        }
+        if (payload.saturday_mode !== undefined) {
+            const rawSat = String(payload.saturday_mode || '').trim().toUpperCase();
+            if (!['FULL', 'MORNING_ONLY', 'OFF'].includes(rawSat)) {
+                throw createValidationError('Chế độ làm việc Thứ 7 không hợp lệ (FULL / MORNING_ONLY / OFF)!');
+            }
+            columnUpdates.saturday_mode = rawSat;
+        }
+        if (payload.standard_workdays_mode !== undefined) {
+            const rawStdMode = String(payload.standard_workdays_mode || '').trim().toUpperCase();
+            if (!['CALENDAR', 'FIXED'].includes(rawStdMode)) {
+                throw createValidationError('Chế độ công chuẩn không hợp lệ (CALENDAR / FIXED)!');
+            }
+            columnUpdates.standard_workdays_mode = rawStdMode;
+        }
+        if (payload.workday_credit_mode !== undefined) {
+            const rawCred = String(payload.workday_credit_mode || '').trim().toUpperCase();
+            if (!['PROPORTIONAL_MINUTES', 'SESSION_THRESHOLD'].includes(rawCred)) {
+                throw createValidationError('Phương thức quy đổi công ngày không hợp lệ!');
+            }
+            columnUpdates.workday_credit_mode = rawCred;
+        }
+        if (payload.grace_mode !== undefined) {
+            const rawGraceM = String(payload.grace_mode || '').trim().toUpperCase();
+            if (!['DEDUCT_GRACE', 'THRESHOLD_ONLY'].includes(rawGraceM)) {
+                throw createValidationError('Chế độ áp dụng ân hạn không hợp lệ!');
+            }
+            columnUpdates.grace_mode = rawGraceM;
+        }
+        if (payload.early_grace_minutes !== undefined) {
+            columnUpdates.early_grace_minutes = validateNumberRange(payload.early_grace_minutes, {
+                label: 'Ngưỡng ân hạn về sớm (phút)',
+                min: 0,
+                max: 120,
+                integer: true
+            });
+        }
+        if (payload.forgot_checkout_policy !== undefined) {
+            const rawForgot = String(payload.forgot_checkout_policy || '').trim().toUpperCase();
+            if (!['INCOMPLETE_ZERO', 'LEGACY_MORNING_HALF'].includes(rawForgot)) {
+                throw createValidationError('Chính sách xử lý quên chấm công ra không hợp lệ!');
+            }
+            columnUpdates.forgot_checkout_policy = rawForgot;
+        }
+        if (payload.holiday_work_pay_mode !== undefined) {
+            const rawHolPay = String(payload.holiday_work_pay_mode || '').trim().toUpperCase();
+            if (!['BLLD_400', 'TOTAL_300'].includes(rawHolPay)) {
+                throw createValidationError('Chế độ trả lương đi làm ngày lễ không hợp lệ (BLLD_400 / TOTAL_300)!');
+            }
+            columnUpdates.holiday_work_pay_mode = rawHolPay;
+        }
+        if (payload.leave_quota_mode !== undefined) {
+            const rawLeaveM = String(payload.leave_quota_mode || '').trim().toUpperCase();
+            if (!['ANNUAL_POOL', 'MONTHLY_CAP'].includes(rawLeaveM)) {
+                throw createValidationError('Chế độ quỹ nghỉ phép không hợp lệ (ANNUAL_POOL / MONTHLY_CAP)!');
+            }
+            columnUpdates.leave_quota_mode = rawLeaveM;
+        }
+        if (payload.bhxh_min_unpaid_exempt_days !== undefined) {
+            columnUpdates.bhxh_min_unpaid_exempt_days = validateNumberRange(payload.bhxh_min_unpaid_exempt_days, {
+                label: 'Ngưỡng ngày không lương miễn đóng BHXH',
+                min: 0,
+                max: 31,
+                integer: true
+            });
+        }
+        if (payload.punch_debounce_minutes !== undefined) {
+            columnUpdates.punch_debounce_minutes = validateNumberRange(payload.punch_debounce_minutes, {
+                label: 'Thời gian chống chấm công trùng (phút)',
+                min: 0,
+                max: 60,
+                integer: true
+            });
+        }
+        if (payload.punch_mode !== undefined) {
+            const rawPunchM = String(payload.punch_mode || '').trim().toUpperCase();
+            if (!['TWO_PUNCH', 'FOUR_PUNCH'].includes(rawPunchM)) {
+                throw createValidationError('Chế độ số lượt chấm công không hợp lệ (TWO_PUNCH / FOUR_PUNCH)!');
+            }
+            columnUpdates.punch_mode = rawPunchM;
+        }
+        if (payload.night_shift_bonus_percent !== undefined) {
+            columnUpdates.night_shift_bonus_percent = validateNumberRange(payload.night_shift_bonus_percent, {
+                label: 'Tỷ lệ phụ cấp làm đêm (%)',
+                min: 0,
+                max: 200
+            });
+        }
+        if (payload.allow_flexible_makeup !== undefined) {
+            columnUpdates.allow_flexible_makeup = toBoolInt(payload.allow_flexible_makeup, 0);
+        }
 
         const hasStagedLogo = Array.isArray(stagedFiles) && stagedFiles.length > 0;
         let uploadedLogoResult = null;
@@ -837,8 +1001,44 @@ class CompanyService {
             early_penalty_per_minute: conf.early_penalty_per_minute !== undefined ? Number(conf.early_penalty_per_minute) : 0,
             late_penalty_amount: conf.late_penalty_amount !== undefined ? Number(conf.late_penalty_amount) : 50000,
             max_late_minutes_for_half_day: conf.max_late_minutes_for_half_day !== undefined ? Number(conf.max_late_minutes_for_half_day) : 60,
-            standard_work_days: getMonthlyStandardWorkdays(getVietnamDateParts().month, getVietnamDateParts().year),
-            standard_workdays_mode: 'AUTO_EXCLUDING_SUNDAYS',
+            standard_work_days: getMonthlyStandardWorkdays(getVietnamDateParts().month, getVietnamDateParts().year, row),
+            saturday_mode: ['FULL', 'MORNING_ONLY', 'OFF'].includes(String(row.saturday_mode || '').toUpperCase())
+                ? String(row.saturday_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.saturday_mode,
+            standard_workdays_mode: ['CALENDAR', 'FIXED'].includes(String(row.standard_workdays_mode || '').toUpperCase())
+                ? String(row.standard_workdays_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.standard_workdays_mode,
+            workday_credit_mode: ['PROPORTIONAL_MINUTES', 'SESSION_THRESHOLD'].includes(String(row.workday_credit_mode || '').toUpperCase())
+                ? String(row.workday_credit_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.workday_credit_mode,
+            grace_mode: ['DEDUCT_GRACE', 'THRESHOLD_ONLY'].includes(String(row.grace_mode || '').toUpperCase())
+                ? String(row.grace_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.grace_mode,
+            early_grace_minutes: row.early_grace_minutes !== undefined && row.early_grace_minutes !== null
+                ? Math.max(0, Number(row.early_grace_minutes) || 0)
+                : DEFAULT_COMPANY_SETTINGS.early_grace_minutes,
+            forgot_checkout_policy: ['INCOMPLETE_ZERO', 'LEGACY_MORNING_HALF'].includes(String(row.forgot_checkout_policy || '').toUpperCase())
+                ? String(row.forgot_checkout_policy).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.forgot_checkout_policy,
+            holiday_work_pay_mode: ['BLLD_400', 'TOTAL_300'].includes(String(row.holiday_work_pay_mode || '').toUpperCase())
+                ? String(row.holiday_work_pay_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.holiday_work_pay_mode,
+            leave_quota_mode: ['ANNUAL_POOL', 'MONTHLY_CAP'].includes(String(row.leave_quota_mode || '').toUpperCase())
+                ? String(row.leave_quota_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.leave_quota_mode,
+            bhxh_min_unpaid_exempt_days: row.bhxh_min_unpaid_exempt_days !== undefined && row.bhxh_min_unpaid_exempt_days !== null
+                ? Math.max(0, Number(row.bhxh_min_unpaid_exempt_days) || 0)
+                : DEFAULT_COMPANY_SETTINGS.bhxh_min_unpaid_exempt_days,
+            punch_debounce_minutes: row.punch_debounce_minutes !== undefined && row.punch_debounce_minutes !== null
+                ? Math.max(0, Number(row.punch_debounce_minutes) || 0)
+                : DEFAULT_COMPANY_SETTINGS.punch_debounce_minutes,
+            punch_mode: ['TWO_PUNCH', 'FOUR_PUNCH'].includes(String(row.punch_mode || '').toUpperCase())
+                ? String(row.punch_mode).toUpperCase()
+                : DEFAULT_COMPANY_SETTINGS.punch_mode,
+            night_shift_bonus_percent: row.night_shift_bonus_percent !== undefined && row.night_shift_bonus_percent !== null
+                ? Math.max(0, Number(row.night_shift_bonus_percent) || 0)
+                : DEFAULT_COMPANY_SETTINGS.night_shift_bonus_percent,
+            allow_flexible_makeup: Number(row.allow_flexible_makeup) ? 1 : 0,
             probation_salary_percent: conf.probation_salary_percent || 85,
             probation_allowance_full: conf.probation_allowance_full !== undefined ? Number(conf.probation_allowance_full) : 1,
             ot_rate_weekday: conf.ot_rate_weekday || 1.5,
